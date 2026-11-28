@@ -1,0 +1,12 @@
+{"text": "Question: Where does KubeMetal run ML computation?\nAnswer: On the macOS host as native processes, because the Metal GPU cannot be passed through to the Linux VM."}
+{"text": "Question: KubeMetal에서 MLflow는 어디에서 실행되나요?\nAnswer: Colima(vz + virtiofs) K3s VM 안의 파드로 실행됩니다."}
+{"text": "Question: Which host port does KubeMetal forward MLflow to?\nAnswer: 5001, because AirPlay already owns port 5000 on macOS."}
+{"text": "Question: KubeMetal의 객체 스토리지는 무엇인가요?\nAnswer: SeaweedFS입니다. S3 API는 8333, Filer UI는 8888 포트를 씁니다."}
+{"text": "Question: Which orchestrator does KubeMetal use?\nAnswer: Prefect 3, with its UI on port 4200."}
+{"text": "Question: 로컬 URL에는 localhost와 127.0.0.1 중 무엇을 쓰나요?\nAnswer: 항상 127.0.0.1을 씁니다. localhost는 ::1로도 해석될 수 있기 때문입니다."}
+{"text": "Question: How is the Colima VM sized on a 32GB Mac?\nAnswer: 8GB of memory and 4 CPUs, derived from the detected RAM rather than hardcoded."}
+{"text": "Question: 파드는 호스트의 MLX 서버에 어떻게 접근하나요?\nAnswer: ExternalName 서비스 mac-gpu-service가 host.lima.internal을 가리킵니다."}
+{"text": "Question: Which port does model serving use, and where does the kagent UI go?\nAnswer: Model serving owns 8080, so the kagent UI uses 8090."}
+{"text": "Question: KubeMetal이 지원하는 두 MLX 런타임은 무엇인가요?\nAnswer: 텍스트용 mlx-lm과 비전용 mlx-vlm이며, 기본값은 mlx-lm입니다."}
+{"text": "Question: Does KubeMetal use powermetrics or sudo for GPU metrics?\nAnswer: No. GPU metrics come from ioreg -c IOAccelerator without sudo."}
+{"text": "Question: 학습 중 발열 일시정지는 언제 동작하나요?\nAnswer: 옵트인이며 thermal 상태가 serious일 때 동작합니다. fair는 부하 시 정상이므로 멈추지 않습니다."}

@@ -10,6 +10,7 @@ import type {
   GuardrailStatus,
   MlxRuntime,
   DeleteAdapterCheckpointArgs,
+  TrainingDatasetInspection,
 } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
 
@@ -40,6 +41,16 @@ export interface AdapterAttemptSummary {
 
 export function listAdapterStaging(): Promise<AdapterAttemptSummary[]> {
   return invoke<AdapterAttemptSummary[]>('list_adapter_staging');
+}
+
+// D55: read-only dataset precheck — the same rule run_mlx_finetune enforces at Start.
+export function inspectTrainingDataset(dataPath: string, runtime: MlxRuntime): Promise<TrainingDatasetInspection> {
+  return invoke<TrainingDatasetInspection>('inspect_training_dataset', { dataPath, runtime });
+}
+
+// D55: writes only the fixed ~/.kubemetal/datasets/smoke sample; refuses a non-empty dir.
+export function createSampleTrainingDataset(): Promise<string> {
+  return invoke<string>('create_sample_training_dataset');
 }
 
 // 모듈 레벨 캐시 — 탭을 벗어났다 재진입해도 이미 확인된 MLX 환경 상태를 재사용해

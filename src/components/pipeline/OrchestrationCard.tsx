@@ -6,6 +6,7 @@ import { useMlx } from '../../hooks/useMlx';
 import { useTranslation } from '../../i18n/i18nContext';
 import { openEndpoint } from '../../lib/openEndpoint';
 import { flowAdapterName } from '../../lib/flowAdapterName';
+import { DEFAULT_DATASET_PATH } from '../../lib/trainingDataset';
 import type { FlowRunInfo, FineTuneConfig } from '../../types/ipc';
 
 type DotColor = 'success' | 'warning' | 'danger' | 'inkFaint';
@@ -89,7 +90,7 @@ export const OrchestrationCard: React.FC = () => {
     if (!modelPath) return;
     const config: FineTuneConfig = {
       model_path: modelPath,
-      data_path: '~/.kubemetal/datasets/smoke',
+      data_path: DEFAULT_DATASET_PATH,
       iters: 100,
       batch_size: 1,
       learning_rate: 1e-5,

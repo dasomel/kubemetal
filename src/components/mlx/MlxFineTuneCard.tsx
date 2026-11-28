@@ -1,9 +1,18 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { isTrainingActive } from '../../lib/trainingStatus';
-import { Sliders, Loader2, Play, Square, Trash2 } from 'lucide-react';
+import { Sliders, Loader2, Play, Square, Trash2, FolderPlus } from 'lucide-react';
 import type { LocalModel, MlxTrainingState, FineTuneConfig, MlxRuntime } from '../../types/ipc';
 import { useTrainingCheckpoints } from '../../hooks/useTrainingCheckpoints';
 import { useTranslation } from '../../i18n/i18nContext';
+import { createSampleTrainingDataset, inspectTrainingDataset } from '../../hooks/useMlx';
+import {
+  DEFAULT_DATASET_PATH,
+  datasetReady,
+  describeDatasetCheck,
+  shouldOfferSampleDataset,
+  type DatasetCheck,
+  type DatasetTone,
+} from '../../lib/trainingDataset';
 
 interface MlxFineTuneCardProps {
   localModels: LocalModel[];
@@ -18,6 +27,13 @@ interface MlxFineTuneCardProps {
 const inputClass =
   'w-full px-3.5 py-2.5 rounded-md bg-surfaceRaised text-ink text-body placeholder:text-inkFaint border border-hairline/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 const labelClass = 'text-label uppercase text-inkFaint mb-1.5 block';
+const toneClass: Record<DatasetTone, string> = {
+  success: 'text-success',
+  warning: 'text-warning',
+  danger: 'text-danger',
+  muted: 'text-inkMuted',
+};
+const DATASET_CHECK_DEBOUNCE_MS = 400;
 
 export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
   localModels,
@@ -30,7 +46,7 @@ export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
 }) => {
   const { t } = useTranslation();
   const [modelPath, setModelPath] = useState('');
-  const [dataPath, setDataPath] = useState('~/.kubemetal/datasets/smoke');
+  const [dataPath, setDataPath] = useState(DEFAULT_DATASET_PATH);
   const [iters, setIters] = useState(100);
   const [batchSize, setBatchSize] = useState(1);
   const [learningRate, setLearningRate] = useState(1e-5);
@@ -40,15 +56,57 @@ export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
   const [saveEvery, setSaveEvery] = useState(100);
   const [resumeId, setResumeId] = useState('');
   const { sources, sourceError, lastCheckpoint } = useTrainingCheckpoints(training?.status);
+  const [datasetCheck, setDatasetCheck] = useState<DatasetCheck>({ kind: 'checking' });
+  const [datasetNotice, setDatasetNotice] = useState<{ tone: DatasetTone; text: string } | null>(null);
+  const [creatingSample, setCreatingSample] = useState(false);
+  const [prechecking, setPrechecking] = useState(false);
+  // Only the latest request may write the status line — a slow stale reply must not
+  // overwrite the result for the path now in the field.
+  const checkSeq = useRef(0);
+
+  // D55: the same rule run_mlx_finetune enforces, checked before Start rather than at it.
+  const checkDataset = useCallback(async (path: string, rt: typeof runtime): Promise<DatasetCheck> => {
+    const seq = ++checkSeq.current;
+    let next: DatasetCheck;
+    if (!path.trim()) {
+      next = { kind: 'empty' };
+    } else {
+      setDatasetCheck({ kind: 'checking' });
+      try {
+        next = { kind: 'result', inspection: await inspectTrainingDataset(path, rt) };
+      } catch (err) {
+        next = { kind: 'error', error: String(err) };
+      }
+    }
+    if (seq === checkSeq.current) setDatasetCheck(next);
+    return next;
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => { void checkDataset(dataPath, runtime); }, DATASET_CHECK_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [dataPath, runtime, checkDataset]);
 
   // 백엔드가 새 학습을 막는 모르는 상태에서도 중지 버튼을 유지한다.
   const isTraining = !!training && isTrainingActive(training.status);
   const percent =
     training && training.total_iters > 0 ? Math.min((training.current_iter / training.total_iters) * 100, 100) : 0;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!modelPath) return;
+    if (!modelPath || prechecking) return;
+    setDatasetNotice(null);
+    setPrechecking(true);
+    let check: DatasetCheck;
+    try {
+      check = await checkDataset(dataPath, runtime);
+    } finally {
+      setPrechecking(false);
+    }
+    if (!datasetReady(check)) {
+      setDatasetNotice({ tone: 'danger', text: t('mlx.dataset.startBlocked') });
+      return;
+    }
     onStart({
       runtime,
       save_every: runtime === 'mlx-lm' ? saveEvery : undefined,
@@ -62,6 +120,23 @@ export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
       adapter_name: adapterName,
     });
   };
+
+  const handleCreateSample = async () => {
+    setCreatingSample(true);
+    setDatasetNotice(null);
+    try {
+      const created = await createSampleTrainingDataset();
+      setDatasetNotice({ tone: 'success', text: t('mlx.dataset.sampleCreated', { path: created }) });
+    } catch (err) {
+      setDatasetNotice({ tone: 'danger', text: t('mlx.dataset.sampleCreateFailed', { error: String(err) }) });
+    } finally {
+      setCreatingSample(false);
+    }
+    // Re-inspect either way: the status line must reflect the disk, not the reply.
+    await checkDataset(dataPath, runtime);
+  };
+
+  const datasetLine = describeDatasetCheck(datasetCheck);
 
   return (
     <div className="rounded-xl bg-surface p-4 shadow-panel">
@@ -168,10 +243,31 @@ export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
             <input
               type="text"
               value={dataPath}
-              onChange={(e) => setDataPath(e.target.value)}
+              onChange={(e) => { setDataPath(e.target.value); setDatasetNotice(null); }}
               disabled={isTraining}
               className={inputClass}
+              aria-describedby="mlx-dataset-status"
             />
+            <p id="mlx-dataset-status" role="status" className={`text-caption mt-1.5 break-all ${toneClass[datasetLine.tone]}`}>
+              {t(datasetLine.key, datasetLine.params)}
+            </p>
+            {shouldOfferSampleDataset(datasetCheck, dataPath) && (
+              <div className="mt-2 flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => { void handleCreateSample(); }}
+                  disabled={creatingSample || isTraining}
+                  className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-surfaceRaised text-ink text-caption hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  {creatingSample ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderPlus className="w-3.5 h-3.5" />}
+                  <span>{t('mlx.dataset.createSample')}</span>
+                </button>
+                <p className="text-caption text-inkFaint">{t('mlx.dataset.sampleHint', { path: DEFAULT_DATASET_PATH })}</p>
+              </div>
+            )}
+            {datasetNotice && (
+              <p className={`text-caption mt-1.5 break-all ${toneClass[datasetNotice.tone]}`}>{datasetNotice.text}</p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -238,10 +334,10 @@ export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
           ) : (
             <button
               type="submit"
-              disabled={starting || !modelPath}
+              disabled={starting || prechecking || !modelPath}
               className="py-2.5 px-4 bg-primaryStrong hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-inverse text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >
-              {starting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+              {starting || prechecking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
               <span>{t('mlx.startFinetuneBtn')}</span>
             </button>
           )}

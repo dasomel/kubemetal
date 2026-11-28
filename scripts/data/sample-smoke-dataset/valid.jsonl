@@ -1,0 +1,4 @@
+{"text": "Question: Can Kubernetes pods in KubeMetal use the Metal GPU?\nAnswer: No. Kubernetes never runs compute; MLX work runs as host processes."}
+{"text": "Question: KubeMetal의 k3s API 포트는 무엇인가요?\nAnswer: 36443입니다."}
+{"text": "Question: Which address do both MLX servers bind to?\nAnswer: 127.0.0.1, passed explicitly with --host."}
+{"text": "Question: VLM 비전 학습에는 어떤 모델이 필요한가요?\nAnswer: 양자화되지 않은 bf16 모델이 필요합니다. 4bit 모델은 실패합니다."}

@@ -121,6 +121,18 @@ export interface FineTuneConfig {
   train_vision?: boolean;
 }
 
+/** D55 `inspect_training_dataset` states (Rust snake_case serde). */
+export type TrainingDatasetState = 'ok' | 'not_found' | 'not_directory' | 'missing_files' | 'not_allowed';
+
+/** D55: read-only precheck of a fine-tune data directory. */
+export interface TrainingDatasetInspection {
+  state: TrainingDatasetState;
+  /** Canonical path, only when it resolved under HOME. */
+  resolved_path: string | null;
+  /** Required files absent from the directory (train.jsonl; valid.jsonl for mlx-lm). */
+  missing_files: string[];
+}
+
 export interface MlxEnvStatus {
   python_ok: boolean;
   venv_exists: boolean;

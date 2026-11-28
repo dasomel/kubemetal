@@ -46,11 +46,11 @@ use commands::metrics::{
     get_hardware_spec, get_system_metrics, run_gpu_benchmark, SystemMetricsState,
 };
 use commands::mlx::{
-    check_for_orphaned_mlx_processes, check_mlx_env, delete_adapter_checkpoint,
-    get_last_known_good_serving, get_mlx_status, kill_mlx_process, list_adapter_resume_sources,
-    list_adapter_staging, revert_to_last_serving, run_mlx_finetune, setup_mlx_env,
-    start_model_serving, stop_model_serving, suggest_serving_port, terminate_orphaned_mlx_process,
-    MlxState,
+    check_for_orphaned_mlx_processes, check_mlx_env, create_sample_training_dataset,
+    delete_adapter_checkpoint, get_last_known_good_serving, get_mlx_status,
+    inspect_training_dataset, kill_mlx_process, list_adapter_resume_sources, list_adapter_staging,
+    revert_to_last_serving, run_mlx_finetune, setup_mlx_env, start_model_serving,
+    stop_model_serving, suggest_serving_port, terminate_orphaned_mlx_process, MlxState,
 };
 use commands::modelhub::{
     download_hf_model, get_model_downloads, list_local_models, list_model_download_staging,
@@ -141,6 +141,8 @@ pub fn run() {
             delete_adapter_checkpoint,
             list_adapter_staging,
             list_adapter_resume_sources,
+            inspect_training_dataset,
+            create_sample_training_dataset,
             get_cumetal_status,
             run_cumetal_smoke,
             terminate_orphaned_mlx_process,

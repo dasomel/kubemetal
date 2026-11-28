@@ -18,4 +18,5 @@ pub mod ports;
 pub mod process;
 pub mod runtime_adapter;
 pub mod support_bundle;
+pub(crate) mod training_dataset;
 pub mod update_check;
