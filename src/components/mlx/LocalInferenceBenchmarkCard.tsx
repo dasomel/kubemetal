@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Copy, Gauge, PlayCircle } from 'lucide-react';
+import { useTranslation } from '../../i18n/i18nContext';
 
 type RuntimeKind = 'omlx' | 'mlx-lm';
 type CacheState = 'cold' | 'warm' | 'ssd-restore' | 'unknown';
@@ -12,6 +13,7 @@ const buttonClass =
 const shellQuote = (value: string) => `'${value.split("'").join("'\\''")}'`;
 
 export const LocalInferenceBenchmarkCard: React.FC = () => {
+  const { t } = useTranslation();
   const [runtime, setRuntime] = useState<RuntimeKind>('omlx');
   const [endpoint, setEndpoint] = useState('http://127.0.0.1:8000');
   const [model, setModel] = useState('');
@@ -57,71 +59,71 @@ export const LocalInferenceBenchmarkCard: React.FC = () => {
   return (
     <div className="rounded-xl bg-surface p-4 shadow-panel space-y-4">
       <div>
-        <div className="text-label uppercase text-inkFaint mb-1">Benchmark</div>
+        <div className="text-label uppercase text-inkFaint mb-1">{t('mlx.inference.benchmark.eyebrow')}</div>
         <h3 className="text-body font-medium text-ink flex items-center gap-2">
-          <Gauge className="w-4 h-4 text-primary" /> Reproducible inference evidence
+          <Gauge className="w-4 h-4 text-primary" /> {t('mlx.inference.benchmark.title')}
         </h3>
         <p className="text-caption text-inkMuted mt-1">
-          Generates the exact offline-friendly benchmark command. Run the same model/prompt across mlx-lm and oMLX cold/warm/SSD-restore states; unsupported metrics stay null.
+          {t('mlx.inference.benchmark.description')}
         </p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
         <label className="text-caption text-inkMuted">
-          Runtime
+          {t('mlx.inference.benchmark.runtime')}
           <select className={`${inputClass} mt-1`} value={runtime} onChange={(event) => setRuntime(event.target.value as RuntimeKind)}>
             <option value="omlx">oMLX</option>
             <option value="mlx-lm">mlx-lm</option>
           </select>
         </label>
         <label className="text-caption text-inkMuted md:col-span-2">
-          Endpoint
+          {t('mlx.inference.benchmark.endpoint')}
           <input className={`${inputClass} mt-1`} value={endpoint} onChange={(event) => setEndpoint(event.target.value)} />
         </label>
         <label className="text-caption text-inkMuted">
-          Runtime PID
-          <input className={`${inputClass} mt-1`} inputMode="numeric" value={runtimePid} onChange={(event) => setRuntimePid(event.target.value)} placeholder="optional" />
+          {t('mlx.inference.benchmark.runtimePid')}
+          <input className={`${inputClass} mt-1`} inputMode="numeric" value={runtimePid} onChange={(event) => setRuntimePid(event.target.value)} placeholder={t('mlx.inference.benchmark.optional')} />
         </label>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
         <label className="text-caption text-inkMuted">
-          Model ID
-          <input className={`${inputClass} mt-1`} value={model} onChange={(event) => setModel(event.target.value)} placeholder="required at execution" />
+          {t('mlx.inference.benchmark.modelId')}
+          <input className={`${inputClass} mt-1`} value={model} onChange={(event) => setModel(event.target.value)} placeholder={t('mlx.inference.benchmark.modelIdPlaceholder')} />
         </label>
         <label className="text-caption text-inkMuted">
-          Model repo
+          {t('mlx.inference.benchmark.modelRepo')}
           <input className={`${inputClass} mt-1`} value={modelRepo} onChange={(event) => setModelRepo(event.target.value)} placeholder="owner/repo" />
         </label>
         <label className="text-caption text-inkMuted">
-          Revision
+          {t('mlx.inference.benchmark.revision')}
           <input className={`${inputClass} mt-1`} value={modelRevision} onChange={(event) => setModelRevision(event.target.value)} />
         </label>
         <label className="text-caption text-inkMuted">
-          Digest
+          {t('mlx.inference.benchmark.digest')}
           <input className={`${inputClass} mt-1`} value={modelDigest} onChange={(event) => setModelDigest(event.target.value)} />
         </label>
         <label className="text-caption text-inkMuted">
-          Quantization
+          {t('mlx.inference.benchmark.quantization')}
           <input className={`${inputClass} mt-1`} value={quantization} onChange={(event) => setQuantization(event.target.value)} placeholder="4bit / oQ4e / ..." />
         </label>
         <label className="text-caption text-inkMuted">
-          Cache directory
+          {t('mlx.inference.benchmark.cacheDir')}
           <input className={`${inputClass} mt-1`} value={cacheDir} onChange={(event) => setCacheDir(event.target.value)} />
         </label>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
         <label className="text-caption text-inkMuted">
-          Requests
+          {t('mlx.inference.benchmark.requests')}
           <input className={`${inputClass} mt-1`} type="number" min={1} value={requests} onChange={(event) => setRequests(Number(event.target.value))} />
         </label>
         <label className="text-caption text-inkMuted">
-          Concurrency
+          {t('mlx.inference.benchmark.concurrency')}
           <input className={`${inputClass} mt-1`} type="number" min={1} value={concurrency} onChange={(event) => setConcurrency(Number(event.target.value))} />
         </label>
         <label className="text-caption text-inkMuted">
-          Cache state
+          {t('mlx.inference.benchmark.cacheState')}
           <select className={`${inputClass} mt-1`} value={cacheState} onChange={(event) => setCacheState(event.target.value as CacheState)}>
             <option value="unknown">unknown</option>
             <option value="cold">cold</option>
@@ -131,17 +133,17 @@ export const LocalInferenceBenchmarkCard: React.FC = () => {
         </label>
         <label className="inline-flex items-end gap-2 pb-2 text-caption text-inkMuted">
           <input type="checkbox" checked={stream} onChange={(event) => setStream(event.target.checked)} />
-          Streaming / TTFT
+          {t('mlx.inference.benchmark.streaming')}
         </label>
       </div>
 
       <pre className="rounded-md bg-surfaceRaised p-3 text-[11px] text-inkMuted overflow-x-auto whitespace-pre-wrap">{command}</pre>
       <div className="flex flex-wrap gap-2">
         <button className={`${buttonClass} bg-primaryStrong text-inverse`} onClick={copy}>
-          <Copy className="w-3.5 h-3.5" /> {copied ? 'Copied' : 'Copy benchmark command'}
+          <Copy className="w-3.5 h-3.5" /> {copied ? t('mlx.inference.benchmark.copied') : t('mlx.inference.benchmark.copyCommand')}
         </button>
         <span className="inline-flex items-center gap-1.5 text-caption text-inkFaint">
-          <PlayCircle className="w-3.5 h-3.5" /> Suggested matrix: runtime × cold/warm/SSD × concurrency 1/2/4/8
+          <PlayCircle className="w-3.5 h-3.5" /> {t('mlx.inference.benchmark.matrix')}
         </span>
       </div>
     </div>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Activity, Braces, Copy, Database, RefreshCw, ShieldAlert, TerminalSquare, Trash2 } from 'lucide-react';
+import { useTranslation } from '../../i18n/i18nContext';
 
 type RuntimeKind = 'omlx' | 'mlx-lm';
 
@@ -57,11 +58,19 @@ interface CacheCleanupResult {
 
 const buttonClass =
   'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-caption font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 disabled:cursor-not-allowed';
+// Display labels for the backend's severity enum; unknown values fall back to the raw value.
+const severityLabelKeys: Record<string, string> = {
+  info: 'mlx.inference.ops.severity.info',
+  warning: 'mlx.inference.ops.severity.warning',
+  critical: 'mlx.inference.ops.severity.critical',
+};
+
 const inputClass =
   'w-full px-3 py-2 rounded-md bg-surface text-ink text-caption border border-hairline/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 
-const humanBytes = (value?: number) => {
-  if (value === undefined) return 'unavailable';
+// `unavailable` is the caller's localized label for a missing value.
+const humanBytes = (value: number | undefined, unavailable: string) => {
+  if (value === undefined) return unavailable;
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   let size = value;
   let unit = 0;
@@ -70,6 +79,8 @@ const humanBytes = (value?: number) => {
 };
 
 export const LocalInferenceOpsCard: React.FC = () => {
+  const { t } = useTranslation();
+  const unavailable = t('mlx.inference.ops.unavailable');
   const [runtime, setRuntime] = useState<RuntimeKind>('omlx');
   const [endpoint, setEndpoint] = useState('http://127.0.0.1:8000');
   const [bridgeEndpoint, setBridgeEndpoint] = useState<string>();
@@ -148,16 +159,16 @@ export const LocalInferenceOpsCard: React.FC = () => {
     <div className="rounded-xl bg-surface p-4 shadow-panel space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="text-label uppercase text-inkFaint mb-1">Runtime Evidence</div>
+          <div className="text-label uppercase text-inkFaint mb-1">{t('mlx.inference.ops.eyebrow')}</div>
           <h3 className="text-body font-medium text-ink flex items-center gap-2">
-            <Activity className="w-4 h-4 text-primary" /> API, profile & diagnostics
+            <Activity className="w-4 h-4 text-primary" /> {t('mlx.inference.ops.title')}
           </h3>
           <p className="text-caption text-inkMuted mt-1">
-            Route evidence, secret-free client profiles, Metal diagnostics and guarded disposable-cache lifecycle.
+            {t('mlx.inference.ops.description')}
           </p>
         </div>
         <button className={`${buttonClass} bg-surfaceRaised text-ink`} onClick={() => Promise.all([refreshContext(), refreshDiagnostics()])} disabled={busy}>
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          <RefreshCw className="w-3.5 h-3.5" /> {t('mlx.inference.ops.refresh')}
         </button>
       </div>
 
@@ -165,21 +176,21 @@ export const LocalInferenceOpsCard: React.FC = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         <div className="rounded-lg bg-surfaceRaised p-3 space-y-3">
-          <div className="flex items-center gap-2"><Braces className="w-4 h-4 text-primary" /><span className="text-body font-medium text-ink">Compatibility probe</span></div>
+          <div className="flex items-center gap-2"><Braces className="w-4 h-4 text-primary" /><span className="text-body font-medium text-ink">{t('mlx.inference.ops.probeTitle')}</span></div>
           <div className="text-caption text-inkFaint font-mono break-all">{endpoint}</div>
           <label className="block text-caption text-inkMuted">
-            Session API key
-            <input className={`${inputClass} mt-1`} type="password" autoComplete="off" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Optional; never written into generated profile" />
+            {t('mlx.inference.ops.sessionApiKey')}
+            <input className={`${inputClass} mt-1`} type="password" autoComplete="off" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={t('mlx.inference.ops.apiKeyPlaceholder')} />
           </label>
-          <button className={`${buttonClass} bg-primaryStrong text-inverse`} onClick={runProbe} disabled={busy}>Probe API routes</button>
+          <button className={`${buttonClass} bg-primaryStrong text-inverse`} onClick={runProbe} disabled={busy}>{t('mlx.inference.ops.probeBtn')}</button>
           <div className="space-y-1.5">
             {probe?.routes.map((route) => (
               <div key={route.path} className="flex items-center justify-between gap-3 text-caption">
                 <span className="text-inkMuted">{route.name}</span>
                 <span className={route.supported === true ? 'text-success' : route.route_present === false ? 'text-danger' : 'text-inkFaint'}>
                   {route.route_present === true
-                    ? `${route.advertised ? 'advertised' : 'unadvertised'} route (${route.status_code})`
-                    : route.route_present === false ? `not exposed (${route.status_code})` : 'unavailable'}
+                    ? t(route.advertised ? 'mlx.inference.ops.routeAdvertised' : 'mlx.inference.ops.routeUnadvertised', { code: String(route.status_code) })
+                    : route.route_present === false ? t('mlx.inference.ops.routeNotExposed', { code: String(route.status_code) }) : unavailable}
                 </span>
               </div>
             ))}
@@ -187,28 +198,28 @@ export const LocalInferenceOpsCard: React.FC = () => {
         </div>
 
         <div className="rounded-lg bg-surfaceRaised p-3 space-y-3">
-          <div className="flex items-center gap-2"><TerminalSquare className="w-4 h-4 text-primary" /><span className="text-body font-medium text-ink">Client connection profile</span></div>
-          <button className={`${buttonClass} bg-primaryStrong text-inverse`} onClick={buildProfile} disabled={busy}>Generate profile</button>
+          <div className="flex items-center gap-2"><TerminalSquare className="w-4 h-4 text-primary" /><span className="text-body font-medium text-ink">{t('mlx.inference.ops.profileTitle')}</span></div>
+          <button className={`${buttonClass} bg-primaryStrong text-inverse`} onClick={buildProfile} disabled={busy}>{t('mlx.inference.ops.generateProfile')}</button>
           {profile && <>
             <pre className="rounded-md bg-surface p-3 text-[11px] text-inkMuted overflow-x-auto whitespace-pre-wrap">{profileText}</pre>
-            <button className={`${buttonClass} bg-surface text-ink`} onClick={copyProfile}><Copy className="w-3.5 h-3.5" /> {copied ? 'Copied' : 'Copy environment'}</button>
-            {profile.k3s_base_url && <div className="text-caption text-inkFaint">K3s private bridge: {profile.k3s_base_url}</div>}
+            <button className={`${buttonClass} bg-surface text-ink`} onClick={copyProfile}><Copy className="w-3.5 h-3.5" /> {copied ? t('mlx.inference.ops.copied') : t('mlx.inference.ops.copyEnv')}</button>
+            {profile.k3s_base_url && <div className="text-caption text-inkFaint">{t('mlx.inference.ops.k3sBridge', { url: profile.k3s_base_url })}</div>}
             <div className="space-y-1">{profile.notes.map((note) => <div key={note} className="text-[11px] text-inkFaint">• {note}</div>)}</div>
           </>}
         </div>
       </div>
 
       <div className="rounded-lg border border-hairline/8 p-3 space-y-2">
-        <div className="flex items-center gap-2"><ShieldAlert className="w-4 h-4 text-primary" /><span className="text-body font-medium text-ink">Metal / runtime diagnostics</span></div>
+        <div className="flex items-center gap-2"><ShieldAlert className="w-4 h-4 text-primary" /><span className="text-body font-medium text-ink">{t('mlx.inference.ops.diagnosticsTitle')}</span></div>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-inkFaint">
-          <span>Physical memory: {humanBytes(diagnostics?.physical_memory_bytes)}</span>
-          <span>Metal wired limit: {diagnostics?.metal_wired_limit_mb ? `${(diagnostics.metal_wired_limit_mb / 1024).toFixed(1)} GiB` : 'unavailable'}</span>
-          <span className="font-mono break-all">Log: {diagnostics?.log_path || 'unavailable'}</span>
+          <span>{t('mlx.inference.ops.physicalMemory', { value: humanBytes(diagnostics?.physical_memory_bytes, unavailable) })}</span>
+          <span>{t('mlx.inference.ops.metalWiredLimit', { value: diagnostics?.metal_wired_limit_mb ? `${(diagnostics.metal_wired_limit_mb / 1024).toFixed(1)} GiB` : unavailable })}</span>
+          <span className="font-mono break-all">{t('mlx.inference.ops.logPath', { path: diagnostics?.log_path || unavailable })}</span>
         </div>
         <div className="space-y-2">{diagnostics?.findings.map((finding) => (
           <div key={`${finding.code}:${finding.evidence || ''}`} className="rounded-md bg-surfaceRaised px-3 py-2">
             <div className="flex items-center gap-2 text-caption">
-              <span className={finding.severity === 'critical' ? 'text-danger' : 'text-inkMuted'}>{finding.severity.toUpperCase()}</span>
+              <span className={finding.severity === 'critical' ? 'text-danger' : 'text-inkMuted'}>{severityLabelKeys[finding.severity] ? t(severityLabelKeys[finding.severity]) : finding.severity.toUpperCase()}</span>
               <span className="text-ink">{finding.summary}</span>
             </div>
             {finding.evidence && <div className="mt-1 text-[11px] text-inkFaint font-mono break-all">{finding.evidence}</div>}
@@ -217,21 +228,21 @@ export const LocalInferenceOpsCard: React.FC = () => {
       </div>
 
       <div className="rounded-lg border border-hairline/8 p-3 space-y-3">
-        <div className="flex items-center gap-2"><Database className="w-4 h-4 text-primary" /><span className="text-body font-medium text-ink">Disposable KV cache cleanup</span></div>
-        <p className="text-caption text-inkMuted">Only explicit cache/KV-cache paths under HOME are eligible. Symlinks are never followed. Cleanup is disabled while the KubeMetal-managed runtime is running.</p>
+        <div className="flex items-center gap-2"><Database className="w-4 h-4 text-primary" /><span className="text-body font-medium text-ink">{t('mlx.inference.ops.cleanupTitle')}</span></div>
+        <p className="text-caption text-inkMuted">{t('mlx.inference.ops.cleanupHint')}</p>
         <div className="grid grid-cols-1 md:grid-cols-[1fr_160px] gap-2">
-          <label className="text-caption text-inkMuted">Cache directory<input className={`${inputClass} mt-1`} value={cacheDir} onChange={(event) => { setCacheDir(event.target.value); setCleanupPreview(undefined); }} /></label>
-          <label className="text-caption text-inkMuted">Retention hours<input className={`${inputClass} mt-1`} type="number" min={1} value={retentionHours} onChange={(event) => { setRetentionHours(Number(event.target.value)); setCleanupPreview(undefined); }} /></label>
+          <label className="text-caption text-inkMuted">{t('mlx.inference.ops.cacheDir')}<input className={`${inputClass} mt-1`} value={cacheDir} onChange={(event) => { setCacheDir(event.target.value); setCleanupPreview(undefined); }} /></label>
+          <label className="text-caption text-inkMuted">{t('mlx.inference.ops.retentionHours')}<input className={`${inputClass} mt-1`} type="number" min={1} value={retentionHours} onChange={(event) => { setRetentionHours(Number(event.target.value)); setCleanupPreview(undefined); }} /></label>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
-          <button className={`${buttonClass} bg-surfaceRaised text-ink`} onClick={() => runCleanup(true)} disabled={busy || managedRunning || !cacheDir.trim()}>Preview cleanup</button>
+          <button className={`${buttonClass} bg-surfaceRaised text-ink`} onClick={() => runCleanup(true)} disabled={busy || managedRunning || !cacheDir.trim()}>{t('mlx.inference.ops.previewCleanup')}</button>
           <button className={`${buttonClass} bg-danger text-inverse`} onClick={() => runCleanup(false)} disabled={busy || managedRunning || !cleanupPreview || cleanupPreview.candidate_files === 0}>
-            <Trash2 className="w-3.5 h-3.5" /> Delete {cleanupPreview?.candidate_files || 0} expired files
+            <Trash2 className="w-3.5 h-3.5" /> {t('mlx.inference.ops.deleteExpired', { count: cleanupPreview?.candidate_files || 0 })}
           </button>
-          {managedRunning && <span className="text-caption text-inkFaint">Stop managed oMLX before cleanup.</span>}
+          {managedRunning && <span className="text-caption text-inkFaint">{t('mlx.inference.ops.stopBeforeCleanup')}</span>}
         </div>
-        {cleanupPreview && <div className="text-caption text-inkMuted">Dry-run: {cleanupPreview.candidate_files} files · {humanBytes(cleanupPreview.candidate_bytes)} eligible; no files changed.</div>}
-        {cleanupResult && <div className="text-caption text-inkMuted">Removed: {cleanupResult.removed_files} files · {humanBytes(cleanupResult.removed_bytes)} · {cleanupResult.removed_directories} empty directories.</div>}
+        {cleanupPreview && <div className="text-caption text-inkMuted">{t('mlx.inference.ops.dryRunSummary', { files: cleanupPreview.candidate_files, bytes: humanBytes(cleanupPreview.candidate_bytes, unavailable) })}</div>}
+        {cleanupResult && <div className="text-caption text-inkMuted">{t('mlx.inference.ops.removedSummary', { files: cleanupResult.removed_files, bytes: humanBytes(cleanupResult.removed_bytes, unavailable), dirs: cleanupResult.removed_directories })}</div>}
       </div>
     </div>
   );
