@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-finetune-dataset-onboarding",
+  "task": "Precheck the fine-tune dataset with clear guidance and offer a sample smoke dataset when the default path is missing",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/commands/mlx/training_dataset.rs",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/services/mod.rs",
+      "src-tauri/src/services/training_dataset.rs",
+      "src/components/mlx/MlxFineTuneCard.tsx",
+      "src/components/pipeline/OrchestrationCard.tsx",
+      "src/hooks/useMlx.ts",
+      "src/i18n/translations.ts",
+      "src/lib/trainingDataset.ts",
+      "src/types/ipc.ts",
+      "scripts/data/sample-smoke-dataset/train.jsonl",
+      "scripts/data/sample-smoke-dataset/valid.jsonl",
+      "scripts/data/sample-smoke-dataset/README.txt",
+      "tests/frontend/training-dataset.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-11-finetune-dataset-onboarding.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner reported fine-tune start failing with 'Path not found: ~/.kubemetal/datasets/smoke (No such file or directory (os error 2))' and asked for both a precheck and a sample-dataset button. Scope: one read-only IPC, one write IPC with no path argument (fixed ~/.kubemetal/datasets/smoke), shared dataset rule reused by run_mlx_finetune, MlxFineTuneCard UI, docs (D55, IPC rows, mistakes-log). No cluster or GPU change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "On the owner's machine ~/.kubemetal/datasets did not exist; the UI defaulted data_path to ~/.kubemetal/datasets/smoke in MlxFineTuneCard and OrchestrationCard and nothing in the app created it, so validate_home_subpath's canonicalize failed only at Start.",
+      "evidence": [
+        "command:ls ~/.kubemetal/datasets -> No such file or directory",
+        "command:grep -rn datasets/smoke src -> MlxFineTuneCard.tsx:33, OrchestrationCard.tsx:92"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "services/training_dataset.rs holds the single rule (tilde expansion, canonicalize, under HOME; train.jsonl always, valid.jsonl for mlx-lm only). inspect_training_dataset(data_path, runtime) returns ok/not_found/not_directory/missing_files/not_allowed; run_mlx_finetune fails with the same guidance. create_sample_training_dataset() writes include_str! sample files to a temp sibling and renames into ~/.kubemetal/datasets/smoke, refusing symlinks, files or non-empty directories."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Rust unit tests in temp dirs cover every inspection state, outside-HOME refusal, vision runtime needing only train.jsonl, sample creation passing inspection, and refusal of non-empty dirs, files and symlinks; re-run independently in the main checkout.",
+      "status": "passed",
+      "scope": "Rust unit tests for the dataset rule and sample creation, temp dirs only",
+      "evidence": [
+        "test:cargo test --locked --lib training_dataset: 15 passed, 0 failed"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Full Rust lib tests, frontend tests, make lint (including IPC type check) and pnpm build passed on the macOS host. Python unittest suites not run locally (python3 3.9).",
+      "status": "passed",
+      "scope": "cargo test --lib, pnpm test:frontend, make lint, pnpm build on the macOS host",
+      "evidence": [
+        "test:cargo test --locked --lib: 570 passed, 0 failed, 5 ignored",
+        "test:pnpm test:frontend: 49 passed, 0 failed",
+        "ci:make-lint-exit-0-ipc-types-31-compared-0-mismatches"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The precheck and sample creation are verified at unit and gate level. The status line, debounce and button flow were not observed in the running app, no real mlx_lm.lora run used the sample data, and the precheck does not parse JSONL contents.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Complete at unit and gate level; in-app observation and a real training run on the sample remain unverified.",
+      "state": "A"
+    }
+  ]
+}
