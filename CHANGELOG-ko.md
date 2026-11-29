@@ -4,6 +4,12 @@
 
 이 형식은 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)를 따르며, 이 프로젝트는 [유의적 버전](https://semver.org/lang/ko/spec/v2.0.0.html)을 준수합니다.
 
+## [0.3.2] - 2026-11-29
+
+### 추가
+
+- 릴리스에 `.dmg` 설치 파일이 포함됩니다: `KubeMetal-<버전>-aarch64.dmg`를 열어 KubeMetal을 Applications로 끌어다 놓으면 됩니다. 같은 앱과 라이선스 고지·SBOM이 든 `.zip`도 함께 계속 배포합니다.
+
 ## [0.3.1] - 2026-11-29
 
 ### 추가
@@ -111,6 +117,7 @@
 - AI Ops 클러스터 진단 기능 및 다중 클러스터 배포 대상 추상화를 지원합니다.
 - 한국어 및 영어 다국어 사용자 인터페이스를 지원합니다.
 
+[0.3.2]: https://github.com/dasomel/kubemetal/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/dasomel/kubemetal/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/dasomel/kubemetal/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/dasomel/kubemetal/compare/v0.1.0...v0.2.0
