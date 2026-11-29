@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Cpu, Loader2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cpu, Info, Loader2, RefreshCw } from 'lucide-react';
 import { getCumetalStatus } from '../../hooks/useCumetal';
 import { useTranslation } from '../../i18n/i18nContext';
 import type { CumetalStatus } from '../../types/ipc';
+import { cumetalRowTone, cumetalStatusView, runtimeToneTextClass } from '../../lib/optionalRuntimeTone';
 
 // D50: 읽기 전용 탐지 카드. 설치/컴파일/실행 버튼은 두지 않는다(실행은 D51 CumetalSmokeCard). 백엔드가 돌려준 값만 표시한다(D22).
 export const CumetalCard: React.FC = () => {
@@ -44,20 +45,34 @@ export const CumetalCard: React.FC = () => {
     };
   }, [refresh]);
 
-  const rows: Array<{ key: string; label: string; value: string | null; error: string | null }> = status
+  const rows: Array<{
+    key: string;
+    label: string;
+    kind: 'prerequisite' | 'probe';
+    value: string | null;
+    error: string | null;
+  }> = status
     ? [
-        { key: 'metal', label: 'metal', value: status.metal_toolchain.metal, error: status.metal_toolchain.metal_error },
+        {
+          key: 'metal',
+          label: 'metal',
+          kind: 'prerequisite',
+          value: status.metal_toolchain.metal,
+          error: status.metal_toolchain.metal_error,
+        },
         {
           key: 'metallib',
           label: 'metallib',
+          kind: 'prerequisite',
           value: status.metal_toolchain.metallib,
           error: status.metal_toolchain.metallib_error,
         },
-        { key: 'cumetal', label: 'cumetal', value: status.cumetal_path, error: status.cumetal_error },
-        { key: 'cumetalc', label: 'cumetalc', value: status.cumetalc_path, error: status.cumetalc_error },
-        { key: 'version', label: t('mlx.cumetal.version'), value: status.version, error: status.version_error },
+        { key: 'cumetal', label: 'cumetal', kind: 'prerequisite', value: status.cumetal_path, error: status.cumetal_error },
+        { key: 'cumetalc', label: 'cumetalc', kind: 'prerequisite', value: status.cumetalc_path, error: status.cumetalc_error },
+        { key: 'version', label: t('mlx.cumetal.version'), kind: 'probe', value: status.version, error: status.version_error },
       ]
     : [];
+  const view = status ? cumetalStatusView(status) : null;
   const toolchainMissing =
     status !== null && (status.metal_toolchain.metal === null || status.metal_toolchain.metallib === null);
 
@@ -65,7 +80,7 @@ export const CumetalCard: React.FC = () => {
     <section className="rounded-xl bg-surface p-4 shadow-panel" aria-live="polite">
       <div className="mb-4 flex items-start justify-between gap-3">
         <div>
-          <div className="text-label uppercase text-inkFaint mb-1">MLX</div>
+          <div className="text-label uppercase text-inkFaint mb-1">{t('mlx.cumetal.eyebrow')}</div>
           <h2 className="text-heading text-ink flex items-center gap-2">
             <Cpu className="w-4 h-4 text-primary" />
             <span>{t('mlx.cumetal.title')}</span>
@@ -98,21 +113,20 @@ export const CumetalCard: React.FC = () => {
         </div>
       )}
 
-      {status && (
+      {status && view && (
         <div className="space-y-2">
           <div className="rounded-lg bg-surfaceRaised p-3 space-y-1 min-w-0">
-            <span
-              className={`text-bodyStrong flex items-center gap-1.5 ${
-                status.state === 'available' ? 'text-success' : 'text-warning'
-              }`}
-            >
-              {status.state === 'available' ? (
+            <span className={`text-bodyStrong flex items-center gap-1.5 ${runtimeToneTextClass[view.tone]}`}>
+              {view.tone === 'ok' ? (
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
+              ) : view.tone === 'failed' ? (
                 <AlertTriangle className="w-4 h-4 shrink-0" />
+              ) : (
+                <Info className="w-4 h-4 shrink-0" />
               )}
-              {t(`mlx.cumetal.state.${status.state}`)}
+              {t(view.labelKey)}
             </span>
+            {view.optionalNote && <p className="text-caption text-inkMuted">{t('mlx.cumetal.optionalNote')}</p>}
             {status.reason !== null && (
               <p className="break-all text-caption text-inkMuted">
                 {t('mlx.cumetal.reason')}: {status.reason}
@@ -127,7 +141,9 @@ export const CumetalCard: React.FC = () => {
                 {row.value !== null ? (
                   <code className="block break-all text-caption text-ink">{row.value}</code>
                 ) : (
-                  <p className="break-all text-caption text-danger">{row.error ?? t('mlx.cumetal.notRun')}</p>
+                  <p className={`break-all text-caption ${runtimeToneTextClass[cumetalRowTone(row.kind, row.error)]}`}>
+                    {row.error ?? t('mlx.cumetal.notRun')}
+                  </p>
                 )}
               </li>
             ))}
@@ -147,7 +163,9 @@ export const CumetalCard: React.FC = () => {
                   )}
                 </>
               ) : (
-                <p className="break-all text-caption text-danger">{status.doctor_error ?? t('mlx.cumetal.notRun')}</p>
+                <p className={`break-all text-caption ${runtimeToneTextClass[cumetalRowTone('probe', status.doctor_error)]}`}>
+                  {status.doctor_error ?? t('mlx.cumetal.notRun')}
+                </p>
               )}
             </li>
           </ul>

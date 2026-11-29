@@ -15,8 +15,10 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 const { translations } = await import(new URL('i18n/translations.js', output));
 const { I18nContext } = await import(new URL('i18n/i18nContext.js', output));
-const cards = ['LocalInferenceRuntimeCard', 'LocalInferenceBridgeCard', 'LocalInferenceOpsCard', 'LocalInferenceBenchmarkCard'];
+const cards = ['LocalInferenceRuntimeCard', 'LocalInferenceBridgeCard', 'LocalInferenceOpsCard', 'LocalInferenceBenchmarkCard', 'LocalInferenceReadinessCard'];
 const sources = cards.map(name => [name, readFileSync(new URL(`../../src/components/mlx/${name}.tsx`, import.meta.url), 'utf8')]);
+// The readiness card takes its oMLX status keys from this helper (omlxProbeView).
+const toneHelper = readFileSync(new URL('../../src/lib/optionalRuntimeTone.ts', import.meta.url), 'utf8');
 const PREFIX = 'mlx.inference.';
 const keysOf = language => Object.keys(translations[language]).filter(key => key.startsWith(PREFIX));
 
@@ -43,6 +45,10 @@ test('every mlx.inference key referenced by the runtime-tab cards is defined in 
       for (const language of ['ko', 'en']) assert.ok(translations[language][key], `${name}: ${language} lacks ${key}`);
     }
     for (const key of keys) referenced.add(key);
+  }
+  for (const [, key] of toneHelper.matchAll(/'(mlx\.inference\.[\w.]+)'/g)) {
+    for (const language of ['ko', 'en']) assert.ok(translations[language][key], `optionalRuntimeTone: ${language} lacks ${key}`);
+    referenced.add(key);
   }
   assert.deepEqual(keysOf('en').filter(key => !referenced.has(key)), [], 'mlx.inference keys unused by the cards');
 });

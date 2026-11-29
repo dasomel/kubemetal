@@ -78,7 +78,7 @@ export const MlxOrphanedProcessesCard: React.FC = () => {
     <section className="rounded-xl bg-surface p-4 shadow-panel" aria-live="polite">
       <div className="mb-4 flex items-start justify-between gap-3">
         <div>
-          <div className="text-label uppercase text-inkFaint mb-1">MLX</div>
+          <div className="text-label uppercase text-inkFaint mb-1">{t('mlx.orphans.eyebrow')}</div>
           <h2 className="text-heading text-ink flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-warning" />
             <span>{t('mlx.orphans.title')}</span>
