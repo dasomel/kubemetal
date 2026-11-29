@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-release-dmg",
+  "task": "Publish a .dmg alongside the .zip in releases, as ClusterDeck does",
+  "changeContext": {
+    "paths": [
+      ".github/workflows/release.yml",
+      "scripts/release/gen_release_manifest.sh",
+      "README.md",
+      ".agents/evals/traces/2026-11-release-dmg.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner asked why releases are a zip while ClusterDeck ships a dmg. Scope: release workflow builds and verifies a dmg and publishes it with the zip; release manifest requires it; README packaging note. No app code change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "release.yml built only the .app because dmg creation had hung locally on the Finder AppleScript in a headless shell (README note). A local build with CI=true did not hang.",
+      "evidence": [
+        "command:CI=true pnpm tauri build --bundles app,dmg -> exit 0 in 53s, KubeMetal_0.3.1_aarch64.dmg 5.07 MiB"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "release.yml builds app,dmg with CI=true, adds a Verify dmg contents step (hdiutil verify, mount, codesign --verify --deep --strict on the app inside, identifier check, Applications symlink), stages KubeMetal-<tag>-aarch64.dmg and uploads it. gen_release_manifest.sh requires the dmg and its self-test looks the zip up by name."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "The new workflow step and staging were run locally against the real dmg. A first run exited 141: codesign piped into grep -q under pipefail dies of SIGPIPE; fixed by capturing the output first, after which the step passes and a wrong identifier fails it.",
+      "status": "passed",
+      "scope": "Local simulation of the Verify dmg contents step and the staging plus manifest generate/verify on the real dmg",
+      "evidence": [
+        "command:verify-dmg step simulation -> exit 0 after fix (141 before)",
+        "test:gen_release_manifest.sh --self-test: passed with 7 files",
+        "command:manifest generate and verify on simulated stage -> 7 files including the dmg"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "A quarantined copy of the dmg mounts, the app inside has a valid signature (com.dasomel.kubemetal, 51 sealed resources), the copied app keeps quarantine and Gatekeeper rejects it as unidentified developer, not damaged.",
+      "status": "passed",
+      "scope": "Locally built dmg inspected like a downloaded file",
+      "evidence": [
+        "command:hdiutil verify -> checksum VALID",
+        "command:spctl -a -t exec (copied app, quarantined) -> rejected"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The dmg path works in a CI-equivalent local build and the workflow steps were simulated locally. The release workflow itself has not run with these changes; that happens on the next tag.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Workflow change ready; first real run is the next release tag.",
+      "state": "A"
+    }
+  ]
+}

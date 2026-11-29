@@ -44,9 +44,12 @@ jobs:
         run: |
           trivy fs --scanners vuln --severity HIGH,CRITICAL \
             --exit-code 1 --skip-version-check .
-      # .dmg 번들 단계는 헤드리스 세션에서 Finder AppleScript 대기로 멈춘다(README
-      # "빌드 / 패키징" 절 실측) — 릴리스 산출물은 .app을 zip으로 배포한다.
-      - run: pnpm tauri build --bundles app
+      # dmg가 Finder AppleScript(아이콘 배치) 대기로 멈추는 것은 화면 세션이 없는 로컬 셸에서였다
+      # (README "빌드 / 패키징"). GitHub Actions는 CI=true를 넣고, Tauri는 그때 그 Finder 단계를
+      # 건너뛴다 — 로컬에서도 CI=true로 53초 만에 dmg가 나왔다(2026-11-29 실측). 명시해 둔다.
+      - run: pnpm tauri build --bundles app,dmg
+        env:
+          CI: "true"
       # 인증서가 없는 CI에서는 tauri.conf.json의 signingIdentity "-"로 번들 전체를 ad-hoc
       # 서명한다. 링커 서명만 남은 번들(Info.plist·리소스 미봉인)은 Gatekeeper가 "손상됨"으로
       # 막아 우클릭 → 열기도 통하지 않았다(v0.2.0, docs/mistakes-log.md). 깨진 서명은 배포 전에 멈춘다.
@@ -55,6 +58,24 @@ jobs:
           APP=src-tauri/target/release/bundle/macos/KubeMetal.app
           codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -dv "$APP" 2>&1 | grep -q '^Identifier=com.dasomel.kubemetal$'
+      # 사용자가 받는 것은 dmg 안의 앱이다 — 번들 디렉터리의 앱이 아니라 이미지에 들어간 앱을
+      # 마운트해서 같은 검사를 한다. 끌어다 놓을 Applications 바로가기도 있어야 한다.
+      - name: Verify dmg contents
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(src-tauri/target/release/bundle/dmg/*.dmg)
+          [ "${#dmgs[@]}" -eq 1 ] || { echo "expected exactly one dmg, found ${#dmgs[@]}"; exit 1; }
+          hdiutil verify "${dmgs[0]}"
+          MNT="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "${dmgs[0]}"
+          trap 'hdiutil detach "$MNT" || true' EXIT
+          codesign --verify --deep --strict --verbose=2 "$MNT/KubeMetal.app"
+          # Capture first: under pipefail, `codesign | grep -q` dies of SIGPIPE (exit 141)
+          # when grep exits on the first match (reproduced locally 2026-11-29).
+          info="$(codesign -dv "$MNT/KubeMetal.app" 2>&1)"
+          grep -qx 'Identifier=com.dasomel.kubemetal' <<<"$info"
+          [ "$(readlink "$MNT/Applications")" = "/Applications" ]
       # 서드파티 고지는 lockfile에서 릴리스 시점에 도출한다 — 커밋해두면 어긋난다.
       - name: Generate third-party notices
         run: ./scripts/release/gen_third_party_notices.sh
@@ -65,6 +86,7 @@ jobs:
       - name: Stage release assets and generate manifest
         run: |
           mkdir -p stage
+          cp src-tauri/target/release/bundle/dmg/*.dmg "stage/KubeMetal-${TAG}-aarch64.dmg"
           cp -R src-tauri/target/release/bundle/macos/KubeMetal.app stage/
           cp LICENSE NOTICE THIRD-PARTY-NOTICES.md sbom-cyclonedx.json sbom-spdx.json stage/
           ditto -c -k stage "KubeMetal-${TAG}-aarch64.zip"
@@ -79,9 +101,11 @@ jobs:
           gh release create "$TAG"
           --title "KubeMetal $TAG"
           --generate-notes
-          --notes "> CI 빌드는 ad-hoc 서명(Developer ID·공증 없음) .app입니다. 첫 실행은 우클릭 → 열기
+          --notes "> 설치: \`KubeMetal-${TAG}-aarch64.dmg\`를 열어 KubeMetal을 Applications로 끌어다 놓으세요(zip에는 같은 앱과 라이선스·SBOM이 함께 들어 있습니다).
+          CI 빌드는 ad-hoc 서명(Developer ID·공증 없음) .app입니다. 첫 실행은 우클릭 → 열기
           또는 \`xattr -cr KubeMetal.app\`이 필요하며, LAN 클러스터 접근(로컬
           네트워크 권한)은 안정된 코드 서명이 있어야 유지됩니다 — README의 서명
           절을 참고해 \`make app\`으로 직접 빌드하는 것을 권장합니다."
+          "stage/KubeMetal-${TAG}-aarch64.dmg"
           "stage/KubeMetal-${TAG}-aarch64.zip"
           "stage/release-manifest.json"
