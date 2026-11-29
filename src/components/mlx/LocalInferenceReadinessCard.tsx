@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { AlertTriangle, CheckCircle2, Clipboard, PackageCheck, RefreshCw, Terminal } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clipboard, Info, PackageCheck, RefreshCw, Terminal } from 'lucide-react';
+import { useTranslation } from '../../i18n/i18nContext';
+import { omlxProbeView, runtimeToneTextClass } from '../../lib/optionalRuntimeTone';
 
 type RuntimeKind = 'omlx' | 'mlx-lm';
 
@@ -55,6 +57,7 @@ const buttonClass =
   'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-caption font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 disabled:cursor-not-allowed';
 
 export const LocalInferenceReadinessCard: React.FC = () => {
+  const { t } = useTranslation();
   const [adapters, setAdapters] = useState<RuntimeAdapterDescriptor[]>([]);
   const [status, setStatus] = useState<LocalInferenceStatus>();
   const [error, setError] = useState<string>();
@@ -81,6 +84,7 @@ export const LocalInferenceReadinessCard: React.FC = () => {
   const omlx = useMemo(() => adapters.find((adapter) => adapter.runtime === 'omlx'), [adapters]);
   const omlxProbe = useMemo(() => status?.runtimes.find((probe) => probe.runtime === 'omlx'), [status]);
   const installText = omlx?.install_commands.join('\n') || '';
+  const omlxView = omlxProbeView(status !== undefined, omlxProbe);
 
   const copyInstall = async () => {
     if (!installText) return;
@@ -99,16 +103,14 @@ export const LocalInferenceReadinessCard: React.FC = () => {
     <div className="rounded-xl bg-surface p-4 shadow-panel space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="text-label uppercase text-inkFaint mb-1">Runtime Readiness</div>
+          <div className="text-label uppercase text-inkFaint mb-1">{t('mlx.inference.readiness.eyebrow')}</div>
           <h3 className="text-body font-medium text-ink flex items-center gap-2">
-            <PackageCheck className="w-4 h-4 text-primary" /> Installation & exit evidence
+            <PackageCheck className="w-4 h-4 text-primary" /> {t('mlx.inference.readiness.title')}
           </h3>
-          <p className="text-caption text-inkMuted mt-1">
-            KubeMetal detects runtimes and shows official install guidance, but never installs or upgrades oMLX implicitly.
-          </p>
+          <p className="text-caption text-inkMuted mt-1">{t('mlx.inference.readiness.description')}</p>
         </div>
         <button className={`${buttonClass} bg-surfaceRaised text-ink`} onClick={refresh}>
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          <RefreshCw className="w-3.5 h-3.5" /> {t('mlx.inference.readiness.refresh')}
         </button>
       </div>
 
@@ -116,23 +118,24 @@ export const LocalInferenceReadinessCard: React.FC = () => {
 
       <div className="rounded-lg bg-surfaceRaised p-3 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
-          {omlxProbe?.installed ? (
+          {omlxView.tone === 'ok' ? (
             <CheckCircle2 className="w-4 h-4 text-success" />
           ) : (
             <Terminal className="w-4 h-4 text-primary" />
           )}
           <span className="text-body font-medium text-ink">oMLX</span>
-          <span className={omlxProbe?.installed ? 'text-caption text-success' : 'text-caption text-inkFaint'}>
-            {omlxProbe?.installed ? omlxProbe.version || 'Installed' : 'Not detected'}
+          <span className={`text-caption ${runtimeToneTextClass[omlxView.tone]}`}>
+            {omlxView.tone === 'ok' && omlxProbe?.version ? omlxProbe.version : t(omlxView.labelKey)}
           </span>
           {omlxProbe?.executable && <span className="text-[11px] text-inkFaint font-mono break-all">{omlxProbe.executable}</span>}
         </div>
+        {omlxView.optionalNote && <p className="text-caption text-inkMuted">{t('mlx.inference.readiness.omlx.optionalNote')}</p>}
         {omlx && <p className="text-caption text-inkMuted">{omlx.install_hint}</p>}
         {!omlxProbe?.installed && installText && (
           <>
             <pre className="rounded-md bg-surface p-3 text-[11px] text-inkMuted overflow-x-auto whitespace-pre-wrap">{installText}</pre>
             <button className={`${buttonClass} bg-surface text-ink`} onClick={copyInstall}>
-              <Clipboard className="w-3.5 h-3.5" /> {copied ? 'Copied' : 'Copy official Homebrew commands'}
+              <Clipboard className="w-3.5 h-3.5" /> {copied ? t('mlx.inference.readiness.copied') : t('mlx.inference.readiness.copyInstall')}
             </button>
           </>
         )}
@@ -140,15 +143,26 @@ export const LocalInferenceReadinessCard: React.FC = () => {
 
       <div className={`rounded-lg p-3 ${unexpected ? 'bg-danger/10' : 'bg-surfaceRaised'}`}>
         <div className="flex items-center gap-2">
-          {unexpected ? <AlertTriangle className="w-4 h-4 text-danger" /> : <CheckCircle2 className="w-4 h-4 text-success" />}
-          <span className="text-body font-medium text-ink">Last managed runtime exit</span>
+          {unexpected ? (
+            <AlertTriangle className="w-4 h-4 text-danger" />
+          ) : lastExit ? (
+            <CheckCircle2 className="w-4 h-4 text-success" />
+          ) : (
+            <Info className="w-4 h-4 text-inkFaint" />
+          )}
+          <span className="text-body font-medium text-ink">{t('mlx.inference.readiness.lastExit')}</span>
         </div>
         {!lastExit ? (
-          <div className="mt-2 text-caption text-inkFaint">No managed runtime exit has been observed in this app session.</div>
+          <div className="mt-2 text-caption text-inkFaint">{t('mlx.inference.readiness.noExit')}</div>
         ) : (
           <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1 text-caption text-inkMuted">
-            <span>{lastExit.expected_stop ? 'Expected stop' : 'Unexpected exit'}</span>
-            <span>PID {lastExit.pid} · exit {lastExit.exit_code ?? 'signal/unknown'}</span>
+            <span>{lastExit.expected_stop ? t('mlx.inference.readiness.expectedStop') : t('mlx.inference.readiness.unexpectedExit')}</span>
+            <span>
+              {t('mlx.inference.readiness.pidExit', {
+                pid: lastExit.pid,
+                code: lastExit.exit_code ?? t('mlx.inference.readiness.signalUnknown'),
+              })}
+            </span>
             <span>{lastExit.endpoint}</span>
             <span>{observedAt}</span>
             {lastExit.detail && <span className="md:col-span-2 font-mono text-[11px] break-all">{lastExit.detail}</span>}

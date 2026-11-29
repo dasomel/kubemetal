@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, Play, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Loader2, Play, XCircle } from 'lucide-react';
 import { runCumetalSmoke } from '../../hooks/useCumetal';
 import { useTranslation } from '../../i18n/i18nContext';
 import type { CumetalSmokeReport, CumetalStepResult, CumetalWorkloadResult } from '../../types/ipc';
+import { cumetalSmokeView, runtimeToneTextClass } from '../../lib/optionalRuntimeTone';
 
 // D51: clang CUDA registration/JIT smoke. Shows only what the backend measured (D22); the GPU claim
 // comes from CuMetal's self-reported provenance, so an absent line is shown as unverified, never as success.
@@ -95,11 +96,13 @@ export const CumetalSmokeCard: React.FC = () => {
     }
   }, []);
 
+  const view = report ? cumetalSmokeView(report) : null;
+
   return (
     <section className="rounded-xl bg-surface p-4 shadow-panel" aria-live="polite">
       <div className="mb-4 flex items-start justify-between gap-3">
         <div>
-          <div className="text-label uppercase text-inkFaint mb-1">MLX</div>
+          <div className="text-label uppercase text-inkFaint mb-1">{t('mlx.cumetal.eyebrow')}</div>
           <h2 className="text-heading text-ink">{t('mlx.cumetalSmoke.title')}</h2>
         </div>
         <button
@@ -122,24 +125,25 @@ export const CumetalSmokeCard: React.FC = () => {
         </div>
       )}
 
-      {report && report.state === 'unavailable' && (
+      {report && view && report.state === 'unavailable' && (
         <div className="rounded-lg bg-surfaceRaised p-3 space-y-1 min-w-0">
-          <span className="text-bodyStrong flex items-center gap-1.5 text-warning">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            {t('mlx.cumetal.state.unavailable')}
+          <span className={`text-bodyStrong flex items-center gap-1.5 ${runtimeToneTextClass[view.tone]}`}>
+            <Info className="w-4 h-4 shrink-0" />
+            {t(view.labelKey)}
           </span>
+          {view.optionalNote && <p className="text-caption text-inkMuted">{t('mlx.cumetal.optionalNote')}</p>}
           <p className="break-all text-caption text-inkMuted">
             {t('mlx.cumetal.reason')}: {report.reason}
           </p>
         </div>
       )}
 
-      {report && report.state === 'ran' && (
+      {report && view && report.state === 'ran' && (
         <div className="space-y-2">
           <div className="rounded-lg bg-surfaceRaised p-3 min-w-0">
-            <span className={`text-bodyStrong flex items-center gap-1.5 ${report.all_passed ? 'text-success' : 'text-danger'}`}>
-              {report.all_passed ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
-              {report.all_passed ? t('mlx.cumetalSmoke.allPassed') : t('mlx.cumetalSmoke.notAllPassed')}
+            <span className={`text-bodyStrong flex items-center gap-1.5 ${runtimeToneTextClass[view.tone]}`}>
+              {view.tone === 'ok' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
+              {t(view.labelKey)}
             </span>
           </div>
           <ul className="space-y-2">
