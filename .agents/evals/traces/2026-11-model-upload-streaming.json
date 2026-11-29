@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-model-upload-streaming",
+  "task": "Fix Model Hub SeaweedFS upload failing on multi-GB files with an empty HTTP code",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/modelhub.rs",
+      "scripts/k8s/**",
+      "scripts/k8s/seaweedfs-deployment.yaml",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-11-model-upload-streaming.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner reported 'SeaweedFS 업로드 실패: model-00002-of-00003.safetensors upload failed (HTTP )'. Scope: the upload curl invocation and its error reporting, and the seaweedfs Deployment's Go memory limit. No IPC change. The live seaweedfs pod was not modified; experiments ran in a scratch pod."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Reproduced both causes on the owner's machine. The app's exact curl form died before sending; a streaming PUT then got the 512Mi seaweedfs container OOMKilled.",
+      "evidence": [
+        "command:curl -sS -X PUT --data-binary @model-00002-of-00003.safetensors (5354185130 bytes) -> curl: option --data-binary: out of memory",
+        "command:curl -T same file to the live pod -> connection reset after ~178MB, container lastState OOMKilled exit 137"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "upload_model_to_storage streams with curl -T and -sS and reports HTTP status, curl exit code and stderr through upload_failure (never empty). seaweedfs-deployment.yaml sets GOMEMLIMIT=384MiB under the unchanged 512Mi limit."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Scratch pod with the same image and 512Mi limit: without GOMEMLIMIT a 120MB PUT OOMKilled it even with concurrentUploadLimitMB=64 flags; with GOMEMLIMIT=384MiB PUTs of 120MB, 1GB and the full 5.35GB shard returned 200, cgroup peak 514Mi, no restart, HEAD content-length 5354185130.",
+      "status": "passed",
+      "scope": "Scratch seaweedfs pod on the owner's colima k3s through kubectl port-forward; not the app's own upload command and not the live seaweedfs Deployment",
+      "evidence": [
+        "command:curl -T full shard to scratch pod with GOMEMLIMIT=384MiB -> code=200 sent=5354185130 t=29.1s, memory.peak 514Mi",
+        "command:scratch pod with limit 3Gi and no GOMEMLIMIT -> peak 660/1128/1739Mi for 120MB/400MB/1GB"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Rust unit tests cover the curl argv (streams with -T, no --data), the failure reason never being empty, and GOMEMLIMIT staying below the manifest memory limit.",
+      "status": "passed",
+      "scope": "cargo test --lib modelhub on the macOS host",
+      "evidence": [
+        "test:cargo test --locked --lib modelhub: passed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Both causes are fixed in code and manifest and the server-side fix is measured in a scratch pod. Not verified: the upload button in the running app end to end, and the live Deployment with the new env (applying it recreates the pod and wipes its emptyDir). Open: the data dir is an emptyDir on an 18.3G node root, so a 16GB model nearly fills it.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fix ready; live rollout and in-app upload pending owner decision.",
+      "state": "A"
+    }
+  ]
+}
