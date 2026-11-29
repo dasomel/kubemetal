@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, Cpu, Info, Loader2, RefreshCw } from 'luci
 import { getCumetalStatus } from '../../hooks/useCumetal';
 import { useTranslation } from '../../i18n/i18nContext';
 import type { CumetalStatus } from '../../types/ipc';
-import { cumetalRowTone, cumetalStatusView, runtimeToneTextClass } from '../../lib/optionalRuntimeTone';
+import { cumetalRowTone, cumetalStatusView, runtimeToneTextClass, cumetalSetupNoteKeys } from '../../lib/optionalRuntimeTone';
 
 // D50: 읽기 전용 탐지 카드. 설치/컴파일/실행 버튼은 두지 않는다(실행은 D51 CumetalSmokeCard). 백엔드가 돌려준 값만 표시한다(D22).
 export const CumetalCard: React.FC = () => {
@@ -73,8 +73,7 @@ export const CumetalCard: React.FC = () => {
       ]
     : [];
   const view = status ? cumetalStatusView(status) : null;
-  const toolchainMissing =
-    status !== null && (status.metal_toolchain.metal === null || status.metal_toolchain.metallib === null);
+  const setupNoteKeys = status ? cumetalSetupNoteKeys(status) : [];
 
   return (
     <section className="rounded-xl bg-surface p-4 shadow-panel" aria-live="polite">
@@ -170,12 +169,9 @@ export const CumetalCard: React.FC = () => {
             </li>
           </ul>
 
-          {toolchainMissing && (
-            <>
-              <p className="text-caption text-inkMuted">{t('mlx.cumetal.aotNote')}</p>
-              <p className="text-caption text-inkMuted">{t('mlx.cumetal.installHint')}</p>
-            </>
-          )}
+          {setupNoteKeys.map((key) => (
+            <p key={key} className="text-caption text-inkMuted">{t(key)}</p>
+          ))}
         </div>
       )}
     </section>

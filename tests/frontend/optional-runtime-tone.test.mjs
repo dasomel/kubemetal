@@ -15,7 +15,7 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 const { translations } = await import(new URL('i18n/translations.js', output));
 const { I18nContext } = await import(new URL('i18n/i18nContext.js', output));
-const { cumetalStatusView, cumetalRowTone, cumetalSmokeView, omlxProbeView, runtimeToneTextClass } =
+const { cumetalStatusView, cumetalRowTone, cumetalSmokeView, omlxProbeView, runtimeToneTextClass, cumetalSetupNoteKeys } =
   await import(new URL('lib/optionalRuntimeTone.js', output));
 const src = path => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
 
@@ -125,3 +125,22 @@ for (const [name, eyebrowKey] of [['CumetalCard', 'mlx.cumetal.eyebrow'], ['Cume
     }
   });
 }
+
+test('CuMetal setup guidance follows what is installed (JIT note only when the CLI exists)', async () => {
+  const { translations } = await import(new URL('i18n/translations.js', output));
+  const toolchain = { metal: '/x/metal', metallib: '/x/metallib', metal_error: null, metallib_error: null };
+  const noToolchain = { metal: null, metallib: null, metal_error: 'x', metallib_error: 'y' };
+  // Owner's Mac: no CLI, no toolchain -> full order only; the JIT note would be a false promise.
+  assert.deepEqual(cumetalSetupNoteKeys(cltOnly()), ['mlx.cumetal.setupOrder']);
+  // CLI present, toolchain missing -> the JIT note is true here.
+  assert.deepEqual(cumetalSetupNoteKeys({ ...installed(), state: 'unavailable', metal_toolchain: noToolchain }),
+    ['mlx.cumetal.aotNote', 'mlx.cumetal.toolchainHint']);
+  // Toolchain present, CLI missing -> only the brew install step remains.
+  assert.deepEqual(cumetalSetupNoteKeys({ ...cltOnly(), metal_toolchain: toolchain }), ['mlx.cumetal.cliHint']);
+  assert.deepEqual(cumetalSetupNoteKeys(installed()), []);
+  for (const lang of ['ko', 'en']) {
+    for (const key of ['mlx.cumetal.setupOrder', 'mlx.cumetal.aotNote', 'mlx.cumetal.toolchainHint', 'mlx.cumetal.cliHint']) {
+      assert.ok(translations[lang][key], `${lang} ${key}`);
+    }
+  }
+});
