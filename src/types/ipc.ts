@@ -220,9 +220,9 @@ export interface HfModel {
   downloads: number;
   likes: number;
   pipeline_tag?: string;
-  /** safetensors 텐서 dtype별 바이트 폭 가중합으로 추정한 모델 용량(바이트). safetensors가
-   * 없는 리포지토리(GGUF 전용 등)는 undefined. */
-  size_bytes?: number;
+  /** safetensors 인덱스(텐서 수 × dtype 폭)로 추정한 가중치 용량(바이트). **다운로드 크기가 아니다**(D57) —
+   * 다중 구성 리포지토리는 훨씬 클 수 있다. 메타데이터 없음·모르는 dtype·합 0이면 null. */
+  size_bytes?: number | null;
 }
 
 export interface DownloadStatus {
@@ -231,6 +231,12 @@ export interface DownloadStatus {
   done_files: number;
   state: 'downloading' | 'done' | 'error';
   error?: string;
+  /** D56: this run adopted a kept partial attempt (same repo + pinned commit). */
+  resumed: boolean;
+  /** D56: on error, the partial files were kept and the next download will try to resume them. */
+  resumable: boolean;
+  /** D57: sum of the pinned tree's file sizes; null until listed or when any file is unsized. */
+  total_bytes: number | null;
 }
 
 export interface LocalModel {
@@ -700,6 +706,8 @@ export interface ModelDownloadStaging {
     size_bytes: number | null;
     state: 'active' | 'unknown';
     reason: 'registered_attempt' | 'no_durable_liveness_evidence';
+    /** D56: the attempt's own record (repo/commit/state) — not liveness or deletion-safety evidence. */
+    marker: { repo_id: string; revision: string; state: 'in_progress' | 'interrupted' } | null;
     errors: string[];
   }[];
   errors: string[];

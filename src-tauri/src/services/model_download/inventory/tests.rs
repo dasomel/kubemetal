@@ -1,7 +1,8 @@
 use super::directory::open_root;
 use super::*;
 use crate::commands::modelhub::list_local_models_at;
-use crate::services::model_download::{download, Attempt};
+use crate::services::model_download::tests::fixture;
+use crate::services::model_download::{download, Attempt, MARKER_FILE};
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -53,7 +54,8 @@ async fn local_transfer_abort_then_restart_is_unknown_and_never_catalogued() {
     let task = tokio::spawn(download(
         root.models(),
         "fixture__model".into(),
-        |dir| async move {
+        fixture(),
+        |dir, _| async move {
             tokio::fs::write(dir.join("weights"), b"partial local fixture")
                 .await
                 .unwrap();
@@ -65,7 +67,19 @@ async fn local_transfer_abort_then_restart_is_unknown_and_never_catalogued() {
     let report = list(root.models()).await.unwrap();
     assert_eq!(report.entries[0].state, "active");
     assert_eq!(report.entries[0].reason, "registered_attempt");
-    assert_eq!(report.entries[0].size_bytes, Some(21));
+    let attempt = fs::read_dir(root.root())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let marker_len = fs::metadata(attempt.join(MARKER_FILE)).unwrap().len();
+    assert_eq!(report.entries[0].size_bytes, Some(21 + marker_len));
+    let marker = report.entries[0].marker.as_ref().unwrap();
+    assert_eq!(
+        (marker.repo_id.as_str(), marker.state.as_str()),
+        ("owner/model", "in_progress")
+    );
     println!("A1_ACTIVE={}", serde_json::to_string(&report).unwrap());
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
@@ -81,12 +95,6 @@ async fn local_transfer_abort_then_restart_is_unknown_and_never_catalogued() {
     assert_eq!(restarted.entries[0].state, "unknown");
     assert_eq!(restarted.entries[0].reason, "no_durable_liveness_evidence");
     assert!(list_local_models_at(&root.models()).unwrap().is_empty());
-    let attempt = fs::read_dir(root.root())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
     symlink(root.0.join("missing"), attempt.join("link")).unwrap();
     println!(
         "A1_PARTIAL={}",
@@ -117,11 +125,11 @@ fn symlink_root_and_file_root_are_errors() {
 #[test]
 fn nested_symlink_and_permission_failure_are_partial_unknown_sizes() {
     let root = Root::new();
-    let attempt = Attempt::begin(&root.models(), "fixture__model").unwrap();
+    let attempt = Attempt::begin(&root.models(), "fixture__model", &fixture()).unwrap();
     fs::write(root.0.join("outside"), b"never count me").unwrap();
     symlink(
         root.0.join("outside"),
-        attempt.staging.join("limit reached link"),
+        attempt.payload.join("limit reached link"),
     )
     .unwrap();
     let denied = root.root().join("denied");
@@ -147,11 +155,11 @@ fn nested_symlink_and_permission_failure_are_partial_unknown_sizes() {
 #[test]
 fn disappearing_child_and_path_replacement_cannot_escape_open_directory() {
     let root = Root::new();
-    let attempt = Attempt::begin(&root.models(), "fixture__model").unwrap();
-    fs::write(attempt.staging.join("gone"), b"x").unwrap();
-    let dir = Directory::new(open_root(&attempt.staging).unwrap()).unwrap();
+    let attempt = Attempt::begin(&root.models(), "fixture__model", &fixture()).unwrap();
+    fs::write(attempt.payload.join("gone"), b"x").unwrap();
+    let dir = Directory::new(open_root(&attempt.payload).unwrap()).unwrap();
     let name = dir.next().unwrap().unwrap();
-    fs::remove_file(attempt.staging.join(&name)).unwrap();
+    fs::remove_file(attempt.payload.join(&name)).unwrap();
     assert_eq!(dir.open(&name).unwrap_err().kind(), io::ErrorKind::NotFound);
     let moved = root.0.join("moved");
     fs::rename(&attempt.staging, &moved).unwrap();
@@ -163,7 +171,7 @@ fn disappearing_child_and_path_replacement_cannot_escape_open_directory() {
 #[test]
 fn attempts_entries_and_depth_are_bounded() {
     let root = Root::new();
-    let attempt = Attempt::begin(&root.models(), "fixture__model").unwrap();
+    let attempt = Attempt::begin(&root.models(), "fixture__model", &fixture()).unwrap();
     fs::write(attempt.staging.join("file"), b"abc").unwrap();
     let file = open_root(&attempt.staging).unwrap();
     assert!(measure(file, &mut 0, 0, &mut false)
@@ -184,7 +192,7 @@ fn attempts_entries_and_depth_are_bounded() {
 #[test]
 fn large_payload_directory_has_null_size_and_limit_evidence() {
     let root = Root::new();
-    let attempt = Attempt::begin(&root.models(), "fixture__model").unwrap();
+    let attempt = Attempt::begin(&root.models(), "fixture__model", &fixture()).unwrap();
     for n in 0..MAX_ENTRIES {
         fs::write(attempt.staging.join(n.to_string()), b"x").unwrap();
     }
@@ -211,12 +219,47 @@ fn non_utf8_names_have_distinct_ids_and_special_files_have_unknown_size() {
 #[tokio::test]
 async fn replacing_a_registered_path_is_not_an_active_attempt() {
     let root = Root::new();
-    let attempt = Attempt::begin(&root.models(), "fixture__model").unwrap();
+    let attempt = Attempt::begin(&root.models(), "fixture__model", &fixture()).unwrap();
     fs::rename(&attempt.staging, root.0.join("moved-active")).unwrap();
     fs::create_dir(&attempt.staging).unwrap();
     let report = list(root.models()).await.unwrap();
     assert_eq!(report.entries[0].state, "unknown");
     assert_eq!(report.entries[0].size_bytes, Some(0));
+}
+
+#[tokio::test]
+async fn kept_attempt_reports_its_marker_but_not_liveness() {
+    let root = Root::new();
+    let failure = download(
+        root.models(),
+        "fixture__model".into(),
+        fixture(),
+        |dir, _| async move {
+            fs::write(dir.join("weights"), b"partial").unwrap();
+            Err("curl exit 56: reset".into())
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(failure.resumable);
+    let report = list(root.models()).await.unwrap();
+    let entry = &report.entries[0];
+    assert_eq!(entry.state, "unknown", "a marker is not liveness evidence");
+    assert_eq!(entry.reason, "no_durable_liveness_evidence");
+    let marker = entry.marker.as_ref().unwrap();
+    assert_eq!(marker.state, "interrupted");
+    assert_eq!(marker.repo_id, "owner/model");
+    assert_eq!(marker.revision.len(), 40);
+    // A garbage marker is an entry error, never a fabricated record.
+    fs::write(root.root().join(&entry.id).join(MARKER_FILE), b"{").unwrap();
+    let report = root.scan();
+    assert!(report.entries[0].marker.is_none());
+    assert!(!report.entries[0].errors.is_empty());
+    // Pre-D56 attempts have no marker: None without an error.
+    fs::create_dir(root.root().join("legacy")).unwrap();
+    let report = root.scan();
+    let legacy = report.entries.iter().find(|e| e.id == "legacy").unwrap();
+    assert!(legacy.marker.is_none() && legacy.errors.is_empty());
 }
 
 mod review;

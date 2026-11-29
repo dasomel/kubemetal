@@ -3,9 +3,25 @@ use crate::commands::modelhub::list_local_models_at;
 use crate::services::process::external_command;
 use std::os::unix::fs::symlink;
 
-struct Root(PathBuf);
+mod resume;
+
+pub(crate) const REV_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(crate) const REV_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+pub(crate) fn ident(repo_id: &str, revision: &str) -> AttemptIdentity {
+    AttemptIdentity {
+        repo_id: repo_id.into(),
+        revision: revision.into(),
+    }
+}
+
+pub(crate) fn fixture() -> AttemptIdentity {
+    ident("owner/model", REV_A)
+}
+
+pub(crate) struct Root(pub PathBuf);
 impl Root {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "kubemetal-model-download-{}-{}-{}",
             std::process::id(),
@@ -18,21 +34,23 @@ impl Root {
         fs::create_dir(&path).unwrap();
         Self(path)
     }
-    fn models(&self) -> PathBuf {
+    pub(crate) fn models(&self) -> PathBuf {
         self.0.join("models")
     }
-    fn catalog(&self) -> Vec<String> {
+    pub(crate) fn catalog(&self) -> Vec<String> {
         list_local_models_at(&self.models())
             .unwrap()
             .into_iter()
             .map(|m| m.repo_id)
             .collect()
     }
-    fn attempts(&self) -> Vec<PathBuf> {
-        fs::read_dir(self.0.join("model-downloads"))
+    pub(crate) fn attempts(&self) -> Vec<PathBuf> {
+        let mut attempts: Vec<_> = fs::read_dir(self.0.join("model-downloads"))
             .unwrap()
             .map(|e| e.unwrap().path())
-            .collect()
+            .collect();
+        attempts.sort();
+        attempts
     }
 }
 impl Drop for Root {
@@ -42,29 +60,44 @@ impl Drop for Root {
 }
 
 #[tokio::test]
-async fn second_file_failure_is_invisible_and_retry_promotes() {
+async fn second_file_failure_is_invisible_kept_and_retry_resumes() {
     let root = Root::new();
     let catalog = &root;
-    let orphan = Attempt::begin(&root.models(), "other__model").unwrap();
-    fs::write(orphan.staging.join("old"), b"unrelated").unwrap();
-    let error = download(root.models(), "owner__model".into(), |dir| async move {
-        fs::write(dir.join("config.json"), b"{}").unwrap();
-        assert!(catalog.catalog().is_empty(), "partial first file leaked");
-        fs::write(dir.join("weights"), b"partial").unwrap();
-        Err("second file transfer failed".into())
-    })
+    let orphan =
+        Attempt::begin(&root.models(), "other__model", &ident("other/model", REV_A)).unwrap();
+    fs::write(orphan.payload.join("old"), b"unrelated").unwrap();
+    let error = download(
+        root.models(),
+        "owner__model".into(),
+        fixture(),
+        |dir, resumed| async move {
+            assert!(!resumed);
+            fs::write(dir.join("config.json"), b"{}").unwrap();
+            assert!(catalog.catalog().is_empty(), "partial first file leaked");
+            fs::write(dir.join("weights"), b"partial").unwrap();
+            Err("second file transfer failed".into())
+        },
+    )
     .await
     .unwrap_err();
-    assert!(error.contains("second file transfer failed"));
+    assert!(error.message.contains("second file transfer failed"));
+    assert!(error.resumable, "D56: partial payload is kept for resume");
     assert!(root.catalog().is_empty());
-    assert_eq!(root.attempts(), vec![orphan.staging.clone()]);
-    download(root.models(), "owner__model".into(), |dir| async move {
-        fs::write(dir.join("config.json"), b"{}").unwrap();
-        fs::create_dir(dir.join("nested")).unwrap();
-        fs::write(dir.join("nested/weights"), b"complete").unwrap();
-        assert!(catalog.catalog().is_empty());
-        Ok(())
-    })
+    assert_eq!(root.attempts().len(), 2, "orphan + kept attempt");
+    download(
+        root.models(),
+        "owner__model".into(),
+        fixture(),
+        |dir, resumed| async move {
+            assert!(resumed, "same repo + commit adopts the kept attempt");
+            assert_eq!(fs::read(dir.join("weights")).unwrap(), b"partial");
+            fs::write(dir.join("weights"), b"complete").unwrap();
+            fs::create_dir(dir.join("nested")).unwrap();
+            fs::write(dir.join("nested/weights"), b"complete").unwrap();
+            assert!(catalog.catalog().is_empty());
+            Ok(())
+        },
+    )
     .await
     .unwrap();
     assert_eq!(root.catalog(), vec!["owner/model"]);
@@ -72,14 +105,23 @@ async fn second_file_failure_is_invisible_and_retry_promotes() {
         fs::read(root.models().join("owner__model/nested/weights")).unwrap(),
         b"complete"
     );
-    assert_eq!(fs::read(orphan.staging.join("old")).unwrap(), b"unrelated");
+    assert!(
+        !root
+            .models()
+            .join("owner__model")
+            .join(MARKER_FILE)
+            .exists(),
+        "marker is attempt metadata, never published"
+    );
+    assert_eq!(root.attempts(), vec![orphan.staging.clone()]);
+    assert_eq!(fs::read(orphan.payload.join("old")).unwrap(), b"unrelated");
 }
 
 #[test]
 fn exdev_fails_without_copying_and_cleans_attempt() {
     let root = Root::new();
-    let attempt = Attempt::begin(&root.models(), "owner__model").unwrap();
-    fs::write(attempt.staging.join("weights"), b"complete").unwrap();
+    let attempt = Attempt::begin(&root.models(), "owner__model", &fixture()).unwrap();
+    fs::write(attempt.payload.join("weights"), b"complete").unwrap();
     let error = attempt
         .finish(
             Ok(()),
@@ -87,7 +129,10 @@ fn exdev_fails_without_copying_and_cleans_attempt() {
             |p| fs::remove_dir_all(p),
         )
         .unwrap_err();
-    assert!(error.contains(&io::Error::from_raw_os_error(libc::EXDEV).to_string()));
+    assert!(error
+        .message
+        .contains(&io::Error::from_raw_os_error(libc::EXDEV).to_string()));
+    assert!(!error.resumable);
     assert!(root.catalog().is_empty());
     assert!(root.attempts().is_empty());
 }
@@ -109,12 +154,15 @@ async fn existing_directory_file_and_symlinks_refuse_before_transfer() {
             "symlink" => symlink(&outside, &destination).unwrap(),
             _ => symlink(root.0.join("absent"), &destination).unwrap(),
         }
-        let error = download(root.models(), "owner__model".into(), |_| async {
-            panic!("existing destination must refuse before transfer")
-        })
+        let error = download(
+            root.models(),
+            "owner__model".into(),
+            fixture(),
+            |_, _| async { panic!("existing destination must refuse before transfer") },
+        )
         .await
         .unwrap_err();
-        assert!(error.contains("already exists"));
+        assert!(error.message.contains("already exists"));
         assert!(fs::symlink_metadata(&destination).is_ok());
         assert_eq!(fs::read(outside.join("sentinel")).unwrap(), b"preserve");
         if kind == "file" {
@@ -130,8 +178,8 @@ async fn existing_directory_file_and_symlinks_refuse_before_transfer() {
 fn destination_created_during_transfer_is_preserved() {
     for symlink_target in [false, true] {
         let root = Root::new();
-        let attempt = Attempt::begin(&root.models(), "owner__model").unwrap();
-        fs::write(attempt.staging.join("weights"), b"new").unwrap();
+        let attempt = Attempt::begin(&root.models(), "owner__model", &fixture()).unwrap();
+        fs::write(attempt.payload.join("weights"), b"new").unwrap();
         let destination = attempt.destination.clone();
         if symlink_target {
             symlink(root.0.join("missing-external"), &destination).unwrap();
@@ -142,7 +190,7 @@ fn destination_created_during_transfer_is_preserved() {
         let error = attempt
             .finish(Ok(()), rename_exclusive, |p| fs::remove_dir_all(p))
             .unwrap_err();
-        assert!(error.contains("promotion failed"));
+        assert!(error.message.contains("promotion failed"));
         assert!(fs::symlink_metadata(&destination).is_ok());
         assert!(root.attempts().is_empty());
         if symlink_target {
@@ -157,34 +205,69 @@ fn destination_created_during_transfer_is_preserved() {
 }
 
 #[test]
-fn cleanup_failure_keeps_original_transfer_or_promotion_error() {
-    for transfer in [Err("transfer interrupted".into()), Ok(())] {
-        let root = Root::new();
-        let attempt = Attempt::begin(&root.models(), "owner__model").unwrap();
-        fs::write(attempt.staging.join("weights"), b"complete").unwrap();
-        let original = if transfer.is_err() {
-            "transfer interrupted"
-        } else {
-            "promotion failed"
-        };
-        let error = attempt
-            .finish(
-                transfer,
-                |_, _| Err(io::Error::from_raw_os_error(libc::EXDEV)),
-                |_| {
-                    Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "cleanup fixture",
-                    ))
-                },
-            )
-            .unwrap_err();
-        assert!(error.contains(original));
-        assert!(error.contains("staging cleanup failed"));
-        assert!(error.contains("cleanup fixture"));
-        assert_eq!(root.attempts().len(), 1);
-        assert!(root.catalog().is_empty());
-    }
+fn promotion_cleanup_failure_keeps_original_promotion_error() {
+    let root = Root::new();
+    let attempt = Attempt::begin(&root.models(), "owner__model", &fixture()).unwrap();
+    fs::write(attempt.payload.join("weights"), b"complete").unwrap();
+    let error = attempt
+        .finish(
+            Ok(()),
+            |_, _| Err(io::Error::from_raw_os_error(libc::EXDEV)),
+            |_| {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "cleanup fixture",
+                ))
+            },
+        )
+        .unwrap_err();
+    assert!(error.message.contains("promotion failed"));
+    assert!(error.message.contains("staging cleanup failed"));
+    assert!(error.message.contains("cleanup fixture"));
+    assert_eq!(root.attempts().len(), 1);
+    assert!(root.catalog().is_empty());
+}
+
+#[test]
+fn transfer_failure_keeps_payload_and_never_calls_cleanup() {
+    let root = Root::new();
+    let attempt = Attempt::begin(&root.models(), "owner__model", &fixture()).unwrap();
+    fs::write(attempt.payload.join("weights"), b"partial").unwrap();
+    let staging = attempt.staging.clone();
+    let error = attempt
+        .finish(
+            Err("transfer interrupted".into()),
+            |_, _| panic!("a failed transfer is never promoted"),
+            |_| panic!("D56: a failed transfer keeps its payload"),
+        )
+        .unwrap_err();
+    assert_eq!(error.message, "transfer interrupted");
+    assert!(error.resumable);
+    assert_eq!(
+        fs::read(staging.join("payload/weights")).unwrap(),
+        b"partial"
+    );
+    let marker = read_marker(&staging).unwrap();
+    assert_eq!(marker.state, STATE_INTERRUPTED);
+    assert_eq!(marker.repo_id, "owner/model");
+    assert_eq!(marker.revision, REV_A);
+    assert!(root.catalog().is_empty());
+}
+
+#[test]
+fn transfer_failure_with_empty_payload_cleans_up() {
+    let root = Root::new();
+    let attempt = Attempt::begin(&root.models(), "owner__model", &fixture()).unwrap();
+    let error = attempt
+        .finish(
+            Err("first file failed".into()),
+            |_, _| panic!("never promoted"),
+            |p| fs::remove_dir_all(p),
+        )
+        .unwrap_err();
+    assert_eq!(error.message, "first file failed");
+    assert!(!error.resumable, "nothing was kept");
+    assert!(root.attempts().is_empty());
 }
 
 #[test]
@@ -197,7 +280,7 @@ fn staging_root_file_or_external_symlink_is_refused() {
         } else {
             fs::write(staging, b"preserve").unwrap();
         }
-        assert!(Attempt::begin(&root.models(), "owner__model")
+        assert!(Attempt::begin(&root.models(), "owner__model", &fixture())
             .err()
             .unwrap()
             .contains("real directory"));
@@ -208,13 +291,14 @@ fn staging_root_file_or_external_symlink_is_refused() {
 #[tokio::test]
 async fn aborted_task_leaves_only_private_orphan_then_local_curl_retry_promotes() {
     let root = Root::new();
-    let fixture = root.0.join("fixture");
-    fs::write(&fixture, b"local transfer fixture").unwrap();
+    let fixture_file = root.0.join("fixture");
+    fs::write(&fixture_file, b"local transfer fixture").unwrap();
     let (ready, waiting) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(download(
         root.models(),
         "owner__model".into(),
-        |dir| async move {
+        fixture(),
+        |dir, _| async move {
             tokio::fs::write(dir.join("weights"), b"partial")
                 .await
                 .unwrap();
@@ -228,20 +312,31 @@ async fn aborted_task_leaves_only_private_orphan_then_local_curl_retry_promotes(
     assert!(task.await.unwrap_err().is_cancelled());
     assert!(root.catalog().is_empty());
     assert_eq!(root.attempts().len(), 1);
-    download(root.models(), "owner__model".into(), |dir| async move {
-        let output = external_command("curl")?
-            .kill_on_drop(true)
-            .args(["-sfL", "-o"])
-            .arg(dir.join("weights"))
-            .arg(format!("file://{}", fixture.display()))
-            .output()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into());
-        }
-        Ok(())
-    })
+    let aborted = root.attempts()[0].clone();
+    assert_eq!(read_marker(&aborted).unwrap().state, STATE_IN_PROGRESS);
+    download(
+        root.models(),
+        "owner__model".into(),
+        fixture(),
+        |dir, resumed| async move {
+            assert!(
+                !resumed,
+                "D56: an in_progress (aborted) attempt is never adopted"
+            );
+            let output = external_command("curl")?
+                .kill_on_drop(true)
+                .args(["-sSfL", "-o"])
+                .arg(dir.join("weights"))
+                .arg(format!("file://{}", fixture_file.display()))
+                .output()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).into());
+            }
+            Ok(())
+        },
+    )
     .await
     .unwrap();
     assert_eq!(root.catalog(), vec!["owner/model"]);
@@ -249,17 +344,25 @@ async fn aborted_task_leaves_only_private_orphan_then_local_curl_retry_promotes(
         fs::read(root.models().join("owner__model/weights")).unwrap(),
         b"local transfer fixture"
     );
-    assert_eq!(root.attempts().len(), 1);
+    assert_eq!(root.attempts(), vec![aborted]);
     println!("macOS local fixture: interrupted -> catalog empty -> curl file retry promoted; orphan remains outside catalog");
 }
 
 #[tokio::test]
 async fn empty_download_staging_is_not_promoted_or_listed() {
     let root = Root::new();
-    let error = download(root.models(), "owner__model".into(), |_| async { Ok(()) })
-        .await
-        .unwrap_err();
-    assert!(error.contains("empty staging directory"), "{error}");
+    let error = download(
+        root.models(),
+        "owner__model".into(),
+        fixture(),
+        |_, _| async { Ok(()) },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.message.contains("empty staging directory"),
+        "{error:?}"
+    );
     assert!(!root.models().join("owner__model").exists());
     assert!(root.catalog().is_empty());
     assert!(root.attempts().is_empty());

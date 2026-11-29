@@ -19,6 +19,8 @@ export const translations: Record<Language, Record<string, string>> = {
     'modelhub.staging.failed': 'staging 조회 실패',
     'modelhub.staging.partial': '부분 조회 — 일부 메타데이터를 확인할 수 없습니다.',
     'modelhub.staging.truncated': '조회 중단 — 목록이 불완전할 수 있습니다. 전체 크기를 확인할 수 없습니다.',
+    'modelhub.staging.markerInterrupted': '기록: {repo} @ {revision} 전송 중단 — 같은 리비전으로 다시 다운로드하면 이어받습니다 (생존·삭제 안전성 근거 아님)',
+    'modelhub.staging.markerInProgress': '기록: {repo} @ {revision} 전송 중으로 기록됨 — 자동으로 이어받지 않습니다',
     'mlx.verifiedCheckpoint': '검증된 체크포인트: {iter} 반복',
     'mlx.saveEvery': '체크포인트 저장 주기 (반복)',
     'mlx.resumeSource': '중단된 학습의 체크포인트',
@@ -826,6 +828,11 @@ export const translations: Record<Language, Record<string, string>> = {
     'modelhub.dl.completed': '완료',
     'modelhub.dl.error': '오류',
     'modelhub.dl.unknownError': '알 수 없는 오류',
+    'modelhub.dl.resuming': '이전에 받다 만 파일에서 이어받는 중',
+    'modelhub.dl.totalSize': '전체 {size}',
+    'modelhub.search.weightsEstimate': '가중치 추정 ≈{size}',
+    'modelhub.search.weightsEstimateHint': 'HF safetensors 인덱스 기반 추정치이며 다운로드 크기가 아닙니다. 여러 구성 요소가 있는 저장소는 훨씬 클 수 있습니다. 실제 전체 크기는 다운로드를 시작하면 파일 목록에서 계산해 표시합니다.',
+    'modelhub.dl.resumable': '받은 파일은 지우지 않고 보관했습니다. 같은 모델을 다시 다운로드하면 저장소 리비전이 그대로일 때 이어받습니다.',
 
     // Data Ingestion toasts/errors/logs (hooks/useDataIngest)
     'dataIngest.err.historyLoad': '수집 이력 목록 로드 오류:',
@@ -1169,6 +1176,8 @@ export const translations: Record<Language, Record<string, string>> = {
     'modelhub.staging.failed': 'Staging scan failed',
     'modelhub.staging.partial': 'Partial scan — some metadata could not be read.',
     'modelhub.staging.truncated': 'Scan stopped early — the list may be incomplete; total size is unknown.',
+    'modelhub.staging.markerInterrupted': 'Recorded: {repo} @ {revision} transfer stopped — downloading it again at the same revision resumes it (not liveness or deletion-safety evidence)',
+    'modelhub.staging.markerInProgress': 'Recorded: {repo} @ {revision} as in progress — never resumed automatically',
     'mlx.verifiedCheckpoint': 'Verified checkpoint: iteration {iter}',
     'mlx.saveEvery': 'Checkpoint interval (iterations)',
     'mlx.resumeSource': 'Checkpoint from stopped training',
@@ -1982,6 +1991,11 @@ export const translations: Record<Language, Record<string, string>> = {
     'modelhub.dl.completed': 'Completed',
     'modelhub.dl.error': 'Error',
     'modelhub.dl.unknownError': 'Unknown error',
+    'modelhub.dl.resuming': 'Resuming from previously kept files',
+    'modelhub.dl.totalSize': '{size} total',
+    'modelhub.search.weightsEstimate': 'weights ≈{size}',
+    'modelhub.search.weightsEstimateHint': 'Estimate from the HF safetensors index, not the download size. Repositories with several components can be much larger. The real total is computed from the file list when a download starts.',
+    'modelhub.dl.resumable': 'Downloaded files were kept. Downloading this model again will resume them if the repository revision is unchanged.',
 
     // Data Ingestion toasts/errors/logs (hooks/useDataIngest)
     'dataIngest.err.historyLoad': 'Ingestion history list load error:',

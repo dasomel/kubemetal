@@ -33,6 +33,14 @@ export const ModelDownloadStagingCard: React.FC<Props> = ({ inventory, error, on
             <p className="text-bodyStrong text-ink break-all">{entry.id}</p>
             <p className="text-caption text-inkMuted">{t(`modelhub.staging.${entry.state}`)} · {entry.size_bytes === null ? t('modelhub.staging.sizeUnknown') : t('modelhub.staging.bytes', { size: entry.size_bytes })}</p>
             <p className="text-caption text-inkFaint">{t(`modelhub.staging.${entry.reason}`)}</p>
+            {entry.marker && (
+              <p className="text-caption text-inkMuted break-all">
+                {t(entry.marker.state === 'interrupted' && entry.state !== 'active' ? 'modelhub.staging.markerInterrupted' : 'modelhub.staging.markerInProgress', {
+                  repo: entry.marker.repo_id,
+                  revision: entry.marker.revision.slice(0, 12),
+                })}
+              </p>
+            )}
             {entry.errors.map((detail, index) => <p key={index} className="text-caption text-danger break-all">{detail}</p>)}
           </div>
         ))}

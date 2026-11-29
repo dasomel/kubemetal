@@ -2,7 +2,7 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::fd::{FromRawFd, IntoRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
@@ -80,21 +80,31 @@ impl Directory {
         Ok(false)
     }
     pub(super) fn open(&self, name: &OsStr) -> io::Result<File> {
-        let name = CString::new(name.as_bytes())?;
-        // SAFETY: dirfd is borrowed from a live DIR; name is NUL terminated.
-        let fd = unsafe {
-            libc::openat(
-                libc::dirfd(self.0),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            // SAFETY: openat returned a newly owned descriptor.
-            Ok(unsafe { File::from_raw_fd(fd) })
-        }
+        // SAFETY: dirfd is borrowed from a live DIR owned by self.
+        open_at(unsafe { libc::dirfd(self.0) }, name)
+    }
+}
+
+/// No-follow `openat` relative to an open directory descriptor (never a path).
+pub(super) fn open_in(dir: &File, name: &OsStr) -> io::Result<File> {
+    open_at(dir.as_raw_fd(), name)
+}
+
+fn open_at(dirfd: libc::c_int, name: &OsStr) -> io::Result<File> {
+    let name = CString::new(name.as_bytes())?;
+    // SAFETY: the caller keeps dirfd alive for this call; name is NUL terminated.
+    let fd = unsafe {
+        libc::openat(
+            dirfd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        // SAFETY: openat returned a newly owned descriptor.
+        Ok(unsafe { File::from_raw_fd(fd) })
     }
 }
 impl Drop for Directory {
