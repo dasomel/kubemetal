@@ -4,6 +4,16 @@
 
 이 형식은 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)를 따르며, 이 프로젝트는 [유의적 버전](https://semver.org/lang/ko/spec/v2.0.0.html)을 준수합니다.
 
+## [0.3.5] - 2026-11-29
+
+### 변경
+
+- SeaweedFS가 데이터를 파드의 임시 저장소 대신 영구 볼륨에 저장합니다. 업로드한 모델과 MLflow 아티팩트가 파드 재시작 후에도 남고, 노드의 작은 루트 디스크를 채우지 않습니다. 적용하려면 프로비저닝을 다시 실행하세요. 이전 임시 저장소의 데이터는 옮겨지지 않습니다.
+
+### 수정
+
+- 모델 허브에서 수 GB 모델을 SeaweedFS에 업로드할 때 "upload failed (HTTP )"로 실패하던 문제를 고쳤습니다. 파일을 메모리에 올리지 않고 스트리밍으로 보내며, 대용량 업로드 중 SeaweedFS가 메모리 부족으로 죽지 않습니다. 업로드가 실패하면 HTTP 상태와 사유를 보여 줍니다.
+
 ## [0.3.4] - 2026-11-29
 
 ### 추가
@@ -136,6 +146,7 @@
 - AI Ops 클러스터 진단 기능 및 다중 클러스터 배포 대상 추상화를 지원합니다.
 - 한국어 및 영어 다국어 사용자 인터페이스를 지원합니다.
 
+[0.3.5]: https://github.com/dasomel/kubemetal/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/dasomel/kubemetal/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/dasomel/kubemetal/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/dasomel/kubemetal/compare/v0.3.1...v0.3.2

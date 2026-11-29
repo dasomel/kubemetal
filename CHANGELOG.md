@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5] - 2026-11-29
+
+### Changed
+
+- SeaweedFS now stores its data on a persistent volume instead of temporary pod storage, so uploaded models and MLflow artifacts survive a pod restart and no longer fill the node's small root disk. Re-run provisioning to apply it; data in the old temporary storage is not carried over.
+
+### Fixed
+
+- Uploading a multi-GB model to SeaweedFS from the Model Hub no longer fails with "upload failed (HTTP )": files are streamed instead of loaded into memory, and SeaweedFS no longer runs out of memory during large uploads. A failed upload now reports the HTTP status and the reason.
+
 ## [0.3.4] - 2026-11-29
 
 ### Added
@@ -136,6 +146,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Support AI ops cluster diagnostics and multi-cluster deployment target abstractions.
 - Support bilingual user interface in English and Korean.
 
+[0.3.5]: https://github.com/dasomel/kubemetal/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/dasomel/kubemetal/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/dasomel/kubemetal/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/dasomel/kubemetal/compare/v0.3.1...v0.3.2
