@@ -10,14 +10,18 @@
 //!    first-launch tasks are accepted in the GUI — `xcodebuild -license accept` needs sudo).
 //! 2. **Metal Toolchain** — `xcodebuild -downloadComponent MetalToolchain`.
 //! 3. **CuMetal CLI** — `brew tap lulzx/tap`, `brew trust --formula lulzx/tap/cumetal`,
-//!    `brew install lulzx/tap/cumetal`. The trust scope is that one formula.
+//!    `brew install lulzx/tap/cumetal`. The trust scope is that one formula. Offered only when the
+//!    `xcode-select` selection already is the Xcode the probes use: Homebrew strips
+//!    `DEVELOPER_DIR`, so under an override the formula would see CLT and odie after installing
+//!    llvm. Then the step is `attention` with a copyable `sudo xcode-select -s …` the user runs.
 //!
 //! Every argv is a compile-time constant ([`plan`]); the frontend picks a [`SetupStep`] enum and
-//! nothing else. No sudo, no `xcode-select -s`: when Xcode exists but Command Line Tools are
-//! selected, children get `DEVELOPER_DIR=<Xcode.app>/Contents/Developer` (xcrun honors it —
-//! measured 2026-11-29: `DEVELOPER_DIR=/nonexistent xcrun --find clang` → "missing DEVELOPER_DIR
-//! path"). One job at a time, output bounded to the last [`MAX_LINES`] lines, cancel kills the
-//! child's process group. A job's success is **only** the re-probe saying the step is satisfied
+//! nothing else. The app never runs sudo or `xcode-select -s`: when Xcode exists but Command Line
+//! Tools are selected, the xcrun/xcodebuild children (probes, Metal Toolchain) get
+//! `DEVELOPER_DIR=<Xcode.app>/Contents/Developer` (measured 2026-11-29: a bogus value makes both
+//! `xcrun --find clang` and `xcodebuild -version` fail with "missing DEVELOPER_DIR path"). One
+//! job at a time, output bounded to the last [`MAX_LINES`] lines, cancel kills the child's
+//! process group. A job's success is **only** the re-probe saying the step is satisfied
 //! (D22) — an exit code alone is never reported as "installed".
 
 use std::collections::VecDeque;
@@ -27,10 +31,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 
-use super::{CommandRunner, CumetalStatus, RunOutcome, SystemRunner};
+use super::{CommandRunner, CumetalStatus, DeveloperDirEnv, RunOutcome, SystemRunner};
 use crate::services::process::{external_command, resolve_cli_path};
 
 /// Mac App Store page for Xcode (fixed; the frontend cannot supply a URL).
@@ -129,24 +133,41 @@ pub(crate) struct ChildSpec {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
     pub timeout: Duration,
 }
 
-pub(crate) fn child_env(developer_dir: Option<&str>) -> Vec<(String, String)> {
-    developer_dir
-        .map(|d| vec![("DEVELOPER_DIR".to_string(), d.to_string())])
-        .unwrap_or_default()
+/// The `DEVELOPER_DIR` policy per step. The Metal Toolchain step is a direct `xcodebuild` child,
+/// which honors `DEVELOPER_DIR` (measured: `DEVELOPER_DIR=/nonexistent/Dev xcodebuild -version`
+/// → "missing DEVELOPER_DIR path"). The brew step gets none: Homebrew strips it anyway, and the
+/// step is only offered when the selection already is the Xcode (`homebrew_selection_mismatch`).
+pub(crate) fn step_env(step: SetupStep, xcode: &XcodeDetection) -> DeveloperDirEnv {
+    match step {
+        SetupStep::MetalToolchain => DeveloperDirEnv::from_xcode(xcode),
+        SetupStep::CumetalCli => DeveloperDirEnv::default(),
+    }
 }
 
 pub(crate) fn child_spec(
     cmd: &SetupCommand,
-    developer_dir: Option<&str>,
+    dev: &DeveloperDirEnv,
     timeout: Duration,
 ) -> ChildSpec {
+    let env = dev
+        .set
+        .as_ref()
+        .map(|d| vec![("DEVELOPER_DIR".to_string(), d.clone())])
+        .unwrap_or_default();
+    let env_remove = if dev.set.is_none() && dev.clear {
+        vec!["DEVELOPER_DIR".to_string()]
+    } else {
+        Vec::new()
+    };
     ChildSpec {
         program: cmd.program.to_string(),
         args: cmd.args.iter().map(|a| a.to_string()).collect(),
-        env: child_env(developer_dir),
+        env,
+        env_remove,
         timeout,
     }
 }
@@ -161,12 +182,21 @@ pub struct XcodeDetection {
     pub app_path: Option<String>,
     /// `<app>/Contents/Developer` of `app_path`.
     pub developer_dir: Option<String>,
-    /// `xcode-select -p` output, or None with `selected_error`.
+    /// `xcode-select -p` run with `DEVELOPER_DIR` removed: the system selection, which is what
+    /// Homebrew sees (it filters `DEVELOPER_DIR` out). None with `selected_error`.
     pub selected_developer_dir: Option<String>,
     pub selected_error: Option<String>,
-    /// The `DEVELOPER_DIR` children get. None = inherit (the selected dir already is this Xcode,
-    /// or the app was launched with `DEVELOPER_DIR` pointing at an Xcode).
+    /// The `DEVELOPER_DIR` xcrun/xcodebuild children get. None = they use the selection.
     pub developer_dir_override: Option<String>,
+    /// The `DEVELOPER_DIR` the app itself was launched with, if any (reported verbatim).
+    pub inherited_developer_dir: Option<String>,
+    /// True when an inherited value was rejected (not an Xcode) and no override replaces it:
+    /// children get it removed, so they see exactly the selection reported above.
+    pub clear_inherited_developer_dir: bool,
+    /// True when the Xcode the probes use is not the system selection. Homebrew strips
+    /// `DEVELOPER_DIR` (`extend/ENV/shared.rb` SANITIZED_VARS, the `xcrun` shim unsets it), so
+    /// the cumetal formula would see the selection (CLT) and odie — the brew step is not offered.
+    pub homebrew_selection_mismatch: bool,
 }
 
 /// `/Applications/Xcode.app/Contents/Developer` → `/Applications/Xcode.app`.
@@ -188,41 +218,74 @@ pub(crate) fn choose_xcode(
         Err(e) => (None, Some(e)),
     };
     let found = |dir: &str| app_of_developer_dir(dir).filter(|_| is_dir(Path::new(dir)));
+    let inherited = inherited_developer_dir.filter(|d| !d.trim().is_empty());
     let mut out = XcodeDetection {
         app_path: None,
         developer_dir: None,
         selected_developer_dir: selected_developer_dir.clone(),
         selected_error,
         developer_dir_override: None,
+        inherited_developer_dir: inherited.clone(),
+        clear_inherited_developer_dir: false,
+        homebrew_selection_mismatch: false,
     };
-    // An inherited DEVELOPER_DIR wins over xcode-select for every child, so honor it as-is.
-    if let Some(dir) = inherited_developer_dir.filter(|d| !d.trim().is_empty()) {
-        if let Some(app) = found(&dir) {
+    // Every child either gets the Xcode we report (set explicitly) or has an inherited value we
+    // rejected removed — never a DEVELOPER_DIR the panel does not show.
+    let chosen = inherited
+        .as_deref()
+        .and_then(|dir| found(dir).map(|app| (app, dir.to_string(), true)))
+        .or_else(|| {
+            selected_developer_dir
+                .as_deref()
+                .and_then(|dir| found(dir).map(|app| (app, dir.to_string(), false)))
+        })
+        .or_else(|| {
+            XCODE_CANDIDATES.iter().find_map(|app| {
+                let dir = format!("{app}/Contents/Developer");
+                is_dir(Path::new(&dir)).then(|| (app.to_string(), dir, true))
+            })
+        });
+    match chosen {
+        Some((app, dir, explicit)) => {
             out.app_path = Some(app);
-            out.developer_dir = Some(dir);
-            return out;
-        }
-    }
-    if let Some(dir) = selected_developer_dir {
-        if let Some(app) = found(&dir) {
-            out.app_path = Some(app);
-            out.developer_dir = Some(dir);
-            return out;
-        }
-    }
-    for app in XCODE_CANDIDATES {
-        let dir = format!("{app}/Contents/Developer");
-        if is_dir(Path::new(&dir)) {
-            out.app_path = Some(app.to_string());
             out.developer_dir = Some(dir.clone());
-            out.developer_dir_override = Some(dir);
-            return out;
+            if explicit {
+                out.developer_dir_override = Some(dir);
+            } else {
+                out.clear_inherited_developer_dir = inherited.is_some();
+            }
         }
+        None => out.clear_inherited_developer_dir = inherited.is_some(),
     }
+    let norm = |d: &str| d.trim_end_matches('/').to_string();
+    out.homebrew_selection_mismatch = match (&out.developer_dir, &selected_developer_dir) {
+        (Some(used), Some(sel)) => norm(used) != norm(sel),
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
     out
 }
 
-/// Read-only: `xcode-select -p` + directory checks. Never changes the selection.
+/// `sudo xcode-select -s …` the user may run themselves so Homebrew sees the same Xcode.
+/// Shown for copying only; the app never runs sudo.
+pub(crate) fn xcode_select_command(xcode: &XcodeDetection) -> Option<String> {
+    xcode
+        .developer_dir
+        .as_deref()
+        .filter(|_| xcode.homebrew_selection_mismatch)
+        .map(|dir| format!("sudo xcode-select -s {dir}"))
+}
+
+/// Production detection: `xcode-select -p` with `DEVELOPER_DIR` removed (the system selection).
+pub(crate) async fn detect_xcode_system() -> XcodeDetection {
+    detect_xcode(&SystemRunner::with_developer_dir(
+        super::DeveloperDirEnv::cleared(),
+    ))
+    .await
+}
+
+/// Read-only: `xcode-select -p` + directory checks. Never changes the selection. The runner must
+/// not inject `DEVELOPER_DIR` (see [`detect_xcode_system`]).
 pub(crate) async fn detect_xcode<R: CommandRunner>(runner: &R) -> XcodeDetection {
     let selected = match runner.run("xcode-select", &["-p"], PROBE_TIMEOUT).await {
         RunOutcome::Finished {
@@ -343,24 +406,31 @@ pub struct SetupStepStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ManualCommands {
     pub metal_toolchain: Vec<String>,
+    /// No `DEVELOPER_DIR=` prefix: Homebrew strips it, so it would be a false promise.
     pub cumetal_cli: Vec<String>,
     pub homebrew: Vec<String>,
+    /// `sudo xcode-select -s <Xcode>/Contents/Developer` when Homebrew would see another
+    /// developer dir than the probes; empty otherwise. The user runs it; the app never does.
+    pub xcode_select: Vec<String>,
 }
 
-pub(crate) fn manual_commands(developer_dir: Option<&str>) -> ManualCommands {
-    let prefix = developer_dir
+pub(crate) fn manual_commands(xcode: &XcodeDetection) -> ManualCommands {
+    let toolchain_prefix = xcode
+        .developer_dir_override
+        .as_deref()
         .map(|d| format!("DEVELOPER_DIR={d} "))
         .unwrap_or_default();
-    let lines = |step| {
+    let lines = |step, prefix: &str| {
         plan(step)
             .iter()
             .map(|c| format!("{prefix}{}", c.display()))
             .collect()
     };
     ManualCommands {
-        metal_toolchain: lines(SetupStep::MetalToolchain),
-        cumetal_cli: lines(SetupStep::CumetalCli),
+        metal_toolchain: lines(SetupStep::MetalToolchain, &toolchain_prefix),
+        cumetal_cli: lines(SetupStep::CumetalCli, ""),
         homebrew: vec![HOMEBREW_INSTALL_COMMAND.to_string()],
+        xcode_select: xcode_select_command(xcode).into_iter().collect(),
     }
 }
 
@@ -420,7 +490,9 @@ pub(crate) fn derive_steps(
             state: SetupStepState::Done,
             detail: tc.metal.clone(),
         }
-    } else if xcode.app_path.is_none() {
+    } else if xcode.app_path.is_none() || first_launch.state == FirstLaunchState::NeedsAttention {
+        // Xcode reported pending license/first-launch tasks: finish those first. An `unknown`
+        // check (it could not run) does not block — nothing is known either way.
         SetupStepStatus {
             step: SetupStepId::MetalToolchain,
             state: SetupStepState::Blocked,
@@ -447,6 +519,17 @@ pub(crate) fn derive_steps(
             state: SetupStepState::Blocked,
             detail: None,
         }
+    } else if let Some(cmd) = xcode_select_command(xcode) {
+        // B1: Homebrew strips DEVELOPER_DIR, so the formula's `xcrun --find metal` would use the
+        // selection and odie after installing llvm. Not offered until the selection is this Xcode.
+        SetupStepStatus {
+            step: SetupStepId::CumetalCli,
+            state: SetupStepState::Attention,
+            detail: Some(format!(
+                "Homebrew ignores DEVELOPER_DIR; the selected developer dir is {}. Run: {cmd}",
+                xcode.selected_developer_dir.as_deref().unwrap_or("unknown")
+            )),
+        }
     } else if let Err(e) = brew {
         SetupStepStatus {
             step: SetupStepId::CumetalCli,
@@ -471,7 +554,7 @@ pub(crate) fn assemble_status(
     probe: CumetalStatus,
 ) -> CumetalSetupStatus {
     let steps = derive_steps(&xcode, &first_launch, &brew, &probe);
-    let manual_commands = manual_commands(xcode.developer_dir_override.as_deref());
+    let manual_commands = manual_commands(&xcode);
     let (brew_path, brew_error) = match brew {
         Ok(p) => (Some(p), None),
         Err(e) => (None, Some(e)),
@@ -489,8 +572,8 @@ pub(crate) fn assemble_status(
 
 /// Read-only probe of everything the panel shows. Installs nothing.
 pub async fn system_setup_status() -> CumetalSetupStatus {
-    let xcode = detect_xcode(&SystemRunner::default()).await;
-    let runner = SystemRunner::with_developer_dir(xcode.developer_dir_override.clone());
+    let xcode = detect_xcode_system().await;
+    let runner = SystemRunner::with_developer_dir(super::DeveloperDirEnv::from_xcode(&xcode));
     let first_launch = if xcode.app_path.is_some() {
         first_launch_from(
             runner
@@ -537,9 +620,11 @@ pub struct SetupJob {
     pub lines: VecDeque<String>,
     pub dropped_lines: u64,
     pub current_command: Option<String>,
-    /// Exit code of the last command that ran (None while running / on spawn failure).
+    /// Exit code of the last command that ran (None while running, on spawn failure or signal).
     pub exit_code: Option<i32>,
-    /// Why the commands stopped early (spawn failure, timeout, nonzero exit), verbatim.
+    /// Signal that terminated the last command, if it did not exit normally.
+    pub signal: Option<i32>,
+    /// Why the commands stopped early (spawn failure, timeout, nonzero exit, signal), verbatim.
     pub error: Option<String>,
     /// From the re-probe after the job ended. None while running.
     pub step_satisfied: Option<bool>,
@@ -549,6 +634,12 @@ pub struct SetupJob {
     pub final_status: Option<CumetalSetupStatus>,
     pub started_at_unix: u64,
     pub finished_at_unix: Option<u64>,
+    /// Process group of the running child, so app exit can kill it (not serialized).
+    #[serde(skip)]
+    pgid: Option<u32>,
+    /// Stream whose last line ended in '\r' (a progress line the next one replaces).
+    #[serde(skip)]
+    cr_stream: Option<u8>,
 }
 
 fn now_unix() -> u64 {
@@ -556,6 +647,19 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn cap_line(line: &str) -> String {
+    let mut line = line.trim_end().to_string();
+    if line.len() > MAX_LINE_BYTES {
+        let mut end = MAX_LINE_BYTES;
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        line.truncate(end);
+        line.push('…');
+    }
+    line
 }
 
 impl SetupJob {
@@ -568,30 +672,35 @@ impl SetupJob {
             dropped_lines: 0,
             current_command: None,
             exit_code: None,
+            signal: None,
             error: None,
             step_satisfied: None,
             probe_detail: None,
             final_status: None,
             started_at_unix: now_unix(),
             finished_at_unix: None,
+            pgid: None,
+            cr_stream: None,
         }
     }
 
     pub(crate) fn push_line(&mut self, line: &str) {
-        let mut line = line.trim_end().to_string();
-        if line.len() > MAX_LINE_BYTES {
-            let mut end = MAX_LINE_BYTES;
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            line.truncate(end);
-            line.push('…');
-        }
-        self.lines.push_back(line);
+        self.cr_stream = None;
+        self.lines.push_back(cap_line(line));
         while self.lines.len() > MAX_LINES {
             self.lines.pop_front();
             self.dropped_lines += 1;
         }
+    }
+
+    /// A line from a child stream. A line ended by '\r' is progress: the next line from the
+    /// same stream replaces it, so a progress bar shows live without flooding the buffer.
+    pub(crate) fn push_stream_line(&mut self, stream: u8, line: &str, ended_by_cr: bool) {
+        if self.cr_stream == Some(stream) && !self.lines.is_empty() {
+            self.lines.pop_back();
+        }
+        self.push_line(line);
+        self.cr_stream = ended_by_cr.then_some(stream);
     }
 }
 
@@ -603,6 +712,20 @@ impl JobLog {
     pub(crate) fn push(&self, line: &str) {
         self.update(|j| j.push_line(line));
     }
+    pub(crate) fn push_stream(&self, stream: u8, line: &str, ended_by_cr: bool) {
+        self.update(|j| j.push_stream_line(stream, line, ended_by_cr));
+    }
+    /// An empty "\n" after a "\r" line ends that progress line (it stays).
+    pub(crate) fn end_progress(&self, stream: u8) {
+        self.update(|j| {
+            if j.cr_stream == Some(stream) {
+                j.cr_stream = None;
+            }
+        });
+    }
+    pub(crate) fn set_pgid(&self, pgid: Option<u32>) {
+        self.update(|j| j.pgid = pgid);
+    }
     fn update(&self, f: impl FnOnce(&mut SetupJob)) {
         if let Ok(mut guard) = self.0.lock() {
             if let Some(job) = guard.as_mut() {
@@ -613,7 +736,10 @@ impl JobLog {
 }
 
 pub(crate) enum ChildOutcome {
-    Exited(Option<i32>),
+    Exited {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
     SpawnFailed(String),
     TimedOut,
     Cancelled,
@@ -634,12 +760,17 @@ pub(crate) trait SetupRunner: Clone + Send + Sync + 'static {
 #[derive(Default)]
 pub struct CumetalSetupState {
     busy: Arc<AtomicBool>,
+    /// Set by `cancel` while busy; read by `start` so a cancel during its pre-start re-probe
+    /// prevents the job instead of being lost.
+    cancel_requested: Arc<AtomicBool>,
     job: Arc<Mutex<Option<SetupJob>>>,
     cancel: Arc<Mutex<Option<watch::Sender<bool>>>>,
     next_id: AtomicU64,
 }
 
 pub const ALREADY_RUNNING: &str = "A CuMetal setup step is already running.";
+pub const CANCELLED_BEFORE_START: &str =
+    "The CuMetal setup step was cancelled before it started; nothing was run.";
 
 /// Releases the single-job slot however the job ends (including a panic in the task).
 struct BusyGuard(Arc<AtomicBool>);
@@ -657,16 +788,31 @@ impl CumetalSetupState {
             .map_err(|e| format!("Cannot read CuMetal setup job: {e}"))
     }
 
-    /// Signals the running job to stop. Returns false if nothing is running.
+    /// Requests a stop. Returns false if nothing is running. While `start` is still re-probing,
+    /// the request makes that `start` return `CANCELLED_BEFORE_START` instead of running.
     pub fn cancel(&self) -> Result<bool, String> {
         if !self.busy.load(Ordering::SeqCst) {
             return Ok(false);
         }
+        self.cancel_requested.store(true, Ordering::SeqCst);
         let guard = self
             .cancel
             .lock()
             .map_err(|e| format!("Cannot cancel CuMetal setup job: {e}"))?;
-        Ok(guard.as_ref().is_some_and(|tx| tx.send(true).is_ok()))
+        if let Some(tx) = guard.as_ref() {
+            let _ = tx.send(true);
+        }
+        Ok(true)
+    }
+
+    /// App exit: SIGKILL the running child's whole process group (brew/cmake grandchildren too).
+    pub fn kill_active_group(&self) {
+        let pgid = self
+            .job
+            .lock()
+            .ok()
+            .and_then(|j| j.as_ref().and_then(|j| j.pgid));
+        signal_group(pgid, libc::SIGKILL);
     }
 
     /// Re-probes first and refuses unless the step is `pending` — the backend, not the button,
@@ -684,7 +830,16 @@ impl CumetalSetupState {
             return Err(ALREADY_RUNNING.to_string());
         }
         let busy = BusyGuard(self.busy.clone());
+        self.cancel_requested.store(false, Ordering::SeqCst);
+        // The previous job's sender must not swallow a cancel aimed at this one.
+        *self
+            .cancel
+            .lock()
+            .map_err(|e| format!("Cannot record CuMetal setup job: {e}"))? = None;
         let status = runner.probe().await;
+        if self.cancel_requested.load(Ordering::SeqCst) {
+            return Err(CANCELLED_BEFORE_START.to_string());
+        }
         let current = status.step(step.id());
         if current.state != SetupStepState::Pending {
             return Err(format!(
@@ -697,7 +852,7 @@ impl CumetalSetupState {
                     .unwrap_or_default()
             ));
         }
-        let developer_dir = status.xcode.developer_dir_override.clone();
+        let env = step_env(step, &status.xcode);
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         let job = SetupJob::new(id, step);
         let (tx, rx) = watch::channel(false);
@@ -705,12 +860,20 @@ impl CumetalSetupState {
             .job
             .lock()
             .map_err(|e| format!("Cannot record CuMetal setup job: {e}"))? = Some(job.clone());
-        *self
-            .cancel
-            .lock()
-            .map_err(|e| format!("Cannot record CuMetal setup job: {e}"))? = Some(tx);
+        {
+            let mut guard = self
+                .cancel
+                .lock()
+                .map_err(|e| format!("Cannot record CuMetal setup job: {e}"))?;
+            // A cancel that landed between the check above and here still stops the job
+            // before its first command (run_job checks the flag first).
+            if self.cancel_requested.load(Ordering::SeqCst) {
+                let _ = tx.send(true);
+            }
+            *guard = Some(tx);
+        }
         let log = JobLog(self.job.clone());
-        tokio::spawn(run_job(runner, step, developer_dir, log, rx, busy));
+        tokio::spawn(run_job(runner, step, env, log, rx, busy));
         Ok(job)
     }
 }
@@ -718,16 +881,17 @@ impl CumetalSetupState {
 async fn run_job<R: SetupRunner>(
     runner: R,
     step: SetupStep,
-    developer_dir: Option<String>,
+    env: DeveloperDirEnv,
     log: JobLog,
     cancel: watch::Receiver<bool>,
     _busy: BusyGuard,
 ) {
-    if let Some(dir) = &developer_dir {
+    if let Some(dir) = &env.set {
         log.push(&format!("DEVELOPER_DIR={dir}"));
     }
     let mut cancelled = false;
     let mut exit_code = None;
+    let mut signal = None;
     let mut error = None;
     for cmd in plan(step) {
         if *cancel.borrow() {
@@ -737,12 +901,17 @@ async fn run_job<R: SetupRunner>(
         let display = cmd.display();
         log.update(|j| j.current_command = Some(display.clone()));
         log.push(&format!("$ {display}"));
-        let spec = child_spec(cmd, developer_dir.as_deref(), step.timeout());
+        let spec = child_spec(cmd, &env, step.timeout());
         match runner.run_child(spec, log.clone(), cancel.clone()).await {
-            ChildOutcome::Exited(Some(0)) => exit_code = Some(0),
-            ChildOutcome::Exited(code) => {
+            ChildOutcome::Exited { code: Some(0), .. } => exit_code = Some(0),
+            ChildOutcome::Exited { code, signal: sig } => {
                 exit_code = code;
-                error = Some(format!("`{display}` exited with code {code:?}"));
+                signal = sig;
+                error = Some(match (code, sig) {
+                    (Some(c), _) => format!("`{display}` exited with code {c}"),
+                    (None, Some(s)) => format!("`{display}` was terminated by signal {s}"),
+                    (None, None) => format!("`{display}` ended without an exit code or signal"),
+                });
                 break;
             }
             ChildOutcome::SpawnFailed(e) => {
@@ -771,6 +940,7 @@ async fn run_job<R: SetupRunner>(
     let satisfied = probe_step.state == SetupStepState::Done;
     log.update(|j| {
         j.exit_code = exit_code;
+        j.signal = signal;
         j.error = error;
         j.step_satisfied = Some(satisfied);
         j.probe_detail = probe_step.detail.clone();
@@ -797,8 +967,11 @@ impl SystemSetupRunner {
     /// The exact `Command` a setup child is spawned with (tests inspect argv/env without running).
     pub(crate) fn command(spec: &ChildSpec) -> Result<tokio::process::Command, String> {
         let mut cmd = external_command(&spec.program)?;
-        cmd.args(&spec.args)
-            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+        cmd.args(&spec.args);
+        for key in &spec.env_remove {
+            cmd.env_remove(key);
+        }
+        cmd.envs(spec.env.iter().map(|(k, v)| (k, v)))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -809,27 +982,40 @@ impl SystemSetupRunner {
     }
 }
 
-async fn pump<S: AsyncRead + Unpin>(stream: S, log: JobLog) {
-    let mut reader = BufReader::new(stream);
-    let mut buf = Vec::new();
+fn flush_line(log: &JobLog, stream: u8, line: &mut Vec<u8>, ended_by_cr: bool) {
+    if line.is_empty() {
+        if !ended_by_cr {
+            log.end_progress(stream);
+        }
+        return;
+    }
+    let text = String::from_utf8_lossy(line);
+    log.push_stream(stream, &text, ended_by_cr);
+    line.clear();
+}
+
+/// Reads a child stream in fixed chunks. '\n' and '\r' both end a line, and a line never holds
+/// more than `MAX_LINE_BYTES + 1` bytes (the rest is dropped until the next break), so
+/// `\r`-only progress output can neither grow memory nor stay invisible.
+pub(crate) async fn pump<S: AsyncRead + Unpin>(mut stream: S, log: JobLog, stream_id: u8) {
+    let mut chunk = [0u8; 4096];
+    let mut line: Vec<u8> = Vec::with_capacity(256);
     loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
+        let n = match stream.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&buf);
-                // Progress bars rewrite the line with '\r'; keep the latest segment.
-                let line = text
-                    .split('\r')
-                    .map(str::trim_end)
-                    .rfind(|s| !s.is_empty())
-                    .unwrap_or("");
-                if !line.is_empty() {
-                    log.push(line);
-                }
+            Ok(n) => n,
+        };
+        for &byte in &chunk[..n] {
+            match byte {
+                b'\n' => flush_line(&log, stream_id, &mut line, false),
+                b'\r' => flush_line(&log, stream_id, &mut line, true),
+                // One byte over the cap makes `cap_line` mark the truncation.
+                _ if line.len() <= MAX_LINE_BYTES => line.push(byte),
+                _ => {}
             }
         }
     }
+    flush_line(&log, stream_id, &mut line, false);
 }
 
 fn signal_group(pid: Option<u32>, signal: i32) {
@@ -841,14 +1027,29 @@ fn signal_group(pid: Option<u32>, signal: i32) {
     }
 }
 
+/// SIGTERM the group, wait up to `KILL_GRACE` for the leader, then SIGKILL the group anyway:
+/// the leader may exit on TERM while brew's/cmake's grandchildren linger.
 async fn stop_child(child: &mut tokio::process::Child, pid: Option<u32>) {
     signal_group(pid, libc::SIGTERM);
-    if tokio::time::timeout(KILL_GRACE, child.wait())
-        .await
-        .is_err()
-    {
-        signal_group(pid, libc::SIGKILL);
+    let exited = tokio::time::timeout(KILL_GRACE, child.wait()).await.is_ok();
+    signal_group(pid, libc::SIGKILL);
+    if !exited {
         let _ = child.kill().await;
+    }
+}
+
+/// If the `run_child` future is dropped mid-run (runtime shutdown, task abort), `kill_on_drop`
+/// only kills the leader; this kills the whole group.
+struct GroupGuard {
+    pid: Option<u32>,
+    armed: bool,
+}
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            signal_group(self.pid, libc::SIGKILL);
+        }
     }
 }
 
@@ -870,14 +1071,16 @@ impl SetupRunner for SystemSetupRunner {
             }
         };
         let pid = child.id();
+        let mut guard = GroupGuard { pid, armed: true };
+        log.set_pgid(pid);
         let out = child
             .stdout
             .take()
-            .map(|s| tokio::spawn(pump(s, log.clone())));
+            .map(|s| tokio::spawn(pump(s, log.clone(), 1)));
         let err = child
             .stderr
             .take()
-            .map(|s| tokio::spawn(pump(s, log.clone())));
+            .map(|s| tokio::spawn(pump(s, log.clone(), 2)));
         let cancelled = async {
             // A dropped sender is not a cancel request.
             if cancel.wait_for(|c| *c).await.is_err() {
@@ -886,7 +1089,10 @@ impl SetupRunner for SystemSetupRunner {
         };
         let outcome = tokio::select! {
             r = child.wait() => match r {
-                Ok(status) => ChildOutcome::Exited(status.code()),
+                Ok(status) => {
+                    use std::os::unix::process::ExitStatusExt;
+                    ChildOutcome::Exited { code: status.code(), signal: status.signal() }
+                }
                 Err(e) => ChildOutcome::SpawnFailed(format!("waiting for '{}' failed: {e}", spec.program)),
             },
             _ = tokio::time::sleep(spec.timeout) => {
@@ -898,8 +1104,20 @@ impl SetupRunner for SystemSetupRunner {
                 ChildOutcome::Cancelled
             }
         };
-        for task in [out, err].into_iter().flatten() {
-            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        // Whatever ended the leader, nothing else from this group may outlive the step (or keep
+        // our pipes open). While a member lives the pgid cannot be reused, so this is safe; an
+        // empty group just returns ESRCH. After this, never signal that pgid again.
+        signal_group(pid, libc::SIGKILL);
+        guard.armed = false;
+        log.set_pgid(None);
+        // Drain what is buffered, then abort: a lingering writer must not keep a pump alive.
+        for mut task in [out, err].into_iter().flatten() {
+            if tokio::time::timeout(Duration::from_secs(2), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+            }
         }
         outcome
     }

@@ -37,6 +37,11 @@ fn xcode(present: bool) -> XcodeDetection {
     })
 }
 
+/// Xcode installed AND selected (`xcode-select -s` done): no override, Homebrew sees it too.
+fn xcode_selected() -> XcodeDetection {
+    choose_xcode(Ok(XCODE_DEV.into()), None, |p| p == Path::new(XCODE_DEV))
+}
+
 fn launched() -> FirstLaunchCheck {
     FirstLaunchCheck {
         state: FirstLaunchState::Ok,
@@ -103,7 +108,48 @@ fn inherited_developer_dir_pointing_at_xcode_is_honored() {
     let custom = "/Users/me/Apps/Xcode-26.app/Contents/Developer";
     let x = choose_xcode(Ok(CLT.into()), Some(custom.into()), |_| true);
     assert_eq!(x.app_path.as_deref(), Some("/Users/me/Apps/Xcode-26.app"));
+    // Set explicitly, so what the panel reports is what children get.
+    assert_eq!(x.developer_dir_override.as_deref(), Some(custom));
+    assert!(!x.clear_inherited_developer_dir);
+    // Homebrew drops the inherited value and sees the CLT selection.
+    assert!(x.homebrew_selection_mismatch);
+}
+
+#[test]
+fn rejected_inherited_developer_dir_is_cleared_or_replaced_for_children() {
+    // Inherited CLT path, no Xcode: children must not keep it silently.
+    let x = choose_xcode(Ok(CLT.into()), Some(CLT.into()), |_| false);
+    assert_eq!(x.inherited_developer_dir.as_deref(), Some(CLT));
     assert_eq!(x.developer_dir_override, None);
+    assert!(x.clear_inherited_developer_dir);
+    let env = DeveloperDirEnv::from_xcode(&x);
+    let cmd = SystemRunner::with_developer_dir(env.clone())
+        .command("xcrun", &["--find", "metal"])
+        .unwrap();
+    assert!(
+        envs(&cmd).contains(&("DEVELOPER_DIR".into(), None)),
+        "removed for the child"
+    );
+    let spec = child_spec(
+        &plan(SetupStep::MetalToolchain)[0],
+        &env,
+        Duration::from_secs(1),
+    );
+    assert_eq!(spec.env_remove, vec!["DEVELOPER_DIR".to_string()]);
+
+    // Inherited CLT path, selected Xcode: cleared so children use the selection.
+    let x = choose_xcode(Ok(XCODE_DEV.into()), Some(CLT.into()), |p| {
+        p == Path::new(XCODE_DEV)
+    });
+    assert!(x.clear_inherited_developer_dir && x.developer_dir_override.is_none());
+    assert!(!x.homebrew_selection_mismatch);
+
+    // Inherited CLT path, Xcode only as a candidate: replaced by an explicit override.
+    let x = choose_xcode(Ok(CLT.into()), Some(CLT.into()), |p| {
+        p == Path::new(XCODE_DEV)
+    });
+    assert_eq!(x.developer_dir_override.as_deref(), Some(XCODE_DEV));
+    assert!(!x.clear_inherited_developer_dir);
 }
 
 #[test]
@@ -164,7 +210,12 @@ fn xcode_without_toolchain_makes_toolchain_actionable() {
 
 #[test]
 fn toolchain_without_cli_makes_cli_actionable() {
-    let steps = derive_steps(&xcode(true), &launched(), &brew_ok(), &probe(true, false));
+    let steps = derive_steps(
+        &xcode_selected(),
+        &launched(),
+        &brew_ok(),
+        &probe(true, false),
+    );
     use SetupStepState::*;
     assert_eq!(states(&steps), vec![Done, Done, Pending]);
 }
@@ -178,7 +229,7 @@ fn everything_present_is_all_done() {
 #[test]
 fn missing_brew_is_manual_not_a_button() {
     let steps = derive_steps(
-        &xcode(true),
+        &xcode_selected(),
         &launched(),
         &Err("no brew".into()),
         &probe(true, false),
@@ -188,7 +239,7 @@ fn missing_brew_is_manual_not_a_button() {
 }
 
 #[test]
-fn unlaunched_xcode_is_attention_but_does_not_block_the_toolchain_probe() {
+fn unlaunched_xcode_blocks_the_toolchain_step_but_unknown_does_not() {
     let fl = FirstLaunchCheck {
         state: FirstLaunchState::NeedsAttention,
         exit_code: Some(1),
@@ -196,7 +247,50 @@ fn unlaunched_xcode_is_attention_but_does_not_block_the_toolchain_probe() {
     };
     let steps = derive_steps(&xcode(true), &fl, &brew_ok(), &probe(false, false));
     assert_eq!(steps[0].state, SetupStepState::Attention);
+    assert_eq!(steps[1].state, SetupStepState::Blocked);
+    // A toolchain that is already there stays done (probe-derived).
+    let steps = derive_steps(&xcode(true), &fl, &brew_ok(), &probe(true, false));
+    assert_eq!(steps[1].state, SetupStepState::Done);
+    // The check could not run: nothing is known, so it does not block.
+    let unknown = FirstLaunchCheck {
+        state: FirstLaunchState::Unknown,
+        exit_code: None,
+        detail: Some("spawn failed".into()),
+    };
+    let steps = derive_steps(&xcode(true), &unknown, &brew_ok(), &probe(false, false));
+    assert_eq!(steps[0].state, SetupStepState::Attention);
     assert_eq!(steps[1].state, SetupStepState::Pending);
+}
+
+#[test]
+fn developer_dir_override_keeps_the_brew_step_off_and_shows_xcode_select() {
+    // B1: Xcode found, CLT selected → probes see the toolchain via DEVELOPER_DIR, but Homebrew
+    // strips it, so the formula would odie after installing llvm. Not a button.
+    let x = xcode(true);
+    assert!(x.homebrew_selection_mismatch);
+    let steps = derive_steps(&x, &launched(), &brew_ok(), &probe(true, false));
+    assert_eq!(steps[1].state, SetupStepState::Done);
+    assert_eq!(steps[2].state, SetupStepState::Attention);
+    let detail = steps[2].detail.as_deref().unwrap();
+    assert!(
+        detail.contains("Homebrew ignores DEVELOPER_DIR") && detail.contains(CLT),
+        "{detail}"
+    );
+    let m = manual_commands(&x);
+    assert_eq!(
+        m.xcode_select,
+        vec![format!("sudo xcode-select -s {XCODE_DEV}")]
+    );
+    assert!(m.cumetal_cli.iter().all(|l| !l.contains("DEVELOPER_DIR")));
+    // Even with brew missing, the selection problem comes first (installing brew would not help).
+    let steps = derive_steps(&x, &launched(), &Err("no brew".into()), &probe(true, false));
+    assert_eq!(steps[2].state, SetupStepState::Attention);
+    // After the user switches the selection the override disappears and the step is a button.
+    let sel = xcode_selected();
+    assert!(!sel.homebrew_selection_mismatch && sel.developer_dir_override.is_none());
+    assert!(manual_commands(&sel).xcode_select.is_empty());
+    let steps = derive_steps(&sel, &launched(), &brew_ok(), &probe(true, false));
+    assert_eq!(steps[2].state, SetupStepState::Pending);
 }
 
 #[test]
@@ -248,19 +342,27 @@ fn allowlisted_argv_is_exact() {
 
 #[test]
 fn manual_commands_mirror_the_allowlist_with_the_same_env() {
-    let m = manual_commands(Some(XCODE_DEV));
+    let m = manual_commands(&xcode(true));
     assert_eq!(
         m.metal_toolchain,
         vec![format!(
             "DEVELOPER_DIR={XCODE_DEV} xcodebuild -downloadComponent MetalToolchain"
         )]
     );
-    assert_eq!(m.cumetal_cli.len(), 3);
+    // Homebrew strips DEVELOPER_DIR: the brew lines never carry it.
     assert_eq!(
-        m.cumetal_cli[2],
-        format!("DEVELOPER_DIR={XCODE_DEV} brew install lulzx/tap/cumetal")
+        m.cumetal_cli,
+        vec![
+            "brew tap lulzx/tap",
+            "brew trust --formula lulzx/tap/cumetal",
+            "brew install lulzx/tap/cumetal"
+        ]
     );
-    let plain = manual_commands(None);
+    let plain = manual_commands(&xcode_selected());
+    assert_eq!(
+        plain.metal_toolchain,
+        vec!["xcodebuild -downloadComponent MetalToolchain"]
+    );
     assert_eq!(
         plain.cumetal_cli[1],
         "brew trust --formula lulzx/tap/cumetal"
@@ -291,9 +393,21 @@ fn envs(cmd: &tokio::process::Command) -> Vec<(String, Option<String>)> {
 
 #[test]
 fn developer_dir_reaches_setup_children_only_when_overriding() {
+    let set = DeveloperDirEnv {
+        set: Some(XCODE_DEV.into()),
+        clear: false,
+    };
+    // The toolchain step is a direct xcodebuild child (never run under brew) and gets the
+    // override; the brew step gets none.
+    assert_eq!(step_env(SetupStep::MetalToolchain, &xcode(true)), set);
+    assert_eq!(
+        step_env(SetupStep::CumetalCli, &xcode(true)),
+        DeveloperDirEnv::default()
+    );
+    assert_eq!(plan(SetupStep::MetalToolchain)[0].program, "xcodebuild");
     let with = child_spec(
         &plan(SetupStep::MetalToolchain)[0],
-        Some(XCODE_DEV),
+        &set,
         Duration::from_secs(1),
     );
     assert_eq!(
@@ -312,17 +426,21 @@ fn developer_dir_reaches_setup_children_only_when_overriding() {
 
     let without = child_spec(
         &plan(SetupStep::MetalToolchain)[0],
-        None,
+        &DeveloperDirEnv::default(),
         Duration::from_secs(1),
     );
-    assert!(without.env.is_empty());
+    assert!(without.env.is_empty() && without.env_remove.is_empty());
     let cmd = SystemSetupRunner::command(&without).unwrap();
     assert!(!envs(&cmd).iter().any(|(k, _)| k == "DEVELOPER_DIR"));
 }
 
 #[test]
 fn developer_dir_reaches_probe_and_smoke_children() {
-    let runner = SystemRunner::with_developer_dir(Some(XCODE_DEV.into()));
+    let set = DeveloperDirEnv {
+        set: Some(XCODE_DEV.into()),
+        clear: false,
+    };
+    let runner = SystemRunner::with_developer_dir(set.clone());
     let cmd = runner.command("xcrun", &["--find", "metal"]).unwrap();
     assert!(envs(&cmd).contains(&("DEVELOPER_DIR".into(), Some(XCODE_DEV.into()))));
     let cmd = SystemRunner::default()
@@ -339,10 +457,7 @@ fn developer_dir_reaches_probe_and_smoke_children() {
         env: Vec::new(),
         timeout: Duration::from_secs(1),
     };
-    let cmd = SystemStepRunner {
-        developer_dir: Some(XCODE_DEV.into()),
-    }
-    .command(&spec);
+    let cmd = SystemStepRunner { developer_dir: set }.command(&spec);
     assert!(envs(&cmd).contains(&("DEVELOPER_DIR".into(), Some(XCODE_DEV.into()))));
 }
 
@@ -351,6 +466,7 @@ fn developer_dir_reaches_probe_and_smoke_children() {
 #[derive(Clone, Copy)]
 enum Script {
     Exit(i32),
+    Signal(i32),
     SpawnFail,
     /// Emit `n` lines then exit 0.
     Lines(usize),
@@ -363,6 +479,8 @@ struct StubRunner {
     script: Arc<Mutex<VecDeque<Script>>>,
     probes: Arc<Mutex<VecDeque<CumetalSetupStatus>>>,
     calls: Arc<Mutex<Vec<ChildSpec>>>,
+    /// Makes the first probe slow, to cancel inside the pre-start window.
+    slow_first_probe: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StubRunner {
@@ -371,6 +489,7 @@ impl StubRunner {
             script: Arc::new(Mutex::new(script.into())),
             probes: Arc::new(Mutex::new(probes.into())),
             calls: Arc::default(),
+            slow_first_probe: Arc::default(),
         }
     }
 }
@@ -390,7 +509,14 @@ impl SetupRunner for StubRunner {
             .pop_front()
             .unwrap_or(Script::Exit(0));
         match next {
-            Script::Exit(code) => ChildOutcome::Exited(Some(code)),
+            Script::Exit(code) => ChildOutcome::Exited {
+                code: Some(code),
+                signal: None,
+            },
+            Script::Signal(sig) => ChildOutcome::Exited {
+                code: None,
+                signal: Some(sig),
+            },
             Script::SpawnFail => {
                 ChildOutcome::SpawnFailed("could not find executable 'brew'".into())
             }
@@ -398,7 +524,10 @@ impl SetupRunner for StubRunner {
                 for i in 0..n {
                     log.push(&format!("line {i}"));
                 }
-                ChildOutcome::Exited(Some(0))
+                ChildOutcome::Exited {
+                    code: Some(0),
+                    signal: None,
+                }
             }
             Script::Hang => {
                 let _ = cancel.wait_for(|c| *c).await;
@@ -408,6 +537,9 @@ impl SetupRunner for StubRunner {
     }
 
     async fn probe(&self) -> CumetalSetupStatus {
+        if self.slow_first_probe.swap(false, Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
         let mut probes = self.probes.lock().unwrap();
         if probes.len() > 1 {
             probes.pop_front().unwrap()
@@ -424,6 +556,16 @@ fn status(xcode_present: bool, toolchain: bool, cli: bool) -> CumetalSetupStatus
         not_applicable()
     };
     assemble_status(xcode(xcode_present), fl, brew_ok(), probe(toolchain, cli))
+}
+
+/// Xcode installed and selected — the only shape in which the brew step is offered.
+fn status_sel(toolchain: bool, cli: bool) -> CumetalSetupStatus {
+    assemble_status(
+        xcode_selected(),
+        launched(),
+        brew_ok(),
+        probe(toolchain, cli),
+    )
 }
 
 async fn wait_done(state: &CumetalSetupState) -> SetupJob {
@@ -478,11 +620,11 @@ async fn success_is_claimed_only_when_the_reprobe_confirms() {
 }
 
 #[tokio::test]
-async fn cli_step_runs_tap_trust_install_in_order_with_developer_dir() {
+async fn cli_step_runs_tap_trust_install_in_order_without_developer_dir() {
     let state = CumetalSetupState::default();
     let runner = StubRunner::new(
         vec![],
-        vec![status(true, true, false), status(true, true, true)],
+        vec![status_sel(true, false), status_sel(true, true)],
     );
     state
         .start(runner.clone(), SetupStep::CumetalCli)
@@ -503,7 +645,65 @@ async fn cli_step_runs_tap_trust_install_in_order_with_developer_dir() {
             "brew install lulzx/tap/cumetal"
         ]
     );
-    assert!(calls.iter().all(|c| c.env == child_env(Some(XCODE_DEV))));
+    assert!(calls
+        .iter()
+        .all(|c| c.env.is_empty() && c.env_remove.is_empty()));
+}
+
+#[tokio::test]
+async fn backend_refuses_the_brew_step_under_a_developer_dir_override() {
+    let state = CumetalSetupState::default();
+    let runner = StubRunner::new(vec![], vec![status(true, true, false)]);
+    let err = state
+        .start(runner.clone(), SetupStep::CumetalCli)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Attention") && err.contains("xcode-select -s"),
+        "{err}"
+    );
+    assert!(runner.calls.lock().unwrap().is_empty(), "brew must not run");
+}
+
+#[tokio::test]
+async fn cancel_during_the_pre_start_probe_prevents_the_job() {
+    let state = Arc::new(CumetalSetupState::default());
+    let runner = StubRunner::new(vec![], vec![status(true, false, false)]);
+    runner.slow_first_probe.store(true, Ordering::SeqCst);
+    let (st, r) = (state.clone(), runner.clone());
+    let start = tokio::spawn(async move { st.start(r, SetupStep::MetalToolchain).await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(
+        state.cancel().unwrap(),
+        "busy during the re-probe: the cancel is accepted"
+    );
+    assert_eq!(start.await.unwrap().unwrap_err(), CANCELLED_BEFORE_START);
+    assert!(runner.calls.lock().unwrap().is_empty(), "nothing ran");
+    assert!(state.current_job().unwrap().is_none());
+    // The flag does not leak into the next start.
+    state
+        .start(runner, SetupStep::MetalToolchain)
+        .await
+        .unwrap();
+    assert_eq!(wait_done(&state).await.state, SetupJobState::NotVerified);
+}
+
+#[tokio::test]
+async fn a_signal_is_reported_as_a_signal() {
+    let state = CumetalSetupState::default();
+    let runner = StubRunner::new(vec![Script::Signal(9)], vec![status(true, false, false)]);
+    state
+        .start(runner, SetupStep::MetalToolchain)
+        .await
+        .unwrap();
+    let job = wait_done(&state).await;
+    assert_eq!(job.exit_code, None);
+    assert_eq!(job.signal, Some(9));
+    let error = job.error.unwrap();
+    assert!(
+        error.contains("terminated by signal 9") && !error.contains("None"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -511,7 +711,7 @@ async fn a_failed_command_stops_the_plan_and_keeps_its_output() {
     let state = CumetalSetupState::default();
     let runner = StubRunner::new(
         vec![Script::Exit(0), Script::Exit(1)],
-        vec![status(true, true, false)],
+        vec![status_sel(true, false)],
     );
     state
         .start(runner.clone(), SetupStep::CumetalCli)
@@ -527,7 +727,7 @@ async fn a_failed_command_stops_the_plan_and_keeps_its_output() {
         "install must not run after trust failed"
     );
 
-    let runner = StubRunner::new(vec![Script::SpawnFail], vec![status(true, true, false)]);
+    let runner = StubRunner::new(vec![Script::SpawnFail], vec![status_sel(true, false)]);
     state.start(runner, SetupStep::CumetalCli).await.unwrap();
     let job = wait_done(&state).await;
     assert_eq!(job.state, SetupJobState::NotVerified);
@@ -592,7 +792,7 @@ async fn backend_refuses_steps_that_are_not_pending() {
     assert!(runner.calls.lock().unwrap().is_empty());
     // Homebrew missing → manual, refused.
     let manual = assemble_status(
-        xcode(true),
+        xcode_selected(),
         launched(),
         Err("no brew".into()),
         probe(true, false),
@@ -645,6 +845,7 @@ async fn system_runner_cancel_kills_the_process_group() {
         program: "sleep".into(),
         args: vec!["30".into()],
         env: Vec::new(),
+        env_remove: Vec::new(),
         timeout: Duration::from_secs(60),
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
@@ -667,6 +868,7 @@ async fn system_runner_streams_output_lines() {
             "printf 'a\\nb\\rc\\n'; echo err >&2; exit 3".into(),
         ],
         env: Vec::new(),
+        env_remove: Vec::new(),
         timeout: Duration::from_secs(10),
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
@@ -674,7 +876,13 @@ async fn system_runner_streams_output_lines() {
     let outcome = SystemSetupRunner
         .run_child(spec, JobLog(job.clone()), rx)
         .await;
-    assert!(matches!(outcome, ChildOutcome::Exited(Some(3))));
+    assert!(matches!(
+        outcome,
+        ChildOutcome::Exited {
+            code: Some(3),
+            signal: None
+        }
+    ));
     let lines: Vec<_> = job
         .lock()
         .unwrap()
@@ -686,10 +894,117 @@ async fn system_runner_streams_output_lines() {
         .collect();
     assert!(lines.contains(&"a".to_string()));
     assert!(
-        lines.contains(&"c".to_string()),
-        "\\r progress keeps the latest segment: {lines:?}"
+        lines.contains(&"c".to_string()) && !lines.contains(&"b".to_string()),
+        "a '\\r' line is replaced by the next one: {lines:?}"
     );
     assert!(lines.contains(&"err".to_string()));
+}
+
+fn job_lines(job: &Arc<Mutex<Option<SetupJob>>>) -> Vec<String> {
+    job.lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .lines
+        .iter()
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn pump_treats_cr_as_a_break_and_bounds_each_line() {
+    let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
+    pump(&b"10%\r20%\r30%\r\nnext\n"[..], JobLog(job.clone()), 1).await;
+    assert_eq!(
+        job_lines(&job),
+        vec!["30%", "next"],
+        "live progress, one line per bar"
+    );
+
+    // 1 MiB with no line break at all: memory stays bounded and the line is marked truncated.
+    let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
+    let blob = vec![b'x'; 1 << 20];
+    pump(&blob[..], JobLog(job.clone()), 1).await;
+    let lines = job_lines(&job);
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].len() <= MAX_LINE_BYTES + '…'.len_utf8() && lines[0].ends_with('…'));
+
+    // 1 MiB of '\r'-only progress: one live line, not 100k.
+    let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
+    let progress: Vec<u8> = (0..100_000)
+        .flat_map(|i| format!("{}\r", i % 100).into_bytes())
+        .collect();
+    pump(&progress[..], JobLog(job.clone()), 1).await;
+    assert_eq!(job_lines(&job).len(), 1);
+}
+
+async fn wait_dead(pid: u32) -> bool {
+    for _ in 0..100 {
+        if !crate::services::process::pid_is_alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+fn first_pid(job: &Arc<Mutex<Option<SetupJob>>>) -> u32 {
+    job_lines(job)
+        .iter()
+        .find_map(|l| l.trim().parse().ok())
+        .expect("child printed a pid")
+}
+
+/// Leader exits on SIGTERM but its child ignores TERM: the group still gets SIGKILL.
+#[tokio::test]
+async fn cancel_kills_grandchildren_even_after_the_leader_exits() {
+    let spec = ChildSpec {
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            "(trap '' TERM; sleep 30) & echo $!; wait".into(),
+        ],
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        timeout: Duration::from_secs(60),
+    };
+    let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
+    let (tx, rx) = watch::channel(false);
+    let run = tokio::spawn(SystemSetupRunner.run_child(spec, JobLog(job.clone()), rx));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let grandchild = first_pid(&job);
+    tx.send(true).unwrap();
+    assert!(matches!(run.await.unwrap(), ChildOutcome::Cancelled));
+    assert!(
+        wait_dead(grandchild).await,
+        "grandchild {grandchild} survived the cancel"
+    );
+}
+
+/// The leader exits normally but a background child keeps the pipe open: the group is killed and
+/// the pumps cannot hang the step.
+#[tokio::test]
+async fn normal_exit_kills_lingering_group_members_and_does_not_hang() {
+    let spec = ChildSpec {
+        program: "sh".into(),
+        args: vec!["-c".into(), "sleep 30 & echo $!".into()],
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        timeout: Duration::from_secs(60),
+    };
+    let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
+    let (_tx, rx) = watch::channel(false);
+    let started = std::time::Instant::now();
+    let outcome = SystemSetupRunner
+        .run_child(spec, JobLog(job.clone()), rx)
+        .await;
+    assert!(matches!(
+        outcome,
+        ChildOutcome::Exited { code: Some(0), .. }
+    ));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(wait_dead(first_pid(&job)).await);
+    assert!(job.lock().unwrap().as_ref().unwrap().pgid.is_none());
 }
 
 /// Read-only on the host (xcode-select -p, xcrun --find, path lookups; xcodebuild only when an
@@ -708,4 +1023,10 @@ async fn live_setup_status_is_derived_from_this_host() {
         );
     }
     assert_eq!(s.probe.developer_dir, s.xcode.developer_dir_override);
+    if s.xcode.homebrew_selection_mismatch {
+        assert_ne!(
+            s.step(SetupStepId::CumetalCli).state,
+            SetupStepState::Pending
+        );
+    }
 }

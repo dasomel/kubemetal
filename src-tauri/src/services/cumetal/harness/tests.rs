@@ -570,11 +570,9 @@ async fn live_smoke_against_real_install() {
         return;
     }
     // D58: same DEVELOPER_DIR as the D50 probe and the `run_cumetal_smoke` command.
-    let developer_dir = crate::services::cumetal::setup::detect_xcode(
-        &crate::services::cumetal::SystemRunner::default(),
-    )
-    .await
-    .developer_dir_override;
+    let developer_dir = crate::services::cumetal::DeveloperDirEnv::from_xcode(
+        &crate::services::cumetal::setup::detect_xcode_system().await,
+    );
     let report = run_smoke_with(
         &SystemStepRunner { developer_dir },
         SmokeInputs {

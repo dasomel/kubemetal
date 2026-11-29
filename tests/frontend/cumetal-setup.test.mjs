@@ -45,7 +45,7 @@ test('job helpers and manual commands come straight from backend data', () => {
   assert.ok(!isSetupJobRunning(null));
   assert.ok(jobBelongsTo('metal_toolchain', job('metal_toolchain', 'verified')));
   assert.ok(!jobBelongsTo('xcode', job('metal_toolchain', 'verified')));
-  const status = { manual_commands: { metal_toolchain: ['xcodebuild -downloadComponent MetalToolchain'], cumetal_cli: ['brew tap lulzx/tap', 'brew install lulzx/tap/cumetal'], homebrew: [] } };
+  const status = { manual_commands: { metal_toolchain: ['xcodebuild -downloadComponent MetalToolchain'], cumetal_cli: ['brew tap lulzx/tap', 'brew install lulzx/tap/cumetal'], homebrew: [], xcode_select: [] } };
   assert.equal(cumetalSetupManualCommands(status, 'cumetal_cli'), 'brew tap lulzx/tap\nbrew install lulzx/tap/cumetal');
   assert.deepEqual(CUMETAL_SETUP_STEP_ORDER, ['xcode', 'metal_toolchain', 'cumetal_cli']);
   // Tokens only (DESIGN.md): no raw palette classes.
@@ -92,8 +92,17 @@ test('consent copy says what, from where, size/time, the trust scope and that no
   }
   assert.ok(translations.ko['mlx.cumetalSetup.consent.cumetal_cli'].includes('서드파티'));
   assert.ok(translations.en['mlx.cumetalSetup.consent.cumetal_cli'].includes('third-party'));
-  assert.ok(translations.ko['mlx.cumetalSetup.consent.metal_toolchain'].includes('아무것도 실행되지 않았습니다'));
-  assert.ok(translations.en['mlx.cumetalSetup.consent.metal_toolchain'].includes('Nothing has run before this click'));
+  for (const key of ['mlx.cumetalSetup.consent.metal_toolchain', 'mlx.cumetalSetup.consent.cumetal_cli']) {
+    // Read-only probes did run; the claim is about installs.
+    assert.ok(translations.ko[key].includes('아무것도 설치하지 않았습니다'), key);
+    assert.ok(translations.en[key].includes('nothing has been installed'), key);
+    assert.ok(!translations.en[key].includes('Nothing has run'), key);
+  }
+  for (const language of ['ko', 'en']) {
+    const cli = translations[language]['mlx.cumetalSetup.consent.cumetal_cli'];
+    // The tap and the per-formula trust persist; say where and how to undo them.
+    assert.ok(cli.includes('~/.homebrew/trust.json') && cli.includes('brew untrust --formula lulzx/tap/cumetal') && cli.includes('brew untap lulzx/tap'), language);
+  }
 });
 
 test('card copy stays truthful: detection read-only, installs only on a button press', () => {
@@ -106,4 +115,17 @@ test('card copy stays truthful: detection read-only, installs only on a button p
   const panel = src('components/mlx/CumetalSetupPanel.tsx');
   assert.ok(panel.includes("from '@tauri-apps/plugin-dialog'") && panel.includes('await ask('));
   assert.ok(!/\balert\(/.test(panel));
+});
+
+test('B1: under a DEVELOPER_DIR override the brew step is attention, and the copy says why', () => {
+  // The backend sends attention; no job overlay changes it into a button.
+  assert.equal(cumetalSetupStepView(step('cumetal_cli', 'attention'), null), 'attention');
+  const panel = src('components/mlx/CumetalSetupPanel.tsx');
+  assert.ok(panel.includes("step.step === 'cumetal_cli' && view === 'attention'") && panel.includes('manual_commands.xcode_select'));
+  for (const language of ['ko', 'en']) {
+    const note = translations[language]['mlx.cumetalSetup.cli.selectionNote'];
+    const dir = translations[language]['mlx.cumetalSetup.xcode.developerDir'];
+    assert.ok(note.includes('DEVELOPER_DIR') && note.includes('sudo'), language);
+    assert.ok(dir.includes('Homebrew') && dir.includes('{dir}'), language);
+  }
 });

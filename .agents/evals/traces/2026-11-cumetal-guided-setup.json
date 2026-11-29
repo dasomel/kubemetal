@@ -39,23 +39,26 @@
         "command:xcode-select -p -> /Library/Developer/CommandLineTools",
         "command:xcrun --find metal -> exit 72 unable to find utility",
         "command:DEVELOPER_DIR=/nonexistent/Dev xcrun --find clang -> missing DEVELOPER_DIR path",
-        "command:xcodebuild -checkFirstLaunchStatus -> requires Xcode (CLT selected)"
+        "command:xcodebuild -checkFirstLaunchStatus -> requires Xcode (CLT selected)",
+        "command:DEVELOPER_DIR=/nonexistent/Dev xcodebuild -version -> missing DEVELOPER_DIR path (xcodebuild honors it)",
+        "command:Homebrew 7.0.17 read-only source check -> extend/ENV/shared.rb:36 lists DEVELOPER_DIR in SANITIZED_VARS; shims/mac/super/bin/xcrun unsets DEVELOPER_DIR; bin/brew re-execs via env -i with an allowlist",
+        "command:Homebrew cmd/trust.rb -> trust stored in ${XDG_CONFIG_HOME}/homebrew/trust.json or ~/.homebrew/trust.json"
       ]
     },
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "services::cumetal::setup derives three steps from probes, runs a fixed argv per SetupStep enum through external_command with DEVELOPER_DIR when Xcode exists but CLT is selected, allows one job at a time with process-group cancel and output capped to 200 lines, and reports verified only when the re-probe shows the step done. The D50 probe and D51 smoke use the same DEVELOPER_DIR. The panel confirms via the dialog plugin; ko/en strings; the card copy is amended; docs and the mistakes-log row are added."
+      "summary": "services::cumetal::setup derives three steps from probes and runs a fixed argv per SetupStep enum. DEVELOPER_DIR goes only to xcrun/xcodebuild children (D50 probe, D51 smoke, Metal Toolchain step); an inherited non-Xcode value is removed for children. Review B1: Homebrew strips DEVELOPER_DIR, so under an override the cumetal_cli step is attention with a copyable user-run `sudo xcode-select -s`, the brew manual commands lose the prefix, and the selection is read with DEVELOPER_DIR removed. Hardening: toolchain blocked while Xcode reports pending first-launch tasks; the process group is SIGKILLed after the grace period, after a normal leader exit, on future drop and on RunEvent::Exit; pumps read in bounded chunks treating CR as a break and are aborted after draining; a cancel during the pre-start probe prevents the start; signal deaths are reported; consent copy states the persisting tap and trust.json and says nothing has been installed. Panel confirms via the dialog plugin; ko/en strings; docs and two mistakes-log rows."
     },
     {
       "id": "e4",
       "type": "regression_verification",
-      "summary": "Rust unit tests with a stub runner cover step derivation (no Xcode, Xcode without toolchain, toolchain without CLI, all present, brew missing, unlaunched Xcode), exact argv, the DEVELOPER_DIR env on setup, probe and smoke Commands, one-job rejection, cancel, output bounding, backend refusal of non-pending steps, and success only on a confirming re-probe. Frontend tests cover the step-view helper and ko/en key parity.",
+      "summary": "Stub-runner Rust tests cover step derivation (no Xcode, Xcode without toolchain, toolchain without CLI, all present, brew missing, unlaunched Xcode blocks the toolchain, unknown does not), the DEVELOPER_DIR override keeping cumetal_cli non-pending with the xcode-select command, inherited-value clearing, exact argv, per-step env, one-job rejection, cancel, cancel during the pre-start probe, signal reporting, output bounding, and success only on a confirming re-probe. Real sleep/sh children exercise process-group kill of a TERM-ignoring grandchild, killing lingering group members after a normal exit, and CR/oversized-line pumping. Frontend tests cover the step-view helper, ko/en key parity and the consent/B1 copy.",
       "status": "passed",
       "scope": "Unit tests with injected runners; process-group cancel and line streaming exercised with sleep/sh only",
       "evidence": [
-        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib: 631 passed, 0 failed, 10 ignored",
-        "test:pnpm test:frontend: 81 passed, 0 failed",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib: 639 passed, 0 failed, 10 ignored",
+        "test:pnpm test:frontend: 82 passed, 0 failed",
         "command:make lint: passed (fmt, clippy -D warnings, tsc, DESIGN.md lint, check_ipc_types)",
         "command:pnpm build: passed"
       ]
@@ -73,7 +76,7 @@
     {
       "id": "e6",
       "type": "completion_claim",
-      "summary": "Design and unit-level behavior are verified. Not verified: any real install (Metal Toolchain download, brew tap/trust/install), whether -downloadComponent needs privileges, what -checkFirstLaunchStatus returns for an unaccepted license, the panel in the running app, and the App Store/Xcode/brew.sh openers.",
+      "summary": "Design and unit-level behavior are verified. Not verified: any real install (Metal Toolchain download, brew tap/trust/install), whether -downloadComponent needs privileges, what -checkFirstLaunchStatus returns for an unaccepted license, the attention -> pending transition after a real `sudo xcode-select -s`, the RunEvent::Exit group kill in a running app, the panel in the running app, and the App Store/Xcode/brew.sh openers.",
       "evidence": [
         "e4",
         "e5"

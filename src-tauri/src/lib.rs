@@ -204,6 +204,15 @@ pub fn run() {
             create_support_bundle,
             verify_support_bundle,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // D58: a running CuMetal setup job (brew/xcodebuild and their children) must not
+            // outlive the app; kill_on_drop alone only reaches the group leader.
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                app.state::<services::cumetal::setup::CumetalSetupState>()
+                    .kill_active_group();
+            }
+        });
 }

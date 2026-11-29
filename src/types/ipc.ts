@@ -656,6 +656,10 @@ export interface CumetalSetupStatus {
     selected_developer_dir: string | null;
     selected_error: string | null;
     developer_dir_override: string | null;
+    inherited_developer_dir: string | null;
+    clear_inherited_developer_dir: boolean;
+    /** Homebrew strips DEVELOPER_DIR: true means the brew step is held until `xcode-select -s`. */
+    homebrew_selection_mismatch: boolean;
   };
   first_launch: {
     state: 'ok' | 'needs_attention' | 'unknown' | 'not_applicable';
@@ -667,7 +671,7 @@ export interface CumetalSetupStatus {
   probe: CumetalStatus;
   steps: CumetalSetupStepStatus[];
   /** Copyable equivalents of the allowlisted commands (backend-derived, same DEVELOPER_DIR). */
-  manual_commands: { metal_toolchain: string[]; cumetal_cli: string[]; homebrew: string[] };
+  manual_commands: { metal_toolchain: string[]; cumetal_cli: string[]; homebrew: string[]; xcode_select: string[] };
 }
 
 export type CumetalSetupJobState = 'running' | 'verified' | 'not_verified' | 'cancelled';
@@ -680,6 +684,7 @@ export interface CumetalSetupJob {
   dropped_lines: number;
   current_command: string | null;
   exit_code: number | null;
+  signal: number | null;
   error: string | null;
   step_satisfied: boolean | null;
   probe_detail: string | null;

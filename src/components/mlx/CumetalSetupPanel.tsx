@@ -91,6 +91,9 @@ const JobResult: React.FC<{ job: CumetalSetupJob; onCancel: () => void; cancelli
       {!running && job.exit_code !== null && (
         <p className="text-caption text-inkMuted">{t('mlx.cumetalSetup.job.exitCode', { code: job.exit_code })}</p>
       )}
+      {!running && job.signal !== null && (
+        <p className="text-caption text-inkMuted">{t('mlx.cumetalSetup.job.signal', { signal: job.signal })}</p>
+      )}
       {job.error && <p className="break-all text-caption text-danger">{job.error}</p>}
       {job.lines.length > 0 && (
         <div className="space-y-1">
@@ -232,6 +235,16 @@ export const CumetalSetupPanel: React.FC<{ onProbe: (status: CumetalStatus) => v
             <ExternalLink className="w-3.5 h-3.5" />
             <span>{t('mlx.cumetalSetup.xcode.openApp')}</span>
           </button>
+        </>
+      );
+    }
+    if (step.step === 'cumetal_cli' && view === 'attention') {
+      // Homebrew strips DEVELOPER_DIR, so the brew step needs the system selection switched.
+      // The app never runs sudo; the user copies and runs the command, then re-checks.
+      return (
+        <>
+          <p className="text-caption text-inkMuted">{t('mlx.cumetalSetup.cli.selectionNote')}</p>
+          <CopyBlock text={status.manual_commands.xcode_select.join('\n')} />
         </>
       );
     }

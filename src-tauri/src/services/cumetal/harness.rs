@@ -279,19 +279,17 @@ pub(crate) trait StepRunner: Clone + Send + Sync + 'static {
 
 /// 운영 구현: 모든 스폰은 `external_command_at`(D5 확장)을 거친다.
 ///
-/// D58: `developer_dir`가 있으면 모든 단계(특히 `xcrun clang++` 링크, CuMetal 런타임)에
-/// `DEVELOPER_DIR`를 준다. 단계별 `spec.env`가 같은 키를 주면 그쪽이 이긴다(뒤에 적용).
+/// D58: 모든 단계(특히 `xcrun clang++` 링크, CuMetal 런타임)에 D50 프로브와 같은
+/// `DEVELOPER_DIR` 정책을 적용한다. 단계별 `spec.env`가 같은 키를 주면 그쪽이 이긴다(뒤에 적용).
 #[derive(Clone, Default)]
 pub(crate) struct SystemStepRunner {
-    pub developer_dir: Option<String>,
+    pub developer_dir: super::DeveloperDirEnv,
 }
 
 impl SystemStepRunner {
     pub(crate) fn command(&self, spec: &StepSpec) -> tokio::process::Command {
         let mut cmd = external_command_at(&spec.program, spec.path_prefix.as_deref());
-        if let Some(dir) = &self.developer_dir {
-            cmd.env("DEVELOPER_DIR", dir);
-        }
+        self.developer_dir.apply(&mut cmd);
         cmd.args(&spec.args)
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(k, v)| (k, v)));

@@ -87,18 +87,53 @@ pub(crate) trait CommandRunner {
     async fn run(&self, bin: &str, args: &[&str], timeout: Duration) -> RunOutcome;
 }
 
+/// D58: what xcrun/xcodebuild children see as `DEVELOPER_DIR`. `set` wins; otherwise `clear`
+/// removes a value the app inherited but rejected (not an Xcode), so children fall back to the
+/// `xcode-select` selection the panel reports. Default = leave the environment as inherited.
+/// Homebrew filters `DEVELOPER_DIR` out of its own environment, so this never reaches `brew`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DeveloperDirEnv {
+    pub set: Option<String>,
+    pub clear: bool,
+}
+
+impl DeveloperDirEnv {
+    pub(crate) fn from_xcode(xcode: &setup::XcodeDetection) -> Self {
+        Self {
+            set: xcode.developer_dir_override.clone(),
+            clear: xcode.clear_inherited_developer_dir,
+        }
+    }
+
+    /// Always removes it: used for `xcode-select -p`, which must report the system selection
+    /// (what Homebrew sees), not the app's inherited environment.
+    pub(crate) fn cleared() -> Self {
+        Self {
+            set: None,
+            clear: true,
+        }
+    }
+
+    pub(crate) fn apply(&self, cmd: &mut tokio::process::Command) {
+        if let Some(dir) = &self.set {
+            cmd.env("DEVELOPER_DIR", dir);
+        } else if self.clear {
+            cmd.env_remove("DEVELOPER_DIR");
+        }
+    }
+}
+
 /// 운영 구현: 모든 스폰은 `external_command`(D5)를 거친다.
 ///
-/// D58: `developer_dir`가 있으면 모든 자식에 `DEVELOPER_DIR`를 준다 — Xcode.app이 있는데
-/// `xcode-select`가 Command Line Tools를 가리킬 때 `sudo xcode-select -s` 대신 쓰는 경로다.
-/// None이면 환경을 건드리지 않는다(선택된 개발자 디렉터리 그대로).
+/// D58: Xcode.app이 있는데 `xcode-select`가 Command Line Tools를 가리키면 `sudo xcode-select -s`
+/// 대신 xcrun/xcodebuild 자식에 `DEVELOPER_DIR`를 준다(`DeveloperDirEnv`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SystemRunner {
-    pub developer_dir: Option<String>,
+    pub developer_dir: DeveloperDirEnv,
 }
 
 impl SystemRunner {
-    pub(crate) fn with_developer_dir(developer_dir: Option<String>) -> Self {
+    pub(crate) fn with_developer_dir(developer_dir: DeveloperDirEnv) -> Self {
         Self { developer_dir }
     }
 
@@ -110,9 +145,7 @@ impl SystemRunner {
     ) -> Result<tokio::process::Command, String> {
         let mut cmd = external_command(bin)?;
         cmd.args(args);
-        if let Some(dir) = &self.developer_dir {
-            cmd.env("DEVELOPER_DIR", dir);
-        }
+        self.developer_dir.apply(&mut cmd);
         Ok(cmd)
     }
 }
@@ -311,14 +344,14 @@ pub(crate) async fn probe_with<R: CommandRunner>(runner: &R) -> CumetalStatus {
 
 /// D50 + D58: Xcode.app이 있으면 `DEVELOPER_DIR`를 붙여 같은 프로브를 돌린다. 설치는 하지 않는다.
 pub async fn probe_cumetal() -> CumetalStatus {
-    let xcode = setup::detect_xcode(&SystemRunner::default()).await;
+    let xcode = setup::detect_xcode_system().await;
     probe_for(&xcode).await
 }
 
 pub(crate) async fn probe_for(xcode: &setup::XcodeDetection) -> CumetalStatus {
-    let dir = xcode.developer_dir_override.clone();
-    let mut status = probe_with(&SystemRunner::with_developer_dir(dir.clone())).await;
-    status.developer_dir = dir;
+    let env = DeveloperDirEnv::from_xcode(xcode);
+    let mut status = probe_with(&SystemRunner::with_developer_dir(env.clone())).await;
+    status.developer_dir = env.set;
     status
 }
 

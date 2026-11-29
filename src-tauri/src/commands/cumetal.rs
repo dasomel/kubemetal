@@ -9,7 +9,7 @@ use crate::services::cumetal::setup::{
     self, CumetalSetupState, CumetalSetupStatus, SetupJob, SetupStep, SystemSetupRunner,
     HOMEBREW_URL, XCODE_APP_STORE_URL, XCODE_WEB_URL,
 };
-use crate::services::cumetal::{self, find_tool, CumetalStatus, SystemRunner};
+use crate::services::cumetal::{self, find_tool, CumetalStatus, DeveloperDirEnv, SystemRunner};
 use crate::services::gpu_benchmark::check_workloads_for;
 use crate::services::process::resolve_cli_path;
 
@@ -55,9 +55,7 @@ fn admit_smoke(state: &MlxState) -> Result<BenchmarkReservationGuard<'_>, String
 pub async fn run_cumetal_smoke(state: State<'_, MlxState>) -> Result<SmokeReport, String> {
     let _guard = admit_smoke(&state)?;
     // D58: same DEVELOPER_DIR as the D50 probe, so link (`xcrun clang++`) sees the same Xcode.
-    let developer_dir = setup::detect_xcode(&SystemRunner::default())
-        .await
-        .developer_dir_override;
+    let developer_dir = DeveloperDirEnv::from_xcode(&setup::detect_xcode_system().await);
     let runner = SystemRunner::with_developer_dir(developer_dir.clone());
     let metal_toolchain_present =
         find_tool(&runner, "metal").await.is_ok() && find_tool(&runner, "metallib").await.is_ok();
@@ -103,7 +101,7 @@ pub async fn open_homebrew_page(app: AppHandle) -> Result<(), String> {
 /// GUI (`xcodebuild -license accept` needs sudo, which the app never runs). No path from the frontend.
 #[tauri::command]
 pub async fn open_xcode_app(app: AppHandle) -> Result<(), String> {
-    let xcode = setup::detect_xcode(&SystemRunner::default()).await;
+    let xcode = setup::detect_xcode_system().await;
     let path = xcode
         .app_path
         .ok_or_else(|| "No Xcode.app was found in /Applications.".to_string())?;
