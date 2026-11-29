@@ -363,6 +363,8 @@ pub async fn setup_rag_env(
     app: tauri::AppHandle,
     state: State<'_, RagState>,
 ) -> Result<String, String> {
+    // D60: the venv is being swapped out — do not install into or run from it.
+    crate::commands::mlx::refuse_during_env_rebuild(&app, "install the RAG packages")?;
     {
         let mut guard = state.env_setup.lock().map_err(|e| e.to_string())?;
         if guard.state == "installing" {

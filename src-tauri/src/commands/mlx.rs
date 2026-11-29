@@ -19,15 +19,35 @@ pub use crate::services::mlx_lifecycle::{
     check_for_orphaned_mlx_processes, terminate_orphaned_mlx_process, OrphanedProcessInfo,
 };
 use crate::services::ports;
-use crate::services::process::{
-    augmented_path, external_command, resolve_bundled_resource, resolve_cli_path,
-};
+#[cfg(test)]
+use crate::services::process::resolve_cli_path;
+use crate::services::process::{augmented_path, resolve_bundled_resource};
+use crate::services::python_env;
 pub use training_dataset::{create_sample_training_dataset, inspect_training_dataset};
 pub use training_staging::{list_adapter_resume_sources, list_adapter_staging};
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct MlxEnvStatus {
+    /// D60: an interpreter at or above `min_python` is installed on this Mac (measured by
+    /// running it). Until 0.3.5 this only meant "a `python3` file exists".
     pub python_ok: bool,
+    /// `services::python_env::MIN_PYTHON`, e.g. "3.11" — the UI never hardcodes it.
+    pub min_python: String,
+    /// The venv's Python. Taken from running the venv interpreter; `pyvenv.cfg` only when
+    /// that fails. `None` = could not be determined (never shown as ok).
+    pub python_version: Option<String>,
+    /// "interpreter" | "pyvenv.cfg" — where `python_version` came from.
+    pub python_version_source: Option<String>,
+    /// The `pyvenv.cfg` version, only when it disagrees with the running interpreter.
+    pub pyvenv_cfg_version: Option<String>,
+    /// "too_old" | "newer_available" | "current" | "unknown"; `None` without a venv.
+    pub python_state: Option<String>,
+    pub python_too_old: bool,
+    /// The interpreter `setup_mlx_env` would build with now (path + measured version)…
+    pub build_python: Option<String>,
+    pub build_python_version: Option<String>,
+    /// …or why there is none (what was found, and the install hint).
+    pub build_python_unavailable: Option<String>,
     pub venv_exists: bool,
     pub mlx_lm_installed: bool,
     pub mlx_lm_version: Option<String>,
@@ -156,6 +176,9 @@ pub struct MlxState {
     /// 재사용하지 않는다 — revert는 `stop_model_serving`/`start_model_serving`의 `.await`를
     /// 거치는데, 그 구간에 걸쳐 std Mutex 가드를 들고 있을 수 없기 때문이다(AGENTS.md).
     pub reverting_serving: AtomicBool,
+    /// D60: a venv rebuild is replacing `~/.kubemetal/venv`. Training, serving, the GPU
+    /// benchmark and the pip installs of other features refuse to start meanwhile.
+    pub env_rebuilding: AtomicBool,
 }
 
 /// GPU 벤치마크 상호 배제 예약 RAII 가드 (GitHub #11).
@@ -205,6 +228,7 @@ impl MlxState {
 
     /// 학습 시작 시 벤치마크 상호 배제를 검사한다.
     pub fn check_training_admission(&self) -> Result<(), String> {
+        self.check_not_rebuilding("start fine-tuning")?;
         if self.is_benchmark_active() {
             return Err("Cannot start fine-tuning while GPU benchmark is running.".to_string());
         }
@@ -213,9 +237,73 @@ impl MlxState {
 
     /// 모델 서빙 시작 시 벤치마크 상호 배제를 검사한다.
     pub fn check_serving_admission(&self) -> Result<(), String> {
+        self.check_not_rebuilding("start model serving")?;
         if self.is_benchmark_active() {
             return Err("Cannot start model serving while GPU benchmark is running.".to_string());
         }
+        Ok(())
+    }
+
+    /// D60: nothing may start on the venv while a rebuild is swapping it out.
+    pub fn check_not_rebuilding(&self, action: &str) -> Result<(), String> {
+        if self.env_rebuilding.load(Ordering::SeqCst) {
+            return Err(format!(
+                "Cannot {action} while the MLX environment is being rebuilt."
+            ));
+        }
+        Ok(())
+    }
+
+    /// D60: what, among the workloads this state tracks, is using the venv right now.
+    fn rebuild_blocker(&self) -> Result<Option<String>, String> {
+        if let Some(t) = self.training.lock().map_err(|e| e.to_string())?.as_ref() {
+            if crate::services::mlx_lifecycle::is_non_terminal_training_status(&t.status) {
+                return Ok(Some(format!("fine-tuning is {} (pid {})", t.status, t.pid)));
+            }
+        }
+        if let Some(s) = self.serving.lock().map_err(|e| e.to_string())?.as_ref() {
+            return Ok(Some(format!("model serving is running (pid {})", s.pid)));
+        }
+        if self.is_benchmark_active() {
+            return Ok(Some("the GPU benchmark is running".into()));
+        }
+        if self.reverting_serving.load(Ordering::SeqCst) {
+            return Ok(Some("a serving revert is in progress".into()));
+        }
+        Ok(None)
+    }
+
+    /// Marks env setup as started. A rebuild is refused while anything uses the venv; the
+    /// flag is raised *before* the checks so a start racing this one sees it (both may then
+    /// refuse — never both proceed).
+    fn claim_env_setup(&self, rebuild: bool, other_busy: Option<String>) -> Result<(), String> {
+        let _admission = self.adapter_admission.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.env_setup.lock().map_err(|e| e.to_string())?;
+        if guard.state == "installing" {
+            return Err("MLX environment setup is already in progress.".into());
+        }
+        if rebuild {
+            self.env_rebuilding.store(true, Ordering::SeqCst);
+            let blocker = match self.rebuild_blocker() {
+                Ok(tracked) => Ok(other_busy.or(tracked)),
+                Err(e) => Err(e),
+            };
+            let refusal = match blocker {
+                Ok(None) => None,
+                Ok(Some(what)) => Some(format!(
+                    "Cannot rebuild the MLX environment while {what}. Stop it and try again."
+                )),
+                Err(e) => Some(format!(
+                    "Cannot check what is using the MLX environment: {e}"
+                )),
+            };
+            if let Some(message) = refusal {
+                self.env_rebuilding.store(false, Ordering::SeqCst);
+                return Err(message);
+            }
+        }
+        guard.state = "installing".into();
+        guard.error = None;
         Ok(())
     }
 
@@ -551,20 +639,63 @@ fn wrapper_script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// venv 패키지 존재/버전 프로브. 블록 들여쓰기를 포함하므로 Rust `\` 줄 연속으로 재작성하면
 /// 안 된다 — 연속은 다음 줄 선행 공백을 제거해 IndentationError가 되고, 그 실패는 "두 패키지
 /// 모두 미설치"라는 조용한 오판으로 나타난다. 구문 유효성은 단위 테스트가 고정한다.
-const ENV_PROBE_SNIPPET: &str = "import importlib.metadata as m\nfor pkg in ('mlx-lm', 'mlx-vlm'):\n    try: print(pkg + '=' + m.version(pkg))\n    except m.PackageNotFoundError: pass";
+const ENV_PROBE_SNIPPET: &str = "import sys\nv = sys.version_info\nprint('python=%d.%d.%d %s' % (v[0], v[1], v[2], v[3]))\nimport importlib.metadata as m\nfor pkg in ('mlx-lm', 'mlx-vlm'):\n    try: print(pkg + '=' + m.version(pkg))\n    except m.PackageNotFoundError: pass";
+
+/// Folds the venv's own probe output into `status`; returns the interpreter-reported version.
+fn apply_env_probe_output(
+    status: &mut MlxEnvStatus,
+    stdout: &str,
+) -> Option<python_env::PyVersion> {
+    let mut python = None;
+    for line in stdout.lines() {
+        match line.trim().split_once('=') {
+            Some(("python", v)) => python = python_env::parse_probe_output(v),
+            Some(("mlx-lm", v)) => {
+                status.mlx_lm_installed = true;
+                status.mlx_lm_version = Some(v.to_string());
+            }
+            Some(("mlx-vlm", v)) => {
+                status.mlx_vlm_installed = true;
+                status.mlx_vlm_version = Some(v.to_string());
+            }
+            _ => {}
+        }
+    }
+    python
+}
+
+/// D60: the venv's Python version, where it came from, and how it compares to the minimum
+/// and to the interpreter a rebuild would use. Derived from probes only.
+fn apply_python_facts(
+    status: &mut MlxEnvStatus,
+    venv: &python_env::VenvPython,
+    selected: Option<&python_env::PyVersion>,
+) {
+    let effective = venv.effective();
+    status.python_version = effective.map(|(v, _)| v.to_string());
+    status.python_version_source = effective.map(|(_, source)| source.as_str().to_string());
+    status.pyvenv_cfg_version = venv.disagreeing_cfg().map(|v| v.to_string());
+    let state = python_env::python_state(effective.map(|(v, _)| v), selected);
+    status.python_too_old = state == python_env::PythonState::TooOld;
+    status.python_state = Some(state.as_str().to_string());
+}
 
 async fn check_mlx_env_inner() -> MlxEnvStatus {
-    let python_ok = resolve_cli_path("python3").is_ok();
     let mut status = MlxEnvStatus {
-        python_ok,
-        venv_exists: false,
-        mlx_lm_installed: false,
-        mlx_lm_version: None,
-        mlx_vlm_installed: false,
-        mlx_vlm_version: None,
+        min_python: python_env::min_python_label(),
+        ..Default::default()
     };
+    let selection = python_env::select_interpreter().await;
+    status.python_ok = selection.is_ok();
+    match &selection {
+        Ok(selected) => {
+            status.build_python = Some(selected.path.to_string_lossy().into_owned());
+            status.build_python_version = Some(selected.version.to_string());
+        }
+        Err(reason) => status.build_python_unavailable = Some(reason.clone()),
+    }
 
-    let Ok(venv_py) = venv_python() else {
+    let (Ok(venv), Ok(venv_py)) = (venv_dir(), venv_python()) else {
         return status;
     };
     status.venv_exists = venv_py.is_file();
@@ -572,31 +703,29 @@ async fn check_mlx_env_inner() -> MlxEnvStatus {
         return status;
     }
 
-    // 두 패키지를 한 번의 파이썬 기동으로 조회한다(각각 스폰하면 인터프리터 기동 비용 2배).
-    // 한쪽이 없어도 다른 쪽 버전은 나와야 하므로 스니펫이 개별 try로 감싼다.
+    // 버전과 두 패키지를 한 번의 파이썬 기동으로 조회한다(각각 스폰하면 인터프리터 기동 비용
+    // 3배). 한쪽이 없어도 다른 쪽 버전은 나와야 하므로 스니펫이 개별 try로 감싼다.
     let output = tokio::process::Command::new(&venv_py)
         .args(["-c", ENV_PROBE_SNIPPET])
         .env("PATH", augmented_path())
         .output()
         .await;
 
-    if let Ok(out) = output {
-        if out.status.success() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                match line.trim().split_once('=') {
-                    Some(("mlx-lm", v)) => {
-                        status.mlx_lm_installed = true;
-                        status.mlx_lm_version = Some(v.to_string());
-                    }
-                    Some(("mlx-vlm", v)) => {
-                        status.mlx_vlm_installed = true;
-                        status.mlx_vlm_version = Some(v.to_string());
-                    }
-                    _ => {}
-                }
-            }
+    let interpreter = match output {
+        Ok(out) if out.status.success() => {
+            apply_env_probe_output(&mut status, &String::from_utf8_lossy(&out.stdout))
         }
-    }
+        _ => None,
+    };
+    let venv_python = python_env::VenvPython {
+        interpreter,
+        pyvenv_cfg: python_env::read_pyvenv_cfg_version(&venv).await,
+    };
+    apply_python_facts(
+        &mut status,
+        &venv_python,
+        selection.as_ref().ok().map(|s| &s.version),
+    );
     status
 }
 
@@ -605,46 +734,29 @@ pub async fn check_mlx_env() -> Result<MlxEnvStatus, String> {
     Ok(check_mlx_env_inner().await)
 }
 
-async fn run_setup_inner() -> Result<(), String> {
-    let venv = venv_dir()?;
-    if !venv.join("bin").join("python").is_file() {
-        let out = external_command("python3")?
-            .arg("-m")
-            .arg("venv")
-            .arg(&venv)
-            .output()
-            .await
-            .map_err(|e| format!("Failed to run venv creation: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "venv creation failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            ));
-        }
-    }
+/// Clears `env_rebuilding` however the setup task ends.
+struct RebuildFlag<'a>(&'a AtomicBool);
 
-    let pip = venv_pip()?;
-    // mlx-vlm[train]은 mlx-lm을 의존성으로 끌고 오지만(실측: 0.6.7 → mlx-lm 0.31.3),
-    // 버전 pin 없이 최신 mlx-lm을 함께 올리기 위해 둘 다 명시한다. [train] extra가 없으면
-    // `mlx_vlm.lora`가 ImportError로 죽는다(실측 — datasets 미설치).
-    let out = tokio::process::Command::new(&pip)
-        .args(["install", "-U", "mlx-lm", "mlx-vlm[train]"])
-        .env("PATH", augmented_path())
-        .output()
-        .await
-        .map_err(|e| format!("Failed to run pip install: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "Failed to install mlx-lm/mlx-vlm: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
+impl Drop for RebuildFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
-    Ok(())
 }
 
-async fn run_setup(app: tauri::AppHandle) {
-    let result = run_setup_inner().await;
+async fn run_setup(app: tauri::AppHandle, rebuild: bool) {
     let state = app.state::<MlxState>();
+    let _flag = rebuild.then(|| RebuildFlag(&state.env_rebuilding));
+    let result = match venv_dir() {
+        Ok(venv) => python_env::setup_env(
+            &python_env::SystemRunner,
+            &python_env::EnvPaths::for_venv(venv),
+            &python_env::Discovery::system(),
+            rebuild,
+        )
+        .await
+        .map(|_| ()),
+        Err(e) => Err(e),
+    };
     let mut guard = match state.env_setup.lock() {
         Ok(g) => g,
         Err(_) => return,
@@ -661,22 +773,49 @@ async fn run_setup(app: tauri::AppHandle) {
     }
 }
 
+/// D60: venv users this module does not track — the Prefect runner and the pip installs of
+/// the Prefect / eval / RAG features, all of which write into or run from the same venv.
+fn other_venv_activity(app: &tauri::AppHandle) -> Option<String> {
+    let installing = |m: &Mutex<EnvSetupStatus>| m.lock().is_ok_and(|g| g.state == "installing");
+    let prefect = app.state::<crate::commands::prefect::PrefectState>();
+    if prefect.runner_pid.lock().is_ok_and(|g| g.is_some()) {
+        return Some("the Prefect runner is running".into());
+    }
+    if installing(&prefect.env_setup) || installing(&prefect.eval_env_setup) {
+        return Some("a Prefect/eval package install is in progress".into());
+    }
+    if installing(&app.state::<crate::commands::rag::RagState>().env_setup) {
+        return Some("the RAG package install is in progress".into());
+    }
+    None
+}
+
+/// For the other features sharing the venv: refuse to start on it mid-rebuild.
+pub(crate) fn refuse_during_env_rebuild(
+    app: &tauri::AppHandle,
+    action: &str,
+) -> Result<(), String> {
+    app.state::<MlxState>().check_not_rebuilding(action)
+}
+
+/// `rebuild: true` (D60) replaces the venv with one built on the selected interpreter;
+/// omitted/false keeps the old behavior (create if missing, otherwise `pip install -U`).
 #[tauri::command]
 pub async fn setup_mlx_env(
     app: tauri::AppHandle,
     state: State<'_, MlxState>,
+    rebuild: Option<bool>,
 ) -> Result<String, String> {
-    {
-        let mut guard = state.env_setup.lock().map_err(|e| e.to_string())?;
-        if guard.state == "installing" {
-            return Err("MLX environment setup is already in progress.".into());
-        }
-        guard.state = "installing".into();
-        guard.error = None;
-    }
+    let rebuild = rebuild.unwrap_or(false);
+    let other_busy = rebuild.then(|| other_venv_activity(&app)).flatten();
+    state.claim_env_setup(rebuild, other_busy)?;
 
-    tokio::spawn(run_setup(app));
-    Ok("Started MLX venv installation.".into())
+    tokio::spawn(run_setup(app, rebuild));
+    Ok(if rebuild {
+        "Started rebuilding the MLX environment.".into()
+    } else {
+        "Started MLX venv installation.".into()
+    })
 }
 
 fn apply_training_event(app: &tauri::AppHandle, child_pid: u32, value: &serde_json::Value) {
@@ -2280,6 +2419,156 @@ mod tests {
             "probe snippet died with a python syntax error: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// D60: the same snippet reports the venv's own Python version; the too-old state
+    /// comes from that measurement, and a venv whose version is unknown is never "current".
+    #[test]
+    fn env_probe_output_yields_python_state_and_package_versions() {
+        let parse = |v: &str| python_env::parse_probe_output(v).unwrap();
+        let mut status = MlxEnvStatus::default();
+        let interpreter = apply_env_probe_output(
+            &mut status,
+            "python=3.9.6 final\nmlx-lm=0.29.1\nmlx-vlm=0.1.15\n",
+        );
+        assert_eq!(interpreter, Some(parse("3.9.6 final")));
+        assert_eq!(status.mlx_lm_version.as_deref(), Some("0.29.1"));
+        assert_eq!(status.mlx_vlm_version.as_deref(), Some("0.1.15"));
+
+        let venv = python_env::VenvPython {
+            interpreter,
+            pyvenv_cfg: Some(parse("3.9.6 final")),
+        };
+        apply_python_facts(&mut status, &venv, Some(&parse("3.15.2 final")));
+        assert!(status.python_too_old);
+        assert_eq!(status.python_state.as_deref(), Some("too_old"));
+        assert_eq!(status.python_version.as_deref(), Some("3.9.6"));
+        assert_eq!(status.python_version_source.as_deref(), Some("interpreter"));
+        assert_eq!(status.pyvenv_cfg_version, None, "no disagreement to report");
+
+        // Interpreter and pyvenv.cfg disagree: the interpreter wins and the cfg value is shown.
+        let venv = python_env::VenvPython {
+            interpreter: Some(parse("3.15.2 final")),
+            pyvenv_cfg: Some(parse("3.15.1 final")),
+        };
+        apply_python_facts(&mut status, &venv, Some(&parse("3.15.2 final")));
+        assert_eq!(status.python_state.as_deref(), Some("current"));
+        assert!(!status.python_too_old);
+        assert_eq!(status.pyvenv_cfg_version.as_deref(), Some("3.15.1"));
+
+        // Only pyvenv.cfg is readable: reported, with its source.
+        let venv = python_env::VenvPython {
+            interpreter: None,
+            pyvenv_cfg: Some(parse("3.11.18 final")),
+        };
+        apply_python_facts(&mut status, &venv, Some(&parse("3.15.2 final")));
+        assert_eq!(status.python_state.as_deref(), Some("newer_available"));
+        assert_eq!(status.python_version_source.as_deref(), Some("pyvenv.cfg"));
+
+        apply_python_facts(&mut status, &python_env::VenvPython::default(), None);
+        assert_eq!(status.python_state.as_deref(), Some("unknown"));
+        assert_eq!(status.python_version, None);
+        assert!(!status.python_too_old);
+    }
+
+    /// The real snippet, run by a real interpreter, produces the `python=` line the parser reads.
+    #[test]
+    fn env_probe_snippet_reports_the_running_python() {
+        let out = std::process::Command::new(resolve_cli_path("python3").unwrap())
+            .args(["-c", ENV_PROBE_SNIPPET])
+            .output()
+            .expect("failed to run python3");
+        let mut status = MlxEnvStatus::default();
+        let version = apply_env_probe_output(&mut status, &String::from_utf8_lossy(&out.stdout));
+        assert!(
+            version.is_some(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    fn training_in(status: &str) -> TrainingStatus {
+        TrainingStatus {
+            pid: 4242,
+            status: status.into(),
+            current_iter: 0,
+            total_iters: 1,
+            last_loss: None,
+            adapter_path: None,
+            error: None,
+            adapter_name: "a".into(),
+            mlflow_run_id: None,
+        }
+    }
+
+    /// D60: a rebuild swaps the venv directory, so it is refused while anything runs from it.
+    #[test]
+    fn rebuild_is_refused_while_the_venv_is_in_use_and_blocks_new_starts_while_it_runs() {
+        let refused = |state: &MlxState, other: Option<&str>, expected: &str| {
+            let error = state
+                .claim_env_setup(true, other.map(str::to_string))
+                .expect_err(expected);
+            assert!(error.contains(expected), "{error}");
+            assert!(
+                !state.env_rebuilding.load(Ordering::SeqCst),
+                "flag must be released"
+            );
+            assert_eq!(state.env_setup.lock().unwrap().state, "idle");
+        };
+
+        for status in ["running", "paused_memory_pressure"] {
+            let state = MlxState::default();
+            *state.training.lock().unwrap() = Some(training_in(status));
+            refused(&state, None, "fine-tuning is");
+            // A plain (in-place) setup is not a swap and keeps its old behavior.
+            state.claim_env_setup(false, None).unwrap();
+        }
+
+        let state = MlxState::default();
+        *state.serving.lock().unwrap() = Some(dummy_serving_status(77));
+        refused(&state, None, "model serving is running (pid 77)");
+
+        let state = MlxState::default();
+        let _benchmark = state.claim_benchmark_reservation().unwrap();
+        refused(&state, None, "GPU benchmark");
+
+        let state = MlxState::default();
+        let _revert = state.claim_revert_reservation().unwrap();
+        refused(&state, None, "serving revert");
+
+        let state = MlxState::default();
+        refused(
+            &state,
+            Some("the Prefect runner is running"),
+            "Prefect runner",
+        );
+
+        // A finished training run does not block; once claimed, nothing may start on the venv.
+        let state = MlxState::default();
+        *state.training.lock().unwrap() = Some(training_in("done"));
+        state.claim_env_setup(true, None).unwrap();
+        assert_eq!(state.env_setup.lock().unwrap().state, "installing");
+        for error in [
+            state.check_training_admission().unwrap_err(),
+            state.check_serving_admission().unwrap_err(),
+            state
+                .check_not_rebuilding("run the GPU benchmark")
+                .unwrap_err(),
+        ] {
+            assert!(
+                error.contains("while the MLX environment is being rebuilt"),
+                "{error}"
+            );
+        }
+        let again = state.claim_env_setup(true, None).unwrap_err();
+        assert!(again.contains("already in progress"), "{again}");
+        assert!(
+            state.env_rebuilding.load(Ordering::SeqCst),
+            "a refused second claim must not clear it"
+        );
+
+        drop(RebuildFlag(&state.env_rebuilding));
+        state.check_training_admission().unwrap();
     }
 
     /// 테스트 전용 임시 디렉터리를 만든다. tempfile 크레이트 없이 다른 모듈(kagent.rs)과

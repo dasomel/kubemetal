@@ -16,6 +16,12 @@ const SEARCH_PATHS: [&str; 6] = [
     "/sbin",
 ];
 
+/// The directories `resolve_cli_path` searches — the one list interpreter discovery (D60)
+/// scans too, so it cannot drift from where CLIs are resolved.
+pub fn search_paths() -> &'static [&'static str] {
+    &SEARCH_PATHS
+}
+
 pub fn resolve_cli_path(bin: &str) -> Result<PathBuf, String> {
     for dir in SEARCH_PATHS {
         let candidate = PathBuf::from(dir).join(bin);

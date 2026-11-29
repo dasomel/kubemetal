@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { useMlx } from '../../hooks/useMlx';
 import { useServingRollback } from '../../hooks/useServingRollback';
 import { useTranslation } from '../../i18n/i18nContext';
 import { MlxEnvCard } from './MlxEnvCard';
+import { mlxEnvUsable, mlxPythonState, oldPythonExplainsError } from '../../lib/mlxEnv';
 import { MlxFineTuneCard } from './MlxFineTuneCard';
 import { MlxGuardrailCard } from './MlxGuardrailCard';
 import { GpuBenchmarkCard } from './GpuBenchmarkCard';
@@ -32,6 +34,7 @@ export const MlxStudio: React.FC = () => {
     checkingEnv,
     settingUpEnv,
     setupEnv,
+    rebuildEnv,
     mlxStatus,
     fetchStatus,
     localModels,
@@ -54,7 +57,14 @@ export const MlxStudio: React.FC = () => {
   const { lastKnownGoodServing, revertingServing, revertServing } = useServingRollback(mlxStatus?.serving, fetchStatus);
   const { t } = useTranslation();
 
-  const envReady = !!(envStatus?.venv_exists && envStatus?.mlx_lm_installed);
+  const envReady = mlxEnvUsable(envStatus);
+  // D60: an old-Python venv still runs older models, so nothing is blocked — it is said, before Start.
+  const oldPythonNote = mlxPythonState(envStatus) === 'too_old' ? (
+    <div className="animate-card-in rounded-xl bg-surface p-4 shadow-panel flex items-start gap-2 text-caption text-warning">
+      <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+      <span>{t('mlx.env.oldPythonStartNote', { version: envStatus?.python_version ?? '', min: envStatus?.min_python ?? '' })}</span>
+    </div>
+  ) : null;
 
   const fineTune = (
     <MlxFineTuneCard
@@ -84,6 +94,11 @@ export const MlxStudio: React.FC = () => {
     <MlxServingCard
       serving={mlxStatus?.serving}
       lastServingError={mlxStatus?.last_serving_error}
+      lastServingErrorHint={
+        oldPythonExplainsError(mlxStatus?.last_serving_error, envStatus)
+          ? t('mlx.env.oldPythonErrorHint', { version: envStatus?.python_version ?? '', min: envStatus?.min_python ?? '' })
+          : undefined
+      }
       localModels={localModels}
       adapterPathHint={mlxStatus?.training?.adapter_path}
       starting={startingServing}
@@ -116,6 +131,7 @@ export const MlxStudio: React.FC = () => {
           checkingEnv={checkingEnv}
           settingUp={settingUpEnv}
           onSetup={setupEnv}
+          onRebuild={rebuildEnv}
           compact={envReady}
         />
         <GpuBenchmarkCard />
@@ -151,6 +167,7 @@ export const MlxStudio: React.FC = () => {
       >
         {envReady ? (
           <>
+            {oldPythonNote}
             {fineTune}
             {guardrail}
           </>
@@ -173,7 +190,10 @@ export const MlxStudio: React.FC = () => {
         tabIndex={0}
       >
         {envReady ? (
-          serving
+          <>
+            {oldPythonNote}
+            {serving}
+          </>
         ) : (
           <LockedPreview caption={t('mlx.lockedServing')}>{serving}</LockedPreview>
         )}
