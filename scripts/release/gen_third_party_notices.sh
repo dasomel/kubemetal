@@ -3,7 +3,7 @@
 # gen_third_party_notices.sh — 배포 바이너리 동봉용 THIRD-PARTY-NOTICES.md 생성
 #
 # 목록은 cargo metadata와 pnpm licenses에서 도출한다 — 수기 목록은 lockfile과
-# 반드시 어긋나므로 두지 않는다. 릴리스 워크플로가 zip에 함께 담는다.
+# 반드시 어긋나므로 두지 않는다. 릴리스 워크플로가 별도 릴리스 자산으로 올린다.
 # ==============================================================================
 set -euo pipefail
 

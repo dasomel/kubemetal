@@ -1,0 +1,79 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-release-0.3.3",
+  "task": "Drop the duplicate release zip, publish license notices and SBOMs as their own assets, and cut 0.3.3 with #288",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/Cargo.toml",
+      "src-tauri/Cargo.lock",
+      "package.json",
+      ".github/workflows/release.yml",
+      "scripts/release/gen_release_manifest.sh",
+      "scripts/release/gen_third_party_notices.sh",
+      "README.md",
+      "docs/01-proposal.md",
+      "docs/build-target-map.md",
+      "CHANGELOG.md",
+      "CHANGELOG-ko.md",
+      ".agents/evals/traces/2026-11-release-0.3.3.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner asked whether the zip can go and to release 0.3.3 with #288. The zip carried the app plus LICENSE, NOTICE, THIRD-PARTY-NOTICES.md and two SBOMs; NOTICE promises SBOMs with every release, so those must stay published. Nothing in the app or the update check uses the zip (the check opens the release page)."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "v0.3.2 published both a dmg and a zip containing the same signed app.",
+      "evidence": [
+        "command:gh release view v0.3.2 -> KubeMetal-v0.3.2-aarch64.dmg, KubeMetal-v0.3.2-aarch64.zip, release-manifest.json"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "release.yml stages the dmg plus LICENSE, NOTICE, THIRD-PARTY-NOTICES.md and both SBOMs and uploads each with the manifest; no zip is built. gen_release_manifest.sh no longer requires the zip and its self-test tampers the dmg. README, docs/01 and docs/build-target-map updated. Version 0.3.3 and [0.3.3] changelog."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Manifest self-test passes, and a local simulation of the new staging with the real dmg generates and verifies a 6-file manifest whose files are exactly the uploaded assets.",
+      "status": "passed",
+      "scope": "gen_release_manifest.sh self-test and a local staging simulation with TAG=v0.3.3",
+      "evidence": [
+        "test:gen_release_manifest.sh --self-test: passed",
+        "command:staging simulation -> manifest of 6 files, all 7 upload paths exist, no zip"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Version sources agree.",
+      "status": "passed",
+      "scope": "Version metadata",
+      "evidence": [
+        "test:python3 scripts/ci/check_versions.py: ok"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The staging and manifest change is verified locally; the release workflow itself runs on the v0.3.3 tag.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Ready; release CI and the published assets are checked after the tag.",
+      "state": "A"
+    }
+  ]
+}

@@ -28,7 +28,7 @@ gate is split the way it is (offline-vs-network, verify-vs-release).
 `release.yml` calls `check_licenses.sh`, `vuln-check`'s underlying `trivy fs` command, and
 `pnpm tauri build` directly rather than through `make license-check` / `make vuln-check` /
 `make build`. `check_licenses.sh` matches `make license-check` exactly; the other two
-diverge because the release job needs `TAG`-specific staging (SBOM, manifest, zip) around
+diverge because the release job needs `TAG`-specific staging (SBOM, manifest, dmg) around
 them that the generic `make` targets don't parameterize. This isn't drift to fix — the
 `make` targets exist for local/CI-generic use, the release job's inline steps exist for
 the release-specific staging sequence.

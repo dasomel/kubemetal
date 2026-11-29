@@ -179,8 +179,9 @@ Mac mini, Mac Studio뿐만 아니라 **MacBook Air/Pro 라인업** 지원을 위
 ├── 통합 대시보드 UI 완성 (Training Studio & Pipeline Visualizer) — 완료
 ├── macOS 애플리케이션 번들링 (.dmg) 및 리소스 자동 내장 (Zero-Config) — 완료
 │   (`pnpm tauri build`, resource_dir 번들 구조 실측 검증 — docs/03 §5 전제 #3)
-│   CI 릴리스는 `.app` zip으로 배포한다 — 헤드리스 세션에서 .dmg 단계가 Finder
-│   AppleScript 대기로 멈춘다(실측). 로컬 `make app`은 두 타깃 모두 만든다.
+│   CI 릴리스는 `.dmg`로 배포한다(v0.3.2부터, v0.3.3에서 중복이던 zip 제거). 헤드리스
+│   세션에서 .dmg 단계가 Finder AppleScript 대기로 멈추던 것은 `CI=true`로 피한다(실측).
+│   라이선스 고지·SBOM은 별도 릴리스 자산이다.
 ├── 하드웨어 가드레일 (메모리 압박/배터리/슬립 방지) — 완료
 │   (memory pressure warn/critical, 배터리 구동 시 일시정지, caffeinate 연동, D16/D17)
 └── 발열 가드레일 및 Metal GPU 점유율 모니터링 — 완료 (**둘 다 계획과 다른 방식으로**)

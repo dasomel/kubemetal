@@ -85,13 +85,11 @@ jobs:
         run: ./scripts/release/gen_sbom.sh
       - name: Stage release assets and generate manifest
         run: |
+          # The dmg is the only app download (the zip duplicated it). License, notices and
+          # SBOMs ship as their own assets so every release still carries them (NOTICE "SBOM").
           mkdir -p stage
           cp src-tauri/target/release/bundle/dmg/*.dmg "stage/KubeMetal-${TAG}-aarch64.dmg"
-          cp -R src-tauri/target/release/bundle/macos/KubeMetal.app stage/
           cp LICENSE NOTICE THIRD-PARTY-NOTICES.md sbom-cyclonedx.json sbom-spdx.json stage/
-          ditto -c -k stage "KubeMetal-${TAG}-aarch64.zip"
-          rm -rf stage/KubeMetal.app
-          mv "KubeMetal-${TAG}-aarch64.zip" stage/
           ./scripts/release/gen_release_manifest.sh stage "$TAG"
           ./scripts/release/gen_release_manifest.sh --verify stage/release-manifest.json stage
       - name: Create GitHub release
@@ -101,11 +99,15 @@ jobs:
           gh release create "$TAG"
           --title "KubeMetal $TAG"
           --generate-notes
-          --notes "> 설치: \`KubeMetal-${TAG}-aarch64.dmg\`를 열어 KubeMetal을 Applications로 끌어다 놓으세요(zip에는 같은 앱과 라이선스·SBOM이 함께 들어 있습니다).
+          --notes "> 설치: \`KubeMetal-${TAG}-aarch64.dmg\`를 열어 KubeMetal을 Applications로 끌어다 놓으세요. 라이선스 고지(LICENSE·NOTICE·THIRD-PARTY-NOTICES.md)와 SBOM(CycloneDX·SPDX)은 별도 자산이며, release-manifest.json이 모든 자산의 sha256을 담습니다.
           CI 빌드는 ad-hoc 서명(Developer ID·공증 없음) .app입니다. 첫 실행은 우클릭 → 열기
           또는 \`xattr -cr KubeMetal.app\`이 필요하며, LAN 클러스터 접근(로컬
           네트워크 권한)은 안정된 코드 서명이 있어야 유지됩니다 — README의 서명
           절을 참고해 \`make app\`으로 직접 빌드하는 것을 권장합니다."
           "stage/KubeMetal-${TAG}-aarch64.dmg"
-          "stage/KubeMetal-${TAG}-aarch64.zip"
+          "stage/LICENSE"
+          "stage/NOTICE"
+          "stage/THIRD-PARTY-NOTICES.md"
+          "stage/sbom-cyclonedx.json"
+          "stage/sbom-spdx.json"
           "stage/release-manifest.json"
