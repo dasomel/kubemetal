@@ -4,6 +4,17 @@
 
 이 형식은 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)를 따르며, 이 프로젝트는 [유의적 버전](https://semver.org/lang/ko/spec/v2.0.0.html)을 준수합니다.
 
+## [0.3.4] - 2026-11-29
+
+### 추가
+
+- MLX 스튜디오에 실험적 CuMetal 기능의 단계별 설치 안내를 추가했습니다: 카드가 빠진 항목을 단계별로 보여 주고, App Store의 Xcode 페이지 열기·Metal Toolchain 설치·Homebrew로 CuMetal 설치 버튼을 제공합니다. 설치는 매번 확인을 거치고, 출력을 보여 주며 취소할 수 있고, 다시 검사해 확인된 뒤에만 완료로 표시합니다. 앱은 `sudo`를 실행하지 않으며, 선택된 개발 도구를 바꿔야 할 때는 직접 실행할 명령을 보여 줍니다.
+
+### 수정
+
+- CuMetal 자체가 설치되지 않았는데도 smoke 테스트를 쓸 수 있다고 안내하던 문제를 고쳤습니다. 실제로 빠진 항목에 맞는 설치 순서를 보여 줍니다.
+- Command Line Tools가 선택된 상태에서도 설치된 Xcode를 찾아 CuMetal 상태를 검사합니다.
+
 ## [0.3.3] - 2026-11-29
 
 ### 변경
@@ -125,6 +136,7 @@
 - AI Ops 클러스터 진단 기능 및 다중 클러스터 배포 대상 추상화를 지원합니다.
 - 한국어 및 영어 다국어 사용자 인터페이스를 지원합니다.
 
+[0.3.4]: https://github.com/dasomel/kubemetal/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/dasomel/kubemetal/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/dasomel/kubemetal/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/dasomel/kubemetal/compare/v0.3.0...v0.3.1

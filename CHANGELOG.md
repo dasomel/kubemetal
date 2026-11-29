@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4] - 2026-11-29
+
+### Added
+
+- Guided setup for the experimental CuMetal feature in MLX Studio: the card shows what is missing step by step, with buttons to open the Xcode page in the App Store, install the Metal Toolchain and install CuMetal with Homebrew. Each install asks for confirmation first, shows its output, can be cancelled, and is marked done only after a re-check confirms it. The app never runs `sudo`; when the selected developer tools need switching it shows the command for you to run.
+
+### Fixed
+
+- The CuMetal card no longer says the smoke test can be used when CuMetal itself is not installed; it now gives the setup order that applies to what is actually missing.
+- CuMetal detection now finds an installed Xcode even while Command Line Tools are still the selected developer tools.
+
 ## [0.3.3] - 2026-11-29
 
 ### Changed
@@ -125,6 +136,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Support AI ops cluster diagnostics and multi-cluster deployment target abstractions.
 - Support bilingual user interface in English and Korean.
 
+[0.3.4]: https://github.com/dasomel/kubemetal/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/dasomel/kubemetal/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/dasomel/kubemetal/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/dasomel/kubemetal/compare/v0.3.0...v0.3.1
