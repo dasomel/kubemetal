@@ -216,9 +216,10 @@ Output: `src-tauri/target/release/bundle/macos/KubeMetal.app`,
 
 > In a non-GUI (headless) shell session, the `.dmg` creation step can hang on the
 > AppleScript used for Finder icon placement (there is no GUI session to respond to the
-> Automation permission prompt). In that case, running
-> `src-tauri/target/release/bundle/dmg/bundle_dmg.sh` directly with the `--sandbox-safe`
-> option skips the Finder decoration step and produces the same `.dmg`.
+> Automation permission prompt). Setting `CI=true` makes Tauri skip that Finder step:
+> `CI=true pnpm tauri build --bundles app,dmg` produced the `.dmg` in under a minute
+> (measured 2026-11-29). The release workflow builds the `.dmg` this way and publishes it
+> next to the `.zip`.
 
 ## License & Third-Party Notices
 

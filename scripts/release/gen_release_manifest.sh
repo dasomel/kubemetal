@@ -2,8 +2,8 @@
 # ==============================================================================
 # gen_release_manifest.sh — 릴리스 stage의 무결성 매니페스트 생성/검증
 #
-# --verify는 CI staging gate이며, GitHub 공개 자산은 zip과 manifest뿐이다.
-# stage에 실제로 배포할 zip·고지·SBOM을 모두 놓은 뒤 이 스크립트를 실행한다.
+# --verify는 CI staging gate이며, GitHub 공개 자산은 dmg·zip과 manifest뿐이다.
+# stage에 실제로 배포할 dmg·zip·고지·SBOM을 모두 놓은 뒤 이 스크립트를 실행한다.
 # 매니페스트 자신은 자기 해시를 담을 수 없으므로 입력 집합에서 제외한다. 나머지
 # regular file은 전부 기록하며, 필수 파일이 없거나 비어 있으면 실패한다.
 # ==============================================================================
@@ -70,6 +70,7 @@ def digest(path):
 
 def required_paths(tag):
     return {
+        f"KubeMetal-{tag}-aarch64.dmg",
         f"KubeMetal-{tag}-aarch64.zip",
         "LICENSE",
         "NOTICE",
@@ -170,6 +171,7 @@ self_test() {
   stage="${tmp}/stage"
   tag="v0.0.0-test"
   mkdir -p "$stage"
+  printf 'fake disk image\n' > "${stage}/KubeMetal-${tag}-aarch64.dmg"
   printf 'fake app archive\n' > "${stage}/KubeMetal-${tag}-aarch64.zip"
   printf 'Apache-2.0\n' > "${stage}/LICENSE"
   printf 'notice\n' > "${stage}/NOTICE"
@@ -180,14 +182,16 @@ self_test() {
   "$0" "$stage" "$tag"
   python3 -m json.tool "${stage}/${MANIFEST_NAME}" >/dev/null
   "$0" --verify "${stage}/${MANIFEST_NAME}" "$stage"
-  before="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["files"][0]["sha256"])' "${stage}/${MANIFEST_NAME}")"
+  # Look the zip up by name: files are sorted, and the dmg now sorts first.
+  zip_sha='import json, sys; print(next(f["sha256"] for f in json.load(open(sys.argv[1]))["files"] if f["path"].endswith(".zip")))'
+  before="$(python3 -c "$zip_sha" "${stage}/${MANIFEST_NAME}")"
   printf 'tampered\n' >> "${stage}/KubeMetal-${tag}-aarch64.zip"
   if "$0" --verify "${stage}/${MANIFEST_NAME}" "$stage" >/dev/null 2>&1; then
     echo "FAIL: 변조된 파일이 검증을 통과했습니다." >&2
     return 1
   fi
   "$0" "$stage" "$tag"
-  after="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["files"][0]["sha256"])' "${stage}/${MANIFEST_NAME}")"
+  after="$(python3 -c "$zip_sha" "${stage}/${MANIFEST_NAME}")"
   [ "$before" != "$after" ] || { echo "FAIL: 변조 후 digest가 바뀌지 않았습니다." >&2; return 1; }
   : > "${stage}/NOTICE"
   if "$0" "$stage" "$tag" >/dev/null 2>&1; then
