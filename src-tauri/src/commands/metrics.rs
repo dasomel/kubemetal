@@ -392,6 +392,7 @@ async fn check_gpu_benchmark_admission<'a>(
     // GitHub #11: claim the benchmark reservation BEFORE the workload snapshot check
     // so there is no window between check and claim; a second concurrent benchmark is refused too.
     let guard = state.claim_benchmark_reservation()?;
+    state.check_not_rebuilding("run the GPU benchmark")?; // D60: after the claim, so a rebuild sees it
 
     let training = state
         .training

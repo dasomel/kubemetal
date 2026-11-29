@@ -23,6 +23,8 @@ MLflow 접근 실패는 학습을 막지 않고 "warning" 이벤트만 내보낸
 분리)의 `MlflowReporter`를 재사용한다.
 """
 import argparse
+import importlib.metadata
+import importlib.util
 import json
 import re
 import stat
@@ -69,6 +71,32 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def vlm_lora_unavailable() -> Optional[str]:
+    """Why `python -m mlx_vlm.lora` cannot run in this venv, or None when it can.
+
+    Measured 2026-11-29 on mlx-vlm 0.8.1: the `mlx_vlm.lora` module no longer exists (the
+    trainer is `mlx_vlm.train`, which reports progress through tqdm, not `Iter N: Train loss`
+    lines). This wrapper has not been ported to it, so it says so before an MLflow run is
+    opened instead of failing later with a bare `No module named mlx_vlm.lora`.
+    `find_spec` on the top-level name does not import the package.
+    """
+    spec = importlib.util.find_spec("mlx_vlm")
+    if spec is None:
+        return "mlx-vlm is not installed in the MLX environment"
+    for location in spec.submodule_search_locations or []:
+        if (Path(location) / "lora.py").is_file() or (Path(location) / "lora").is_dir():
+            return None
+    try:
+        version = importlib.metadata.version("mlx-vlm")
+    except importlib.metadata.PackageNotFoundError:
+        version = "unknown"
+    return (
+        f"mlx-vlm {version} no longer ships mlx_vlm.lora (it was replaced by mlx_vlm.train); "
+        "KubeMetal's VLM fine-tuning has not been ported to it yet. Text fine-tuning (mlx-lm) "
+        "and VLM serving are not affected."
+    )
+
+
 def emit(event: dict) -> None:
     """러스트가 읽는 표준 출력 채널로 JSON 한 줄을 내보낸다."""
     print(json.dumps(event), flush=True)
@@ -84,6 +112,12 @@ def main() -> int:
     if args.save_every < 1 or (args.runtime == "mlx-vlm" and args.resume_adapter_file):
         emit({"type": "error", "message": "Invalid checkpoint interval or unsupported mlx-vlm resume"})
         return 2
+
+    if args.runtime == "mlx-vlm":
+        missing = vlm_lora_unavailable()
+        if missing:
+            emit({"type": "error", "message": missing})
+            return 2
 
     adapter_path = Path(args.output_dir)
     try:

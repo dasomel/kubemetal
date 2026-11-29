@@ -16,6 +16,7 @@ pub mod mlx_serving_recovery;
 pub(crate) mod model_download;
 pub mod ports;
 pub mod process;
+pub(crate) mod python_env;
 pub mod runtime_adapter;
 pub mod support_bundle;
 pub(crate) mod training_dataset;

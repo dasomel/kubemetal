@@ -134,7 +134,23 @@ export interface TrainingDatasetInspection {
 }
 
 export interface MlxEnvStatus {
+  /** D60: an interpreter at or above `min_python` is installed on this Mac (measured). */
   python_ok: boolean;
+  /** Minimum Python for the MLX venv, e.g. "3.11" (backend constant). */
+  min_python: string;
+  /** The venv's Python, from running it (`pyvenv.cfg` only as a fallback); null = unknown. */
+  python_version: string | null;
+  python_version_source: 'interpreter' | 'pyvenv.cfg' | null;
+  /** The `pyvenv.cfg` version, only when it disagrees with the running interpreter. */
+  pyvenv_cfg_version: string | null;
+  /** null without a venv. */
+  python_state: 'too_old' | 'newer_available' | 'current' | 'unknown' | null;
+  python_too_old: boolean;
+  /** The interpreter `setup_mlx_env` would build with now… */
+  build_python: string | null;
+  build_python_version: string | null;
+  /** …or why there is none: what was found, plus the install hint. */
+  build_python_unavailable: string | null;
   venv_exists: boolean;
   mlx_lm_installed: boolean;
   mlx_lm_version?: string;

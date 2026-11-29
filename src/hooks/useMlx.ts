@@ -121,6 +121,25 @@ export function useMlx() {
     }
   }, [fetchStatus, t]);
 
+  // D60: replaces ~/.kubemetal/venv with one built on the selected interpreter. Asked first —
+  // it downloads packages and drops what other features pip-installed into the old venv.
+  const rebuildEnv = useCallback(async (python: string, version: string) => {
+    const approved = await confirm(t('mlx.env.rebuildConfirm', { python, version }), {
+      title: t('mlx.env.rebuildTitle'), kind: 'warning', okLabel: t('mlx.env.rebuildBtn'), cancelLabel: t('common.cancel'),
+    });
+    if (!approved) return;
+    setSettingUpEnv(true);
+    try {
+      await invoke<string>('setup_mlx_env', { rebuild: true });
+      await message(t('mlx.toast.envRebuildStarted'), { title: 'KubeMetal', kind: 'info' });
+      await fetchStatus();
+    } catch (err) {
+      await message(t('mlx.toast.envRebuildFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+    } finally {
+      setSettingUpEnv(false);
+    }
+  }, [fetchStatus, t]);
+
   const runFinetune = useCallback(async (config: FineTuneConfig) => {
     setStartingTraining(true);
     try {
@@ -314,6 +333,7 @@ export function useMlx() {
     checkingEnv,
     settingUpEnv,
     setupEnv,
+    rebuildEnv,
     mlxStatus,
     fetchStatus,
     localModels,

@@ -265,6 +265,8 @@ pub async fn setup_prefect_env(
     app: tauri::AppHandle,
     state: State<'_, PrefectState>,
 ) -> Result<String, String> {
+    // D60: the venv is being swapped out — do not install into or run from it.
+    crate::commands::mlx::refuse_during_env_rebuild(&app, "install Prefect")?;
     {
         let mut guard = state.env_setup.lock().map_err(|e| e.to_string())?;
         if guard.state == "installing" {
@@ -328,6 +330,8 @@ pub async fn setup_eval_env(
     app: tauri::AppHandle,
     state: State<'_, PrefectState>,
 ) -> Result<String, String> {
+    // D60: the venv is being swapped out — do not install into or run from it.
+    crate::commands::mlx::refuse_during_env_rebuild(&app, "install the eval packages")?;
     {
         let mut guard = state.eval_env_setup.lock().map_err(|e| e.to_string())?;
         if guard.state == "installing" {
@@ -418,6 +422,8 @@ pub async fn start_prefect_runner(
     app: tauri::AppHandle,
     state: State<'_, PrefectState>,
 ) -> Result<String, String> {
+    // D60: the venv is being swapped out — do not install into or run from it.
+    crate::commands::mlx::refuse_during_env_rebuild(&app, "start the Prefect runner")?;
     // "이미 실행 중" 체크와 상태 세팅을 같은 락 스코프 안에서 원자적으로 수행해 TOCTOU를
     // 없앤다(mlx.rs::run_mlx_finetune과 동일 패턴) — 체크 이후 스폰 이전에 락을 놓아버리면
     // 동시에 들어온 두 번째 호출이 같은 체크를 통과해 러너를 중복 기동할 수 있다. sentinel

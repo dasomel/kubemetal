@@ -1,0 +1,110 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-mlx-venv-python-version",
+  "task": "Build the MLX venv on the newest stable Python 3.11+ chosen by measured version, report the venv's Python in the env card, and offer a safe rebuild for a venv on an older Python",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/services/python_env.rs",
+      "src-tauri/src/services/python_env/tests.rs",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/commands/metrics.rs",
+      "src-tauri/src/commands/prefect.rs",
+      "src-tauri/src/commands/rag.rs",
+      "src-tauri/src/services/process.rs",
+      "src-tauri/src/services/mod.rs",
+      "scripts/mlx/**",
+      "scripts/mlx/finetune_wrapper.py",
+      "tests/mlx/test_output_admission.py",
+      "src/lib/mlxEnv.ts",
+      "src/components/mlx/MlxEnvCard.tsx",
+      "src/components/mlx/MlxServingCard.tsx",
+      "src/components/mlx/MlxStudio.tsx",
+      "src/hooks/useMlx.ts",
+      "src/i18n/translations.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/mlx-env.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/04-architecture.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-11-mlx-venv-python-version.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner reported serving failing with 'ValueError: Model type qwen3_5 not supported' on mlx-lm 0.29.1. Scope: how setup_mlx_env picks the interpreter, what check_mlx_env reports about the venv's Python, a rebuild path, and whether mlx-vlm 0.8.1 still accepts what the app passes. IPC change: setup_mlx_env gains an optional rebuild argument and MlxEnvStatus gains fields (D60, docs/02 section 4.1). The owner's real ~/.kubemetal was never read or written; all filesystem work ran in temp and scratch directories."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Cause as measured by the owner and re-measured on the same Mac: the app ran 'python3 -m venv'; /usr/bin/python3 is Command Line Tools 3.9.6 while Homebrew provides 3.11.18 and 3.15.2. pip on 3.9 resolves mlx-lm to 0.29.1; mlx-lm 0.32.2 requires Python 3.11 or newer.",
+      "evidence": [
+        "command:/usr/bin/python3 -I -c version probe -> 3.9.6 final; /opt/homebrew/bin/python3.11 -> 3.11.18 final; /opt/homebrew/bin/python3.15 -> 3.15.2 final",
+        "command:scratch venv on Python 3.11 -> mlx-lm 0.32.2, mlx-vlm 0.8.1 (importlib.metadata)"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "services::python_env runs every python3 / python3.<N> in the CLI search paths and picks the highest stable version at or above MIN_PYTHON (3, 11); no qualifying interpreter is an error that names what was found and creates no venv. check_mlx_env reports the venv's version from the venv interpreter (pyvenv.cfg fallback, source and disagreement reported) and a too_old / newer_available / current / unknown state. setup_mlx_env {rebuild: true} builds in a sibling directory, verifies import mlx_lm, rewrites embedded paths, swaps with one backup, re-verifies, and leaves or restores the old venv on any failure; it is refused while training, serving, the GPU benchmark, a serving revert, the Prefect runner or another pip install uses the venv. KUBEMETAL_PYTHON overrides the scan. The env card shows the version, the three states and the rebuild action; the serving error gets a rebuild hint only for the unsupported-model error on a too-old venv."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "The real rebuild path ran end to end in a scratch directory with real processes: interpreter scan selected /opt/homebrew/bin/python3.15 (3.15.2), pip installed mlx-lm 0.32.2 and mlx-vlm 0.8.1, the old placeholder venv moved to venv.previous, and after the swap bin/pip, bin/mlx_lm.generate and import mlx_lm ran from the final path with no file still naming the staging directory.",
+      "status": "passed",
+      "scope": "Opt-in ignored Rust tests with SystemRunner against a scratch directory on the owner's Mac (warm pip cache); not the packaged app, not the Tauri command, not the real ~/.kubemetal",
+      "evidence": [
+        "test:cargo test --lib -- --ignored real_rebuild_in_a_scratch_directory (KUBEMETAL_TEST_VENV_ROOT=scratch): passed in 26s",
+        "test:cargo test --lib -- --ignored host_interpreter_probe: selected /opt/homebrew/bin/python3.15 = 3.15.2",
+        "test:cargo test --lib -- --ignored real_venv_still_runs_pip_after_relocation: passed",
+        "command:grep -rlI rebuild-tmp <scratch>/venv -> no matches; <scratch>/venv/bin/pip --version -> pip 26.2.2 (python 3.15)"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Stub-runner unit tests cover: selection by measured version when filenames lie, 3.9/3.10 ignored, pre-release never auto-selected, the no-interpreter error text, override handling, pyvenv.cfg parsing, the four Python states, interpreter-versus-pyvenv.cfg source, swap success with one backup, failure before and after the swap leaving the old venv intact, no venv created without a qualifying interpreter, and the rebuild refusal while training, serving, benchmark, revert or another feature is busy. Frontend tests cover the state mapping, the ready badge, the error hint and ko/en key parity.",
+      "status": "passed",
+      "scope": "cargo test --lib, pnpm test:frontend, make lint and pnpm build on the macOS host; tests/mlx run with Homebrew python3.11 because the host python3 is 3.9",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib: passed",
+        "test:pnpm test:frontend: passed",
+        "test:make lint: passed",
+        "test:/opt/homebrew/bin/python3.11 -m unittest discover -s tests/mlx: passed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "verification",
+      "summary": "mlx-vlm 0.8.1 CLI check in a scratch venv: mlx_vlm.server still accepts --host, --port, --model and --adapter-path and still defaults to host 0.0.0.0, so the app's explicit 127.0.0.1 stays required. mlx_vlm.lora no longer exists; mlx_vlm.train replaces it, accepts the wrapper's flag names in a dry run, but reports progress through tqdm instead of 'Iter N: Train loss' lines and treats --dataset as a Hub id. VLM fine-tuning was not ported; the wrapper now reports the missing module before opening an MLflow run. mlx-lm 0.32.2 lora and server accept every flag the app passes.",
+      "status": "passed",
+      "scope": "--help output, package file listing and one --dry-run in a scratch venv; no model was loaded and no training or serving ran on 0.8.1",
+      "evidence": [
+        "command:python -m mlx_vlm.lora --help -> No module named mlx_vlm.lora",
+        "command:python -m mlx_vlm.server --help -> --host HOST (default:0.0.0.0), --port, --model, --adapter-path present",
+        "command:python -m mlx_vlm.train <wrapper flags> --dry-run -> {\"valid\": true, \"task\": \"vlm\", \"algorithm\": \"sft\", \"iters\": 3}"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "completion_claim",
+      "summary": "Interpreter selection, status reporting and the rebuild are implemented and the rebuild is measured with real processes in a scratch directory. Not verified: the env card, the confirm dialog and the rebuild button in the running app; setup_mlx_env through Tauri IPC; a rebuild of the owner's real venv; the busy refusal against live training or serving processes; the developer-tools shim skip on a Mac without Command Line Tools; serving the failing model after an in-app rebuild. Open: VLM fine-tuning does not run on mlx-vlm 0.8.1 and needs a port to mlx_vlm.train.",
+      "evidence": [
+        "e4",
+        "e5",
+        "e6"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "task_outcome",
+      "summary": "Fix ready on the branch; in-app observation and the VLM training port are pending.",
+      "state": "A"
+    }
+  ]
+}

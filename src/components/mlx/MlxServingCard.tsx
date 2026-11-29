@@ -10,6 +10,8 @@ import { openEndpoint } from '../../lib/openEndpoint';
 interface MlxServingCardProps {
   serving?: MlxServingState;
   lastServingError?: string;
+  /** D60: shown under the raw error when an old-Python venv explains it. */
+  lastServingErrorHint?: string;
   localModels: LocalModel[];
   adapterPathHint?: string;
   starting: boolean;
@@ -35,6 +37,7 @@ const labelClass = 'text-label uppercase text-inkFaint mb-1.5 block';
 export const MlxServingCard: React.FC<MlxServingCardProps> = ({
   serving,
   lastServingError,
+  lastServingErrorHint,
   localModels,
   adapterPathHint,
   starting,
@@ -131,6 +134,12 @@ export const MlxServingCard: React.FC<MlxServingCardProps> = ({
         <div className="mb-4 flex items-start gap-1.5 text-caption text-danger">
           <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
           <span>{lastServingError}</span>
+        </div>
+      )}
+      {lastServingError && lastServingErrorHint && (
+        <div className="mb-4 flex items-start gap-1.5 text-caption text-warning">
+          <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+          <span>{lastServingErrorHint}</span>
         </div>
       )}
 
