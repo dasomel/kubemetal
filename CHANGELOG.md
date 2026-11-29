@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-11-29
+
+### Changed
+
+- Releases publish only the `.dmg` as the app download — the `.zip` duplicated the same app and is no longer published. The license notices (LICENSE, NOTICE, THIRD-PARTY-NOTICES.md) and the SBOMs (CycloneDX, SPDX) are now separate release assets, and `release-manifest.json` still lists the sha256 of every asset.
+- Optional runtimes on the MLX Studio environment tab that are not installed (experimental CuMetal, oMLX) now show as "Optional · not installed" or "Optional · prerequisites missing" with a note that MLX training and serving don't need them, instead of a red "Unavailable"; real failures stay red. The CuMetal cards are labelled "Experimental" instead of "MLX".
+- The runtime readiness card on the MLX Studio environment tab is now available in Korean.
+
 ## [0.3.2] - 2026-11-29
 
 ### Added
@@ -117,6 +125,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Support AI ops cluster diagnostics and multi-cluster deployment target abstractions.
 - Support bilingual user interface in English and Korean.
 
+[0.3.3]: https://github.com/dasomel/kubemetal/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/dasomel/kubemetal/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/dasomel/kubemetal/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/dasomel/kubemetal/compare/v0.2.0...v0.3.0

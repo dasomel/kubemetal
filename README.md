@@ -219,7 +219,7 @@ Output: `src-tauri/target/release/bundle/macos/KubeMetal.app`,
 > Automation permission prompt). Setting `CI=true` makes Tauri skip that Finder step:
 > `CI=true pnpm tauri build --bundles app,dmg` produced the `.dmg` in under a minute
 > (measured 2026-11-29). The release workflow builds the `.dmg` this way and publishes it
-> next to the `.zip`.
+> as the app download, with the license notices and SBOMs as separate release assets.
 
 ## License & Third-Party Notices
 
@@ -232,9 +232,9 @@ attribution splits across three files:
 | `THIRD-PARTY-NOTICES.md` | Rust crates + npm packages compiled/bundled into the app | Release time, from `Cargo.lock`/`pnpm-lock.yaml` (`scripts/release/gen_third_party_notices.sh`) |
 | `sbom-cyclonedx.json` / `sbom-spdx.json` | Machine-readable inventory of the same bundled dependency graph | Release time, via Trivy (`scripts/release/gen_sbom.sh`) |
 
-The generated files ship inside the app zip; `--verify` is a CI staging gate, and only the
-zip and manifest are GitHub Release assets. They are not committed, since a committed copy
-drifts from the lockfile.
+The generated files ship as their own GitHub Release assets next to the `.dmg`, together with
+`LICENSE`, `NOTICE` and `release-manifest.json` (sha256 of every asset); `--verify` is the CI
+staging gate. They are not committed, since a committed copy drifts from the lockfile.
 
 ## Project Structure
 

@@ -4,6 +4,14 @@
 
 이 형식은 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)를 따르며, 이 프로젝트는 [유의적 버전](https://semver.org/lang/ko/spec/v2.0.0.html)을 준수합니다.
 
+## [0.3.3] - 2026-11-29
+
+### 변경
+
+- 릴리스는 앱 다운로드로 `.dmg`만 배포합니다 — 같은 앱을 중복으로 담던 `.zip`은 더 이상 올리지 않습니다. 라이선스 고지(LICENSE·NOTICE·THIRD-PARTY-NOTICES.md)와 SBOM(CycloneDX·SPDX)은 별도 릴리스 자산으로 올라가며, `release-manifest.json`이 계속 모든 자산의 sha256을 담습니다.
+- MLX 스튜디오 환경 탭에서 설치되지 않은 선택형 런타임(실험적 CuMetal, oMLX)을 빨간 "사용 불가" 대신 "선택 기능 · 설치되지 않음" 또는 "선택 기능 · 필수 구성요소 없음"과 "MLX 학습·서빙에는 필요 없음" 안내로 표시합니다. 실제 실패는 계속 빨간색입니다. CuMetal 카드의 표시는 "MLX" 대신 "실험적 기능"입니다.
+- MLX 스튜디오 환경 탭의 런타임 준비 상태 카드를 한국어로 볼 수 있습니다.
+
 ## [0.3.2] - 2026-11-29
 
 ### 추가
@@ -117,6 +125,7 @@
 - AI Ops 클러스터 진단 기능 및 다중 클러스터 배포 대상 추상화를 지원합니다.
 - 한국어 및 영어 다국어 사용자 인터페이스를 지원합니다.
 
+[0.3.3]: https://github.com/dasomel/kubemetal/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/dasomel/kubemetal/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/dasomel/kubemetal/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/dasomel/kubemetal/compare/v0.2.0...v0.3.0
