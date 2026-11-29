@@ -1,15 +1,21 @@
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::commands::mlx::{BenchmarkReservationGuard, MlxState};
 use crate::services::cumetal::harness::{
     run_smoke_with, SmokeInputs, SmokeReport, SystemStepRunner, CUDA_CLANG,
 };
-use crate::services::cumetal::{self, find_tool, CumetalStatus, SystemRunner};
+use crate::services::cumetal::setup::{
+    self, CumetalSetupState, CumetalSetupStatus, SetupJob, SetupStep, SystemSetupRunner,
+    HOMEBREW_URL, XCODE_APP_STORE_URL, XCODE_WEB_URL,
+};
+use crate::services::cumetal::{self, find_tool, CumetalStatus, DeveloperDirEnv, SystemRunner};
 use crate::services::gpu_benchmark::check_workloads_for;
 use crate::services::process::resolve_cli_path;
 
 /// D50: CuMetal 탐지(읽기 전용). 프로브 실패는 `Err`가 아니라 `state: unavailable` + 사유로
-/// 돌려준다 — 미설치는 정상 상태다. 설치/컴파일/실행은 하지 않는다.
+/// 돌려준다 — 미설치는 정상 상태다. 설치/컴파일/실행은 하지 않는다. D58: Xcode.app이 있는데
+/// CLT가 선택돼 있으면 프로브 자식에 `DEVELOPER_DIR`를 준다(선택은 바꾸지 않는다).
 #[tauri::command]
 pub async fn get_cumetal_status() -> Result<CumetalStatus, String> {
     Ok(cumetal::probe_cumetal().await)
@@ -48,11 +54,13 @@ fn admit_smoke(state: &MlxState) -> Result<BenchmarkReservationGuard<'_>, String
 #[tauri::command]
 pub async fn run_cumetal_smoke(state: State<'_, MlxState>) -> Result<SmokeReport, String> {
     let _guard = admit_smoke(&state)?;
-    let runner = SystemRunner;
+    // D58: same DEVELOPER_DIR as the D50 probe, so link (`xcrun clang++`) sees the same Xcode.
+    let developer_dir = DeveloperDirEnv::from_xcode(&setup::detect_xcode_system().await);
+    let runner = SystemRunner::with_developer_dir(developer_dir.clone());
     let metal_toolchain_present =
         find_tool(&runner, "metal").await.is_ok() && find_tool(&runner, "metallib").await.is_ok();
     Ok(run_smoke_with(
-        &SystemStepRunner,
+        &SystemStepRunner { developer_dir },
         SmokeInputs {
             cumetal: resolve_cli_path("cumetal"),
             clang: CUDA_CLANG.into(),
@@ -61,6 +69,69 @@ pub async fn run_cumetal_smoke(state: State<'_, MlxState>) -> Result<SmokeReport
         },
     )
     .await)
+}
+
+/// D58: read-only status of the guided setup (Xcode, Metal Toolchain, CuMetal CLI). Installs nothing.
+#[tauri::command]
+pub async fn get_cumetal_setup_status() -> Result<CumetalSetupStatus, String> {
+    Ok(setup::system_setup_status().await)
+}
+
+/// D58: opens the fixed Mac App Store page for Xcode (https fallback). The user installs Xcode.
+#[tauri::command]
+pub async fn open_xcode_store_page(app: AppHandle) -> Result<(), String> {
+    let opener = app.opener();
+    match opener.open_url(XCODE_APP_STORE_URL, None::<&str>) {
+        Ok(()) => Ok(()),
+        Err(store_err) => opener.open_url(XCODE_WEB_URL, None::<&str>).map_err(|web_err| {
+            format!("Could not open {XCODE_APP_STORE_URL} ({store_err}) or {XCODE_WEB_URL} ({web_err})")
+        }),
+    }
+}
+
+/// D58: opens the fixed https://brew.sh page. The app never installs Homebrew.
+#[tauri::command]
+pub async fn open_homebrew_page(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(HOMEBREW_URL, None::<&str>)
+        .map_err(|e| format!("Could not open {HOMEBREW_URL}: {e}"))
+}
+
+/// D58: opens the detected Xcode.app so the user accepts the license / first-launch tasks in the
+/// GUI (`xcodebuild -license accept` needs sudo, which the app never runs). No path from the frontend.
+#[tauri::command]
+pub async fn open_xcode_app(app: AppHandle) -> Result<(), String> {
+    let xcode = setup::detect_xcode_system().await;
+    let path = xcode
+        .app_path
+        .ok_or_else(|| "No Xcode.app was found in /Applications.".to_string())?;
+    app.opener()
+        .open_path(&path, None::<&str>)
+        .map_err(|e| format!("Could not open {path}: {e}"))
+}
+
+/// D58: starts one allowlisted setup step (enum only — no command or path from the frontend).
+/// The backend re-probes first and refuses unless the step is actionable; one job at a time.
+#[tauri::command]
+pub async fn start_cumetal_setup_step(
+    state: State<'_, CumetalSetupState>,
+    step: SetupStep,
+) -> Result<SetupJob, String> {
+    state.start(SystemSetupRunner, step).await
+}
+
+/// D58: the current or last setup job (bounded output, re-probe result once finished).
+#[tauri::command]
+pub async fn get_cumetal_setup_job(
+    state: State<'_, CumetalSetupState>,
+) -> Result<Option<SetupJob>, String> {
+    state.current_job()
+}
+
+/// D58: cancels the running setup job (kills its process group). `false` if nothing was running.
+#[tauri::command]
+pub async fn cancel_cumetal_setup_job(state: State<'_, CumetalSetupState>) -> Result<bool, String> {
+    state.cancel()
 }
 
 #[cfg(test)]

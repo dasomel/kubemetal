@@ -4,8 +4,10 @@ import { getCumetalStatus } from '../../hooks/useCumetal';
 import { useTranslation } from '../../i18n/i18nContext';
 import type { CumetalStatus } from '../../types/ipc';
 import { cumetalRowTone, cumetalStatusView, runtimeToneTextClass, cumetalSetupNoteKeys } from '../../lib/optionalRuntimeTone';
+import { CumetalSetupPanel } from './CumetalSetupPanel';
 
-// D50: 읽기 전용 탐지 카드. 설치/컴파일/실행 버튼은 두지 않는다(실행은 D51 CumetalSmokeCard). 백엔드가 돌려준 값만 표시한다(D22).
+// D50: 탐지는 읽기 전용이다. 설치는 D58 CumetalSetupPanel의 버튼+확인 대화상자로만, 실행은 D51 CumetalSmokeCard에서만 한다.
+// 백엔드가 돌려준 값만 표시한다(D22).
 export const CumetalCard: React.FC = () => {
   const { t } = useTranslation();
   const [status, setStatus] = useState<CumetalStatus | null>(null);
@@ -172,6 +174,8 @@ export const CumetalCard: React.FC = () => {
           {setupNoteKeys.map((key) => (
             <p key={key} className="text-caption text-inkMuted">{t(key)}</p>
           ))}
+
+          {status.state !== 'available' && <CumetalSetupPanel onProbe={setStatus} />}
         </div>
       )}
     </section>

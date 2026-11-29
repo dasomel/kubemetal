@@ -569,8 +569,12 @@ async fn live_smoke_against_real_install() {
         eprintln!("SKIPPED live_smoke_against_real_install: {CUDA_CLANG} not found");
         return;
     }
+    // D58: same DEVELOPER_DIR as the D50 probe and the `run_cumetal_smoke` command.
+    let developer_dir = crate::services::cumetal::DeveloperDirEnv::from_xcode(
+        &crate::services::cumetal::setup::detect_xcode_system().await,
+    );
     let report = run_smoke_with(
-        &SystemStepRunner,
+        &SystemStepRunner { developer_dir },
         SmokeInputs {
             cumetal,
             clang: CUDA_CLANG.into(),
