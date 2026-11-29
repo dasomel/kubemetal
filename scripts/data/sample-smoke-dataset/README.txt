@@ -9,8 +9,8 @@ for the text runtime (mlx-lm) only: use it to try the mlx_lm.lora fine-tune path
 (data loading -> training -> adapter staging -> promotion). An adapter trained on
 it is not useful for anything else.
 
-It does NOT work with the vision runtime (mlx-vlm): mlx_vlm.lora needs rows with
-"messages" (and "images") columns, and these rows only have "text".
+It is not offered for the vision runtime (mlx-vlm): its rows have only "text"
+and no images, so they exercise nothing vision-specific.
 
 Format: one JSON object per line with a "text" field.
   train.jsonl - training rows

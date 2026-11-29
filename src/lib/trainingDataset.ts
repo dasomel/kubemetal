@@ -57,9 +57,9 @@ export function datasetReady(check: DatasetCheck): boolean {
 
 /**
  * The sample button targets one fixed directory, so it is offered only for that path.
- * It is also mlx-lm only: the sample rows are `{"text": ...}`, which mlx_vlm.lora rejects
- * (it needs `messages`/`images` columns), so offering it under mlx-vlm would hand the user
- * a dataset that passes the file check and then fails at training.
+ * It is also mlx-lm only: the sample rows are `{"text": ...}` with no images. mlx_vlm.lora
+ * (mlx-vlm <= 0.6) rejected such rows; mlx_vlm.train (0.8.1) trains on them (measured
+ * 2026-11-30), but a text-only sample exercises nothing vision-specific, so it stays off.
  */
 export function shouldOfferSampleDataset(check: DatasetCheck, dataPath: string, runtime: MlxRuntime): boolean {
   return (

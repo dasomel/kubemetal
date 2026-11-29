@@ -45,8 +45,9 @@ pub struct TrainingDatasetInspection {
     pub missing_files: Vec<String>,
 }
 
-/// mlx_lm.lora `--data` needs train.jsonl and valid.jsonl; mlx_vlm.lora `--dataset`
-/// reads a local dir with train.jsonl only (finetune_wrapper.py).
+/// mlx_lm.lora `--data` needs train.jsonl and valid.jsonl; mlx_vlm.train `--data`
+/// (mlx-vlm 0.8.1) needs train.jsonl only and uses valid.jsonl/validation.jsonl when present
+/// (measured 2026-11-30, finetune_wrapper.py).
 pub(crate) fn required_dataset_files(requires_valid: bool) -> &'static [&'static str] {
     if requires_valid {
         &[TRAIN_FILE, VALID_FILE]

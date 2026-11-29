@@ -1,0 +1,107 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-vlm-train-port",
+  "task": "Port KubeMetal's VLM fine-tuning from the removed mlx_vlm.lora to mlx_vlm.train (mlx-vlm 0.8.1), keep the wrapper's progress/done event contract, and prove it with real training runs",
+  "changeContext": {
+    "paths": [
+      "scripts/mlx/**",
+      "scripts/mlx/finetune_wrapper.py",
+      "scripts/data/sample-smoke-dataset/README.txt",
+      "tests/mlx/test_finetune_wrapper.py",
+      "tests/mlx/test_output_admission.py",
+      "src-tauri/**",
+      "src-tauri/src/services/python_env.rs",
+      "src-tauri/src/services/python_env/tests.rs",
+      "src-tauri/src/services/training_dataset.rs",
+      "src/i18n/translations.ts",
+      "src/lib/trainingDataset.ts",
+      "tests/frontend/training-dataset.test.mjs",
+      "AGENTS.md",
+      "NOTICE",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-11-vlm-train-port.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Open item from the D60 trace: mlx-vlm 0.8.1 has no mlx_vlm.lora, so VLM fine-tuning fails. Scope: the wrapper's mlx-vlm branch, the dataset rule and its hint text, the output files the staging code requires, the mlx-vlm install bound, and the D29 docs. The mlx-lm branch argv is unchanged. No IPC name or signature changed. The owner's ~/.kubemetal/venv was only read and executed; every model, dataset, output, HF cache and TMPDIR was under the session scratchpad."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Read the installed mlx-vlm 0.8.1 source (train.py, trainer/common/engine.py, trainer/common/utils.py, trainer/datasets/loading.py, trainer/vlm/cross_entropy/dataset.py). --progress-file appends JSON lines with event start/train/validation/end; train records carry iteration and train_loss, validation records val_loss. --data loads <split>.jsonl from a local folder (train required, valid or validation used when present); --dataset is a Hub id only. Rows: messages/conversations, or question/answer, prompt/completion, instruction/output pairs, or text; images/image paths resolve against the data folder. --steps-per-save (default 100) writes numbered adapter copies. --adapter-path is an alias of --resume-adapter-file.",
+      "evidence": [
+        "command:~/.kubemetal/venv/bin/python -m mlx_vlm.train --help -> --progress-file, --data, --dataset, --output-path, --resume-adapter-file/--adapter-path, --train-vision, --steps-per-save present",
+        "command:direct mlx_vlm.train run on SmolVLM-256M-Instruct-bf16, 3 iters, --progress-file -> exit 0; progress.jsonl had start, 3 train records (train_loss 22.87, 22.19, 19.96) and end; stdout had no 'Iter N: Train loss' line"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "The wrapper's mlx-vlm branch runs python -m mlx_vlm.train with --model, --data, --iters, --batch-size, --learning-rate, --output-path, --steps-per-report 1, --steps-per-save iters+1 (no numbered copies, since VLM resume is unsupported) and --progress-file in a private temp dir, plus --train-vision when asked. The progress file is read every 0.5 s, so train records become the same progress events and MLflow train_loss metrics as before (validation adds a val_loss metric). The child's stdout and stderr go to files instead of pipes. On failure the error is the stderr tail with tqdm redraws dropped. A missing end record on exit 0 gives a warning. The temp dir is removed when the wrapper finishes. Only mlx_vlm.train is supported: an mlx-vlm without a train.py offering --progress-file is refused before any MLflow run or spawn (exit 2). setup_mlx_env installs mlx-vlm[train]>=0.8.1. The VLM dataset hint (ko/en) now gives the real row format."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Ran the wrapper itself with the same argv finetune_wrapper_args builds (--runtime mlx-vlm and a --mlflow-uri on a closed port, so the wrapper took its no-MLflow warning path) on SmolVLM-256M-Instruct-bf16 and a generated 4-image dataset with relative image paths. The run without --train-vision and the run with it both exited 0, both emitted one progress event per iteration and then done, and the out dir held only adapters.safetensors and adapter_config.json, the two files adapter_staging REQUIRED_FILES needs (regular files, no subdirectories). adapter_config.json has no model key. The private temp dir was gone afterwards.",
+      "status": "passed",
+      "scope": "Wrapper run directly from a shell with the owner's venv (Python 3.15.2, mlx-vlm 0.8.1) and a scratch out dir; not the packaged app, not run_mlx_finetune via IPC, no staging/manifest/promotion executed, MLflow not reachable",
+      "evidence": [
+        "command:finetune_wrapper.py --runtime mlx-vlm --iters 4 (no --train-vision) -> exit=0; events: warning (MLflow connection refused), progress iter 1..4 train_loss 22.874/22.193/19.962/17.040, done last_loss 17.040; out: adapter_config.json 10460 B, adapters.safetensors 9816897 B (420 LoRA keys, 0 vision keys)",
+        "command:finetune_wrapper.py --runtime mlx-vlm --iters 4 --train-vision -> exit=0; progress iter 1..4 train_loss 22.874/15.229/10.461/12.729, done; adapters.safetensors 196863656 B (618 keys, 197 vision keys); processes during the run: wrapper plus one mlx_vlm.train child",
+        "command:finetune_wrapper.py with train.jsonl + valid.jsonl, 2 iters -> exit=0, progress x2 + done; a direct mlx_vlm.train run on the same data wrote a validation record val_loss 20.13",
+        "command:grep -c '\"model\"' out/adapter_config.json -> 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Load and failure checks. Both trained adapters loaded with mlx_vlm.generate --adapter-path (exit 0). The adapter trained without vision answered 'The background of the image is blue.' for the blue image, the same answer as the base model. The vision-trained adapter (4 iters, lr 1e-4) loaded but produced garbled text, so that run shows only that the adapter loads and changes the output, not that it is any good. mlx_vlm.server --host 127.0.0.1 --port 18765 --adapter-path served the adapter without vision: the log showed 'Loading adapter' and a chat completion with an image data URL returned HTTP 200. The server was started and killed by this shell. A 4-bit model with --train-vision still fails as D29 states. The text-only D55 sample rows now train under mlx_vlm.train.",
+      "status": "passed",
+      "scope": "SmolVLM-256M only; generation quality not evaluated; server checked with one non-streaming request",
+      "evidence": [
+        "command:mlx_vlm.generate --adapter-path runs/w1/out --image blue.png -> exit 0, 'The background of the image is blue.'",
+        "command:mlx_vlm.generate --adapter-path runs/w2/out -> exit 0, garbled output",
+        "command:curl 127.0.0.1:18765/v1/chat/completions (green.png data URL) -> http=200, content 'Figure 1: A circle on a green background.'",
+        "command:mlx_vlm.train --model SmolVLM-256M-Instruct-4bit --train-vision -> exit 1, RuntimeError: [QuantizedMatmul::vjp] no gradient wrt the quantized weights.",
+        "command:mlx_vlm.train --data scripts/data/sample-smoke-dataset (text rows) -> exit 0, train + validation records"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "verification",
+      "summary": "Unit tests with no model cover the mlx_vlm.train argv (flags, --steps-per-save iters+1, no --dataset or --adapter-path, --train-vision last), progress-file parsing (a malformed line, a null loss and a partial last line are skipped; validation goes to MLflow only), the warning for a missing end record, the stderr tail without tqdm lines, removal of the temp dir, and the refusal when mlx-vlm is too old. The Rust install-args test pins mlx-vlm[train]>=0.8.1, and pip accepts that specifier in the real venv (dry run).",
+      "status": "passed",
+      "scope": "macOS host; tests/mlx with the venv python 3.15.2 and Homebrew python3.15",
+      "evidence": [
+        "test:~/.kubemetal/venv/bin/python -m unittest discover -s tests/mlx: Ran 57 tests, OK",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib: 661 passed, 0 failed, 13 ignored",
+        "test:pnpm test:frontend: 88 passed",
+        "test:make lint: passed",
+        "test:pnpm build: passed",
+        "command:pip install --dry-run --no-deps 'mlx-vlm[train]>=0.8.1' -> Requirement already satisfied (0.8.1)"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "completion_claim",
+      "summary": "VLM fine-tuning runs on mlx-vlm 0.8.1 through the wrapper with the same event contract, with and without --train-vision, and the adapters load for generation and serving. Not verified: the packaged app UI click-through (progress bar, done state, adapter promotion), run_mlx_finetune via Tauri IPC with staging, manifest and promotion on real output, MLflow run and metric logging (MLflow was not reachable), pause/resume/stop signals during an mlx_vlm.train run, models larger than SmolVLM-256M, behavior on mlx-vlm releases between 0.6.7 and 0.8.1, and the leftover temp dir when the wrapper is killed by a signal (the cleanup in finally does not run then).",
+      "evidence": [
+        "e4",
+        "e5",
+        "e6"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "task_outcome",
+      "summary": "Port committed on the branch, not pushed; in-app observation pending.",
+      "state": "A"
+    }
+  ]
+}

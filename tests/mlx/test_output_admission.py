@@ -87,27 +87,32 @@ class OutputAdmissionTests(unittest.TestCase):
                 out.mkdir()
                 reporter = Mock()
                 child = Mock(stdout=io.StringIO(""), stderr=io.StringIO(""), returncode=0)
+                child.poll.return_value = 0
                 stdout = io.StringIO()
                 with patch.object(sys, "argv", [str(WRAPPER), *ARGS, "--runtime", runtime, "--output-dir", str(out)]), \
                         patch.object(finetune_wrapper, "MlflowReporter", return_value=reporter), \
                         patch.object(finetune_wrapper.subprocess, "Popen", return_value=child) as spawn, \
-                        patch.object(finetune_wrapper, "vlm_lora_unavailable", return_value=None), \
+                        patch.object(finetune_wrapper, "vlm_train_unavailable", return_value=None), \
                         patch.object(sys, "stdout", stdout):
                     self.assertEqual(finetune_wrapper.main(), 0)
                 cmd = spawn.call_args.args[0]
                 self.assertEqual(cmd[cmd.index(output_flag) + 1], str(out))
                 if runtime == "mlx-vlm":
                     self.assertNotIn("--adapter-path", cmd)
-                self.assertEqual(json.loads(stdout.getvalue()),
+                # The stubbed mlx_vlm.train writes no progress file, so the wrapper also warns
+                # that no end record arrived; the last event is still the done event.
+                self.assertEqual(json.loads(stdout.getvalue().splitlines()[-1]),
                                  {"type": "done", "adapter_path": str(out), "last_loss": None})
                 self.assertEqual(list(out.iterdir()), [])
 
-    def test_vlm_training_reports_a_missing_lora_module_before_any_run_or_spawn(self):
-        # mlx-vlm 0.8.1 removed mlx_vlm.lora (measured 2026-11-29); a package dir without it
+    def test_vlm_training_reports_a_missing_trainer_before_any_run_or_spawn(self):
+        # mlx-vlm 0.8.1 replaced mlx_vlm.lora with mlx_vlm.train (measured 2026-11-30). A
+        # package without a train.py that offers --progress-file (an mlx-vlm older than 0.8)
         # must produce one clear error, no MLflow run and no child process.
         with tempfile.TemporaryDirectory() as temp:
             package = Path(temp) / "pkg"
             package.mkdir()
+            (package / "lora.py").write_text("")
             out = Path(temp) / "out"
             out.mkdir()
             spec = Mock(submodule_search_locations=[str(package)])
@@ -115,20 +120,23 @@ class OutputAdmissionTests(unittest.TestCase):
             argv = [str(WRAPPER), *ARGS, "--runtime", "mlx-vlm", "--output-dir", str(out)]
             with patch.object(sys, "argv", argv), patch.object(sys, "stdout", stdout), \
                     patch.object(finetune_wrapper.importlib.util, "find_spec", return_value=spec), \
-                    patch.object(finetune_wrapper.importlib.metadata, "version", return_value="0.8.1"), \
+                    patch.object(finetune_wrapper.importlib.metadata, "version", return_value="0.6.7"), \
                     patch.object(finetune_wrapper, "MlflowReporter") as reporter, \
                     patch.object(finetune_wrapper.subprocess, "Popen") as spawn:
                 self.assertEqual(finetune_wrapper.main(), 2)
                 event = json.loads(stdout.getvalue())
                 self.assertEqual(event["type"], "error")
-                self.assertIn("mlx-vlm 0.8.1 no longer ships mlx_vlm.lora", event["message"])
+                self.assertIn("mlx-vlm 0.6.7 has no mlx_vlm.train", event["message"])
+                self.assertIn("0.8 or newer", event["message"])
                 reporter.assert_not_called()
                 spawn.assert_not_called()
-                (package / "lora.py").write_text("")
-                self.assertIsNone(finetune_wrapper.vlm_lora_unavailable())
+                # A train.py without --progress-file is still too old.
+                (package / "train.py").write_text("def main(): pass\n")
+                self.assertIsNotNone(finetune_wrapper.vlm_train_unavailable())
+                (package / "train.py").write_text('parser.add_argument("--progress-file")\n')
+                self.assertIsNone(finetune_wrapper.vlm_train_unavailable())
             with patch.object(finetune_wrapper.importlib.util, "find_spec", return_value=None):
-                self.assertIn("not installed", finetune_wrapper.vlm_lora_unavailable())
-
+                self.assertIn("not installed", finetune_wrapper.vlm_train_unavailable())
 
 if __name__ == "__main__":
     unittest.main()
