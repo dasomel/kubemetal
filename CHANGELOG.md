@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-11-29
+
+### Added
+
+- Check the fine-tune dataset before training starts — MLX Studio shows whether the data folder exists and has the required `train.jsonl` (and `valid.jsonl` for mlx-lm), and Start is refused with a clear reason instead of a raw "Path not found … os error 2".
+- Create a small sample dataset at the default path `~/.kubemetal/datasets/smoke` from MLX Studio to try the mlx-lm fine-tune path on a fresh machine; it is a pipeline smoke sample, not real training data, and an existing folder is never overwritten.
+- Show the real total size of a model download once it starts, and refuse to start when the disk does not have room for it.
+- Resume an interrupted model download: a failed download keeps the files it already fetched, and downloading the same model again continues from them.
+
+### Changed
+
+- The MLX Studio inference runtime tab (runtime, bridge, ops and benchmark cards) is now available in Korean.
+- Model Hub search results label the listed size as a weights estimate, and show nothing instead of "0MB" when it cannot be estimated.
+- The dashboard's host endpoint shortcuts no longer include the SeaweedFS S3 API, which shows nothing useful in a browser; its URL and credentials stay in the Access console.
+
+### Fixed
+
+- Model downloads now report why a file failed (curl exit code, HTTP status and error text) instead of an empty message, retry and resume each file across network drops, and no longer delete everything already downloaded when one file fails.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added
@@ -92,6 +111,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Support AI ops cluster diagnostics and multi-cluster deployment target abstractions.
 - Support bilingual user interface in English and Korean.
 
+[0.3.1]: https://github.com/dasomel/kubemetal/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/dasomel/kubemetal/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/dasomel/kubemetal/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/dasomel/kubemetal/releases/tag/v0.1.0
