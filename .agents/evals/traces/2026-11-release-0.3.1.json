@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-release-0.3.1",
+  "task": "Cut the 0.3.1 release: version bump and user-visible changelog for #281-#284",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/Cargo.toml",
+      "src-tauri/Cargo.lock",
+      "package.json",
+      "CHANGELOG.md",
+      "CHANGELOG-ko.md",
+      ".agents/evals/traces/2026-11-release-0.3.1.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner asked to release v0.3.1 and check the 0.3.0 update check against it. Scope is version metadata (package.json, Cargo.toml, Cargo.lock kubemetal entry) and the [0.3.1] changelog sections; no code change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "main at 30c9df5 carries #281-#284 since v0.3.0 and still declares version 0.3.0, so a release tag would ship code newer than its version.",
+      "evidence": [
+        "command:git log --oneline v0.3.0..main -> 4 merged PRs (#281, #282, #283, #284)"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Version set to 0.3.1 in package.json, src-tauri/Cargo.toml and the kubemetal entry of src-tauri/Cargo.lock; [0.3.1] sections added to CHANGELOG.md and CHANGELOG-ko.md with compare links."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Version sources agree and the locked build still resolves.",
+      "status": "passed",
+      "scope": "Version consistency check and locked Rust tests for the update check",
+      "evidence": [
+        "test:python3 scripts/ci/check_versions.py: ok",
+        "test:cargo test --locked --lib update_check: passed"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Release workflow and the 0.3.0 app's update discovery against the published 0.3.1 are checked after the tag, outside this commit.",
+      "status": "passed",
+      "scope": "Static checks on version metadata only",
+      "evidence": [
+        "test:check_versions-ok"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Version metadata and changelog are consistent; the release build and in-app update check are not verified by this commit.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Release metadata ready; release CI and update discovery pending.",
+      "state": "A"
+    }
+  ]
+}
