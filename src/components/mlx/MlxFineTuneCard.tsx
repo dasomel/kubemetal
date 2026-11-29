@@ -244,14 +244,16 @@ export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
               type="text"
               value={dataPath}
               onChange={(e) => { setDataPath(e.target.value); setDatasetNotice(null); }}
-              disabled={isTraining}
+              // Locked while the sample is being created so the re-check that follows
+              // describes the path that is still in the field.
+              disabled={isTraining || creatingSample}
               className={inputClass}
               aria-describedby="mlx-dataset-status"
             />
             <p id="mlx-dataset-status" role="status" className={`text-caption mt-1.5 break-all ${toneClass[datasetLine.tone]}`}>
               {t(datasetLine.key, datasetLine.params)}
             </p>
-            {shouldOfferSampleDataset(datasetCheck, dataPath) && (
+            {shouldOfferSampleDataset(datasetCheck, dataPath, runtime) && (
               <div className="mt-2 flex flex-col gap-1">
                 <button
                   type="button"

@@ -60,6 +60,29 @@ fn canonical_home(home: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("Failed to resolve HOME path: {e}"))
 }
 
+/// Canonical form of the deepest ancestor of `path` that exists. Used to judge HOME
+/// containment for a path that does not exist yet, so a missing path outside HOME is
+/// reported as not allowed instead of revealing whether it exists, and so nothing is
+/// created outside HOME before the containment check runs.
+fn existing_ancestor_canonical(path: &Path) -> Result<PathBuf, String> {
+    for ancestor in path.ancestors() {
+        let candidate = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        match candidate.canonicalize() {
+            Ok(p) => return Ok(p),
+            Err(e) if is_missing(&e) => continue,
+            Err(e) => return Err(format!("Could not resolve {}: {e}", candidate.display())),
+        }
+    }
+    Err(format!(
+        "Could not resolve any parent of {}",
+        path.display()
+    ))
+}
+
 fn is_missing(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENOTDIR)
 }
@@ -81,7 +104,15 @@ pub(crate) fn inspect_dataset_in(
     let expanded = expand_home_path(Path::new(data_path.trim()), &home);
     let canonical = match expanded.canonicalize() {
         Ok(p) => p,
-        Err(e) if is_missing(&e) => return Ok(state_only(DatasetState::NotFound)),
+        Err(e) if is_missing(&e) => {
+            let ancestor = existing_ancestor_canonical(&expanded)?;
+            let state = if ancestor.starts_with(&home) {
+                DatasetState::NotFound
+            } else {
+                DatasetState::NotAllowed
+            };
+            return Ok(state_only(state));
+        }
         Err(e) => return Err(format!("Could not inspect {data_path}: {e}")),
     };
     if !canonical.starts_with(&home) {
@@ -179,6 +210,14 @@ pub(crate) fn create_sample_dataset_in(home: &Path) -> Result<PathBuf, String> {
     let parent = target
         .parent()
         .ok_or_else(|| format!("Invalid sample dataset path: {shown}"))?;
+    // Check containment on what already exists before creating anything, so a
+    // ~/.kubemetal symlink pointing outside HOME never gets an empty datasets/ there.
+    if !existing_ancestor_canonical(parent)?.starts_with(&home) {
+        return Err(format!(
+            "Refusing to create the sample dataset: {} resolves outside the home directory.",
+            parent.display()
+        ));
+    }
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
     let canonical_parent = parent
@@ -376,6 +415,37 @@ mod tests {
         assert_eq!(r.state, DatasetState::NotAllowed);
         let err = require_dataset_in(home.path(), &p, true).unwrap_err();
         assert!(err.starts_with("Path not allowed"), "{err}");
+    }
+
+    #[test]
+    fn missing_path_outside_home_is_not_allowed_rather_than_not_found() {
+        let home = TempHome::new("na-missing");
+        let outside = TempHome::new("na-missing-outside");
+        let absent = outside.path().join("absent").to_string_lossy().into_owned();
+        let r = inspect_dataset_in(home.path(), &absent, true).unwrap();
+        assert_eq!(r.state, DatasetState::NotAllowed);
+        let r = inspect_dataset_in(home.path(), "~/../definitely-absent", true).unwrap();
+        assert_eq!(r.state, DatasetState::NotAllowed);
+        // Through a symlink that leaves HOME, a missing child is still outside.
+        std::os::unix::fs::symlink(outside.path(), home.path().join("out")).unwrap();
+        let r = inspect_dataset_in(home.path(), "~/out/absent", true).unwrap();
+        assert_eq!(r.state, DatasetState::NotAllowed);
+        // A missing path inside HOME stays not_found.
+        let r = inspect_dataset_in(home.path(), "~/absent/deeper", true).unwrap();
+        assert_eq!(r.state, DatasetState::NotFound);
+    }
+
+    #[test]
+    fn create_refuses_a_kubemetal_symlink_outside_home_without_creating_anything_there() {
+        let home = TempHome::new("create-out");
+        let outside = TempHome::new("create-out-target");
+        std::os::unix::fs::symlink(outside.path(), home.path().join(".kubemetal")).unwrap();
+        let err = create_sample_dataset_in(home.path()).unwrap_err();
+        assert!(err.contains("outside the home directory"), "{err}");
+        assert!(
+            !outside.path().join("datasets").exists(),
+            "datasets/ was created outside HOME before the refusal"
+        );
     }
 
     #[test]

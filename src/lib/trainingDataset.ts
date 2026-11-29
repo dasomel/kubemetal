@@ -1,4 +1,4 @@
-import type { TrainingDatasetInspection } from '../types/ipc';
+import type { MlxRuntime, TrainingDatasetInspection } from '../types/ipc';
 
 /**
  * D55: the fine-tune default data path. `create_sample_training_dataset` writes only to
@@ -55,7 +55,17 @@ export function datasetReady(check: DatasetCheck): boolean {
   return check.kind === 'result' && check.inspection.state === 'ok';
 }
 
-/** The sample button targets one fixed directory, so it is offered only for that path. */
-export function shouldOfferSampleDataset(check: DatasetCheck, dataPath: string): boolean {
-  return check.kind === 'result' && check.inspection.state === 'not_found' && dataPath.trim() === DEFAULT_DATASET_PATH;
+/**
+ * The sample button targets one fixed directory, so it is offered only for that path.
+ * It is also mlx-lm only: the sample rows are `{"text": ...}`, which mlx_vlm.lora rejects
+ * (it needs `messages`/`images` columns), so offering it under mlx-vlm would hand the user
+ * a dataset that passes the file check and then fails at training.
+ */
+export function shouldOfferSampleDataset(check: DatasetCheck, dataPath: string, runtime: MlxRuntime): boolean {
+  return (
+    runtime === 'mlx-lm' &&
+    check.kind === 'result' &&
+    check.inspection.state === 'not_found' &&
+    dataPath.trim() === DEFAULT_DATASET_PATH
+  );
 }
