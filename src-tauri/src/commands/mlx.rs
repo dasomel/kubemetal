@@ -12,6 +12,7 @@ use crate::services::adapter_staging::{self, Attempt, AttemptSpec};
 #[cfg(test)]
 use crate::services::artifact_manifest::{write_manifest, ManifestContext};
 
+mod training_dataset;
 mod training_staging;
 #[allow(unused_imports)]
 pub use crate::services::mlx_lifecycle::{
@@ -21,6 +22,7 @@ use crate::services::ports;
 use crate::services::process::{
     augmented_path, external_command, resolve_bundled_resource, resolve_cli_path,
 };
+pub use training_dataset::{create_sample_training_dataset, inspect_training_dataset};
 pub use training_staging::{list_adapter_resume_sources, list_adapter_staging};
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -919,7 +921,13 @@ pub async fn run_mlx_finetune(
             validate_adapter_name(&config.adapter_name)?;
 
             let model_path = validate_home_subpath(&config.model_path)?;
-            let data_path = validate_home_subpath(&config.data_path)?;
+            // D55: same rule as `inspect_training_dataset`, so Start fails with guidance
+            // (missing dir / train.jsonl / valid.jsonl) instead of a raw `os error 2`.
+            let data_path = services::training_dataset::require_dataset_in(
+                &home_dir()?,
+                &config.data_path,
+                training_dataset::requires_valid_file(training_runtime),
+            )?;
             reject_incompatible_runtime_combo(&model_path, config.train_vision)?;
 
             let venv_py = venv_python()?;
