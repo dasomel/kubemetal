@@ -1,0 +1,90 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-model-download-retry-resume",
+  "task": "Fix Hugging Face model download: explicit curl failure reasons, per-file retry/resume at a pinned commit, keep failed attempts for exact-match resume (D56); honest size display and a free-disk precheck before downloading (D57)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/modelhub.rs",
+      "src-tauri/src/services/model_download.rs",
+      "src-tauri/src/services/model_download/fetch.rs",
+      "src-tauri/src/services/model_download/inventory.rs",
+      "src-tauri/src/services/model_download/inventory/directory.rs",
+      "src-tauri/src/services/model_download/inventory/tests.rs",
+      "src-tauri/src/services/model_download/tests.rs",
+      "src-tauri/src/services/model_download/tests/resume.rs",
+      "src/components/modelhub/DownloadStatusCard.tsx",
+      "src/components/modelhub/ModelDownloadStagingCard.tsx",
+      "src/components/modelhub/ModelSearchCard.tsx",
+      "src/lib/formatSize.ts",
+      "src/i18n/translations.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/model-download-status.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/04-architecture.md",
+      "docs/06-mlops-user-guide.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-11-model-download-retry-resume.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "User reported MiniMaxAI/MiniMax-H3 (280 files) failing at 272/280 with an empty reason after the colon, then losing ~60GB because the staging attempt was deleted on error; follow-up: the hub showed 61.7GB for a repo whose tree sums to 498.5 GB and nothing checked free disk space. Scope: modelhub download command, model_download staging service and read-only inventory (D53), DownloadStatus/StagingInventory IPC fields, Model Hub cards and i18n, D-registry (D56 new, D57 new, D22/D53 amended), docs/02 section 4.1, mistakes-log. No new IPC command, no capability change, no deletion IPC/UI, no cluster or GPU change. The user's live ~/.kubemetal was never read or written; all tests use temp dirs."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Root causes from code reading: per-file curl ran `-sfL` (-s without -S suppresses curl's error text, exit code not reported) so the reason was empty; tree listing ran `-sL` without -f so an HTTP error page would be parsed as JSON; Attempt::finish removed staging on any error; no retry or resume; files fetched from resolve/main. The 61.7GB figure is estimate_size_bytes over HF safetensors.parameters, not the repo size; unknown dtypes counted 0 bytes (undercount / 0MB). Live metadata check through the new resolve_plan: MiniMax-H3 tree = 280 files, 498474749563 bytes at commit 12253298adb81e36757eabebb81d2ba1c0cc70cc.",
+      "evidence": [
+        "test:cargo test --locked --lib -- --ignored live_tree_total_for_multi_component_repo: 1 passed (280 files, 498474749563 bytes)"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Commit 34def5f (D56): all HF curls use -sS -f -L, connect timeout and --retry 5 --retry-all-errors; failures always carry exit code, last HTTP status (-w http_code) and de-duplicated stderr or an explicit 'curl printed no error text'. Commit sha resolved once and used for tree and every resolve URL. Per file: skip when size equals lfs.size/size, resume partial with -C -, stall guard, 4 outer attempts; transfer injectable. Attempts are {attempt.json, payload/}; a failed transfer keeps the attempt marked interrupted; the next download for the same repo and commit adopts it by exclusive rename (renamex_np RENAME_EXCL); in_progress, in-process-registered, unreadable or different-commit attempts are never adopted; publish is still the exclusive rename of payload/. Second commit (D57): search size labelled as a safetensors weights estimate and null for unknown dtype or zero sum; DownloadStatus.total_bytes from the pinned tree; statvfs precheck in spawn_blocking refuses when free < remaining + max(5%, 2 GiB), counting bytes already present in an adopted attempt; decimal GB in UI and error text."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Rust unit tests with temp dirs and stub transfers (no network) cover: non-empty curl reasons with exit code, skip complete file by size, resume from partial offsets, retry exhaustion message, oversized/unsized restarts, symlink refusal, attempt kept on failure, empty payload cleaned, same-commit adoption, no adoption for different commit / other repo / registered attempt / bad markers, atomic publish without marker, inventory marker reporting, estimate null on unknown dtype or zero, tree total prefers lfs.size, disk precheck refuses when short, passes at exactly required, subtracts present bytes, statvfs probe failure is an error, refused adopted attempt stays resumable, refused fresh attempt removed.",
+      "status": "passed",
+      "scope": "Rust unit tests on the macOS host with temp directories and injected transfers",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib: 577 passed, 0 failed, 7 ignored"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Live network smoke through the real download core and system curl into a temp models root: hf-internal-testing/config-no-model (2 files, 1812 bytes) downloaded and published at commit 40ceda67511d5131f61e04a0d77b9fc1c8b51cfa; a file truncated to half by a failing fixture was kept, adopted on re-run and resumed with curl -C - to bytes identical to a clean download; a missing repo reported 'curl exit 56: curl: (56) The requested URL returned error: 401'. The real statvfs probe ran on the temp volume. Frontend SSR tests (ko/en) for the full error reason, resume notes, staging marker wording, total size, weights-estimate label and decimal formatSize pass; make lint (fmt, clippy -D warnings, tsc, DESIGN.md lint, check_ipc_types.py, version checks) and pnpm build pass.",
+      "status": "passed",
+      "scope": "Live HF metadata and a ~2 KB repo over the network, frontend SSR tests, lint and build gates on the macOS host",
+      "evidence": [
+        "test:cargo test --locked --lib -- --ignored live_hf_download_smoke: 1 passed",
+        "test:pnpm test:frontend: 48 passed, 0 failed",
+        "command:make lint -> exit 0",
+        "command:pnpm build -> exit 0"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Download errors are explicit, transfers retry and resume at a pinned commit, failed transfers keep their files for exact-match resume, the hub no longer presents the safetensors estimate as the download size, and downloads refuse to start without room. Not verified: the running Tauri app UI was not observed; no large LFS file was resumed through the CDN redirect; no real disk-full refusal on a nearly full volume (stubbed probe only); repo Python unittest suites not run (python3 3.9); CI not yet run. Known gaps: attempts stopped by abort or app quit stay in_progress and are never auto-resumed; kept attempts consume disk until resumed or removed by hand (no deletion UI); the tree listing does not follow API pagination, so repos with more than about 1000 files could be listed incompletely (pre-existing, not fixed).",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Code complete and verified at unit, live-network (small repo and metadata) and frontend SSR level; in-app observation, large-file CDN resume and CI pending.",
+      "state": "A"
+    }
+  ]
+}

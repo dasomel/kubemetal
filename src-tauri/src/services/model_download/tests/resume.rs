@@ -1,7 +1,8 @@
 //! D56: error detail, skip/resume/retry and kept-attempt adoption rules.
 use super::*;
 use crate::services::model_download::fetch::{
-    describe_curl_failure, fetch_all, RemoteFile, FILE_ATTEMPTS,
+    check_disk_space, describe_curl_failure, fetch_all, free_bytes, margin_for, remaining_bytes,
+    RemoteFile, FILE_ATTEMPTS, MIN_MARGIN_BYTES,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -359,4 +360,72 @@ async fn unreadable_or_foreign_markers_are_never_adopted() {
     .unwrap_err();
     assert!(!error.resumable);
     assert_eq!(root.attempts(), before);
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+#[test]
+fn disk_precheck_counts_present_bytes_and_applies_the_margin() {
+    let root = Root::new();
+    let payload = root.0.join("payload");
+    fs::create_dir(&payload).unwrap();
+    fs::write(payload.join("done.bin"), b"12345").unwrap(); // complete: 0 left
+    fs::write(payload.join("part.bin"), b"123").unwrap(); // 3 of 10 present
+    fs::write(payload.join("over.bin"), b"123456").unwrap(); // oversized: restarts
+    let files = [
+        remote("done.bin", Some(5)),
+        remote("part.bin", Some(10)),
+        remote("over.bin", Some(4)),
+        remote("missing.bin", Some(100 * GIB)),
+    ];
+    let remaining = 7 + 4 + 100 * GIB;
+    assert_eq!(remaining_bytes(&payload, &files), remaining);
+    assert_eq!(
+        margin_for(1),
+        MIN_MARGIN_BYTES,
+        "small downloads keep 2 GiB free"
+    );
+    assert_eq!(margin_for(100 * GIB), 5 * GIB, "large ones keep 5%");
+    let required = remaining + 5 * GIB;
+    check_disk_space(&payload, &files, |_| Ok(required)).unwrap();
+    let error = check_disk_space(&payload, &files, |_| Ok(required - 1)).unwrap_err();
+    assert!(error.contains(&format!("({required} bytes)")), "{error}");
+    assert!(
+        error.contains(&format!("({} bytes) is free", required - 1)),
+        "{error}"
+    );
+    let probe = check_disk_space(&payload, &files, |_| Err("statvfs failed".into()));
+    assert_eq!(
+        probe.unwrap_err(),
+        "statvfs failed",
+        "probe failure is an error, not a pass"
+    );
+    assert!(
+        free_bytes(&payload).unwrap() > 0,
+        "real statvfs on the temp volume"
+    );
+}
+
+#[tokio::test]
+async fn adopted_attempt_failing_the_disk_check_stays_resumable() {
+    let root = Root::new();
+    fail_after_partial(&root, fixture()).await;
+    let kept = root.attempts();
+    let error = download(
+        root.models(),
+        "owner__model".into(),
+        fixture(),
+        |dir, resumed| async move {
+            assert!(resumed);
+            check_disk_space(&dir, &[remote("b.bin", Some(10 * GIB))], |_| Ok(GIB))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.message.starts_with("Not enough disk space"));
+    assert!(
+        error.resumable,
+        "kept files are not deleted by a disk refusal"
+    );
+    assert_eq!(root.attempts().len(), kept.len());
 }

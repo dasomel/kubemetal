@@ -214,3 +214,86 @@ async fn remove(dest: &Path) -> Result<(), String> {
         Err(e) => Err(format!("Cannot discard {}: {e}", dest.display())),
     }
 }
+
+/// D57: bytes the pinned tree says the download needs, or `None` when any file has
+/// no listed size (then no total is claimed).
+pub(crate) fn total_bytes(files: &[RemoteFile]) -> Option<u64> {
+    files
+        .iter()
+        .try_fold(0u64, |sum, file| sum.checked_add(file.expected_size?))
+}
+
+/// D57: refuse below `remaining + max(5% of remaining, 2 GiB)` free.
+pub(crate) const MIN_MARGIN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+pub(crate) fn margin_for(remaining: u64) -> u64 {
+    (remaining / 20).max(MIN_MARGIN_BYTES)
+}
+
+/// Bytes still to transfer: each sized file's expected size minus what is already on
+/// disk and will be resumed or skipped (a regular file no larger than expected). An
+/// oversized or unsized existing file restarts, so it counts as nothing present.
+pub(crate) fn remaining_bytes(payload: &Path, files: &[RemoteFile]) -> u64 {
+    files
+        .iter()
+        .filter_map(|file| {
+            let expected = file.expected_size?;
+            let present = std::fs::symlink_metadata(payload.join(&file.rel))
+                .ok()
+                .filter(|m| m.is_file() && m.len() <= expected)
+                .map_or(0, |m| m.len());
+            Some(expected - present)
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Free bytes available to this user on the volume holding `path` (`statvfs`).
+pub(crate) fn free_bytes(path: &Path) -> Result<u64, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| format!("Cannot check free disk space: {e}"))?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: c_path is NUL-terminated and stat points to writable storage.
+    if unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(format!(
+            "Cannot check free disk space at {}: {}",
+            path.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: statvfs returned 0, so stat is initialized.
+    let stat = unsafe { stat.assume_init() };
+    // statvfs field widths differ per platform (macOS: u32 blocks, u64 fragment size).
+    #[allow(clippy::unnecessary_cast)]
+    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
+/// Decimal GB, matching Hugging Face and the UI's `formatSize`.
+fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+/// Blocking disk precheck for `payload` (run it in `spawn_blocking`).
+pub(crate) fn check_disk_space(
+    payload: &Path,
+    files: &[RemoteFile],
+    free: impl FnOnce(&Path) -> Result<u64, String>,
+) -> Result<(), String> {
+    let remaining = remaining_bytes(payload, files);
+    let margin = margin_for(remaining);
+    let available = free(payload)?;
+    let required = remaining.saturating_add(margin);
+    if available < required {
+        return Err(format!(
+            "Not enough disk space: this download needs {} more ({remaining} bytes) plus a \
+             {} safety margin = {} ({required} bytes), but only {} ({available} bytes) is \
+             free on the volume holding {}",
+            gb(remaining),
+            gb(margin),
+            gb(required),
+            gb(available),
+            payload.display()
+        ));
+    }
+    Ok(())
+}

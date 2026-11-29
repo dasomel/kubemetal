@@ -20,9 +20,10 @@ pub struct HfModel {
     #[serde(default)]
     pub likes: u64,
     pub pipeline_tag: Option<String>,
-    /// 모델 용량(바이트) 추정치 — `safetensors.parameters`의 dtype별 텐서 원소 수 ×
-    /// dtype 바이트폭을 합산해 계산한다(아래 `estimate_size_bytes` 참고). safetensors 형식이
-    /// 아니거나(GGUF 전용 등) HF가 메타데이터를 못 주는 리포지토리는 `None`.
+    /// safetensors 가중치 용량(바이트) 추정치 — `safetensors.parameters`의 dtype별 텐서 원소 수 ×
+    /// dtype 바이트폭 합(아래 `estimate_size_bytes`). **다운로드 크기가 아니다(D57)**: 다중 구성
+    /// 리포지토리는 훨씬 클 수 있다. safetensors가 아니거나(GGUF 전용 등) 메타데이터가 없거나,
+    /// 모르는 dtype이 있거나 합이 0이면 `None`.
     pub size_bytes: Option<u64>,
 }
 
@@ -48,8 +49,8 @@ struct HfModelRaw {
     safetensors: Option<HfSafetensorsInfo>,
 }
 
-/// safetensors dtype 태그의 바이트 폭. 알려지지 않은 태그는 0으로 처리해 과대평가보다
-/// 과소평가(용량 표시 누락 대신 실제보다 작게)를 택한다.
+/// safetensors dtype 태그의 바이트 폭. 알려지지 않은 태그는 0 — `estimate_size_bytes`는
+/// 그런 태그가 하나라도 있으면 과소평가 대신 `None`(알 수 없음)을 돌려준다(D57).
 fn dtype_byte_width(dtype: &str) -> u64 {
     match dtype {
         "F64" | "I64" | "U64" => 8,
@@ -60,16 +61,24 @@ fn dtype_byte_width(dtype: &str) -> u64 {
     }
 }
 
+/// D57: this is HF's `safetensors.parameters` index (tensor counts × dtype width),
+/// **not** the repository's download size — multi-component repos (diffusers
+/// subfolders, several model variants) can be many times larger
+/// (`MiniMaxAI/MiniMax-H3`: 61.7GB estimate vs 498.5GB tree). An unknown dtype or a
+/// zero sum is `None` ("unknown") instead of an undercount or "0MB".
 fn estimate_size_bytes(info: &HfSafetensorsInfo) -> Option<u64> {
     if info.parameters.is_empty() {
         return None;
     }
-    Some(
-        info.parameters
-            .iter()
-            .map(|(dtype, count)| count * dtype_byte_width(dtype))
-            .sum(),
-    )
+    let mut total = 0u64;
+    for (dtype, count) in &info.parameters {
+        let width = dtype_byte_width(dtype);
+        if width == 0 {
+            return None;
+        }
+        total = total.checked_add(count.checked_mul(width)?)?;
+    }
+    (total > 0).then_some(total)
 }
 
 impl From<HfModelRaw> for HfModel {
@@ -127,6 +136,9 @@ pub struct DownloadStatus {
     pub resumed: bool,
     /// D56: on error, the partial payload was kept and marked for resume.
     pub resumable: bool,
+    /// D57: sum of the pinned tree's file sizes (`lfs.size`, else `size`); `None`
+    /// until the tree is listed, or when any file has no listed size.
+    pub total_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -416,14 +428,23 @@ pub(crate) async fn resolve_plan(repo_id: &str) -> Result<HfPlan, String> {
     })
 }
 
-/// Download core without Tauri state: `on_start(total_files, resumed)` once the
-/// attempt is ready, `on_file()` per complete (downloaded or already present) file.
+/// Known once the attempt is ready: file count, tree total (D57) and adoption (D56).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DownloadStart {
+    pub total_files: u32,
+    pub total_bytes: Option<u64>,
+    pub resumed: bool,
+}
+
+/// Download core without Tauri state: `on_start` once the attempt is ready and the
+/// D57 disk precheck passed, `on_file()` per complete (downloaded or present) file.
 pub(crate) async fn download_plan<F, Fut>(
     models: PathBuf,
     plan: HfPlan,
     fetch: F,
     retry_delay: std::time::Duration,
-    on_start: impl FnOnce(u32, bool),
+    free_bytes: fn(&Path) -> Result<u64, String>,
+    on_start: impl FnOnce(DownloadStart),
     on_file: impl FnMut(),
 ) -> Result<(), DownloadFailure>
 where
@@ -432,8 +453,21 @@ where
 {
     let HfPlan { identity, files } = plan;
     let name = slug(&identity.repo_id);
+    let files = std::sync::Arc::new(files);
     model_download::download(models, name, identity, move |payload, resumed| async move {
-        on_start(files.len() as u32, resumed);
+        let total_bytes = fetch::total_bytes(&files);
+        // D57: refuse before transferring anything if the volume cannot hold the rest.
+        let (check_payload, check_files) = (payload.clone(), files.clone());
+        tokio::task::spawn_blocking(move || {
+            fetch::check_disk_space(&check_payload, &check_files, free_bytes)
+        })
+        .await
+        .map_err(|e| format!("Disk space check task failed: {e}"))??;
+        on_start(DownloadStart {
+            total_files: files.len() as u32,
+            total_bytes,
+            resumed,
+        });
         fetch::fetch_all(&payload, &files, fetch, retry_delay, on_file).await
     })
     .await
@@ -445,16 +479,19 @@ async fn run_download_inner(app: &tauri::AppHandle, repo_id: &str) -> Result<(),
         .map_err(DownloadFailure::plain)?;
     update_status(app, repo_id, |s| {
         s.total_files = plan.files.len() as u32;
+        s.total_bytes = fetch::total_bytes(&plan.files);
     });
     download_plan(
         models_root().map_err(DownloadFailure::plain)?,
         plan,
         fetch::curl_fetch,
         fetch::RETRY_DELAY,
-        |total, resumed| {
+        fetch::free_bytes,
+        |start| {
             update_status(app, repo_id, |s| {
-                s.total_files = total;
-                s.resumed = resumed;
+                s.total_files = start.total_files;
+                s.total_bytes = start.total_bytes;
+                s.resumed = start.resumed;
             })
         },
         || update_status(app, repo_id, |s| s.done_files += 1),
@@ -501,6 +538,7 @@ pub async fn download_hf_model(
                 error: None,
                 resumed: false,
                 resumable: false,
+                total_bytes: None,
             },
         );
     }
@@ -950,6 +988,79 @@ mod tests {
         }
     }
 
+    fn plenty(_: &Path) -> Result<u64, String> {
+        Ok(u64::MAX)
+    }
+
+    #[test]
+    fn search_estimate_is_unknown_rather_than_undercounted_or_zero() {
+        let info = |pairs: &[(&str, u64)]| HfSafetensorsInfo {
+            parameters: pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        };
+        assert_eq!(
+            estimate_size_bytes(&info(&[("BF16", 10), ("F32", 1)])),
+            Some(24)
+        );
+        assert_eq!(
+            estimate_size_bytes(&info(&[("BF16", 10), ("NEW_DTYPE", 5)])),
+            None
+        );
+        assert_eq!(
+            estimate_size_bytes(&info(&[("BF16", 0)])),
+            None,
+            "never 0MB"
+        );
+        assert_eq!(
+            estimate_size_bytes(&info(&[("F64", u64::MAX)])),
+            None,
+            "no overflow"
+        );
+    }
+
+    #[test]
+    fn tree_total_prefers_lfs_size_and_is_unknown_with_an_unsized_file() {
+        let tree = br#"[
+            {"type":"file","path":"a.safetensors","size":134,"lfs":{"size":1000}},
+            {"type":"file","path":"config.json","size":24}
+        ]"#;
+        let files = plan_files("owner/model", SHA, tree).unwrap();
+        assert_eq!(fetch::total_bytes(&files), Some(1024));
+        let tree = br#"[{"type":"file","path":"a","size":1},{"type":"file","path":"b"}]"#;
+        assert_eq!(
+            fetch::total_bytes(&plan_files("owner/model", SHA, tree).unwrap()),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn insufficient_disk_space_refuses_before_any_transfer() {
+        use crate::services::model_download::tests::Root;
+        static FILES: [(&str, u64); 1] = [("w.bin", 10)];
+        let root = Root::new();
+        fn tiny(_: &Path) -> Result<u64, String> {
+            Ok(1024)
+        }
+        let failure = download_plan(
+            root.models(),
+            plan(SHA, &FILES),
+            |_: String, _: PathBuf| async { panic!("no transfer when the disk is too small") },
+            std::time::Duration::ZERO,
+            tiny,
+            |_| panic!("on_start only after the precheck passes"),
+            || {},
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            failure.message.starts_with("Not enough disk space"),
+            "{}",
+            failure.message
+        );
+        assert!(failure.message.contains("(1024 bytes) is free"));
+        assert!(!failure.resumable, "a fresh, empty attempt is removed");
+        assert!(root.attempts().is_empty() && root.catalog().is_empty());
+    }
+
     #[tokio::test]
     async fn failed_plan_keeps_attempt_and_same_commit_rerun_skips_complete_files() {
         use crate::services::model_download::tests::Root;
@@ -963,7 +1074,8 @@ mod tests {
             plan(SHA, &FILES),
             stub(log.clone(), &FILES, Some("big/b.safetensors")),
             std::time::Duration::ZERO,
-            |total, resumed| *started.lock().unwrap() = Some((total, resumed)),
+            plenty,
+            |start| *started.lock().unwrap() = Some((start.total_files, start.resumed)),
             || {
                 done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             },
@@ -984,7 +1096,8 @@ mod tests {
             plan(SHA, &FILES),
             stub(log.clone(), &FILES, None),
             std::time::Duration::ZERO,
-            |total, resumed| *started.lock().unwrap() = Some((total, resumed)),
+            plenty,
+            |start| *started.lock().unwrap() = Some((start.total_files, start.resumed)),
             || {
                 done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             },
@@ -1000,6 +1113,25 @@ mod tests {
         );
         assert_eq!(root.catalog(), vec!["owner/model"]);
         assert!(root.attempts().is_empty());
+    }
+
+    /// Live metadata only (network, no file download): the D57 tree total for the
+    /// repo whose search estimate was 61.7GB.
+    #[tokio::test]
+    #[ignore]
+    async fn live_tree_total_for_multi_component_repo() {
+        let plan = resolve_plan("MiniMaxAI/MiniMax-H3").await.unwrap();
+        let total = fetch::total_bytes(&plan.files).unwrap();
+        println!(
+            "LIVE MiniMax-H3: {} files, {total} bytes ({:.1} GB) at {}",
+            plan.files.len(),
+            total as f64 / 1e9,
+            plan.identity.revision
+        );
+        assert!(
+            total > 400_000_000_000,
+            "tree total far exceeds the 61.7GB search estimate"
+        );
     }
 
     /// Live smoke (network): `cargo test --lib -- --ignored live_hf_download_smoke`.
@@ -1019,7 +1151,8 @@ mod tests {
             plan,
             fetch::curl_fetch,
             fetch::RETRY_DELAY,
-            |_, resumed| assert!(!resumed),
+            fetch::free_bytes,
+            |start| assert!(!start.resumed),
             || {},
         )
         .await
@@ -1053,7 +1186,8 @@ mod tests {
                 }
             },
             std::time::Duration::ZERO,
-            |_, _| {},
+            fetch::free_bytes,
+            |_| {},
             || {},
         )
         .await;
@@ -1069,7 +1203,8 @@ mod tests {
             plan,
             fetch::curl_fetch,
             fetch::RETRY_DELAY,
-            |_, r| resumed.store(r, std::sync::atomic::Ordering::Relaxed),
+            fetch::free_bytes,
+            |start| resumed.store(start.resumed, std::sync::atomic::Ordering::Relaxed),
             || {},
         )
         .await

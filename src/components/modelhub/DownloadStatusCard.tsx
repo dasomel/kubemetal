@@ -2,6 +2,7 @@ import React from 'react';
 import { Loader2, DownloadCloud } from 'lucide-react';
 import type { DownloadStatus } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
+import { formatSize } from '../../lib/formatSize';
 
 interface DownloadStatusCardProps {
   downloads: DownloadStatus[];
@@ -28,8 +29,9 @@ export const DownloadStatusCard: React.FC<DownloadStatusCardProps> = ({ download
             <div key={d.repo_id} className="p-3 rounded-lg bg-surfaceRaised">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-bodyStrong text-ink truncate">{d.repo_id}</span>
-                <span className="text-caption text-inkFaint tabular-nums">
+                <span className="text-caption text-inkFaint tabular-nums shrink-0">
                   {d.done_files} / {d.total_files} {t('modelhub.dl.filesUnit')}
+                  {d.total_bytes != null && <> · {t('modelhub.dl.totalSize', { size: formatSize(d.total_bytes) })}</>}
                 </span>
               </div>
               <div

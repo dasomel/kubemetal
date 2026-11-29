@@ -15,11 +15,13 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 const { DownloadStatusCard } = await import(new URL('components/modelhub/DownloadStatusCard.js', output));
 const { ModelDownloadStagingCard } = await import(new URL('components/modelhub/ModelDownloadStagingCard.js', output));
+const { ModelSearchCard } = await import(new URL('components/modelhub/ModelSearchCard.js', output));
+const { formatSize } = await import(new URL('lib/formatSize.js', output));
 const { I18nContext } = await import(new URL('i18n/i18nContext.js', output));
 const { translations } = await import(new URL('i18n/translations.js', output));
 const t = language => (key, params = {}) => Object.entries(params).reduce((text, [k, v]) => text.replace(`{${k}}`, String(v)), translations[language][key]);
 const wrap = (language, element) => renderToStaticMarkup(React.createElement(I18nContext.Provider, { value: { language, t: t(language), setLanguage() {} } }, element));
-const base = { repo_id: 'MiniMaxAI/MiniMax-H3', total_files: 280, done_files: 272, resumed: false, resumable: false };
+const base = { repo_id: 'MiniMaxAI/MiniMax-H3', total_files: 280, done_files: 272, resumed: false, resumable: false, total_bytes: null };
 const reason = 'transformer_ref/diffusion_pytorch_model-00013-of-00014.safetensors download failed after 4 attempts: curl exit 56, last HTTP status 200: curl: (56) Recv failure: Connection reset by peer';
 
 for (const language of ['ko', 'en']) {
@@ -52,5 +54,34 @@ for (const language of ['ko', 'en']) {
     assert.equal(html.split(interrupted).length - 1, 1, 'only the non-active interrupted entry promises resume');
     assert.equal(html.split(inProgress).length - 1, 2);
     assert.ok(!/delete|삭제하기|orphan/i.test(html));
+  });
+}
+
+test('formatSize uses decimal units like Hugging Face', () => {
+  assert.equal(formatSize(498474749563), '498.5 GB');
+  assert.equal(formatSize(61_700_000_000), '61.7 GB');
+  assert.equal(formatSize(1812), '2 KB');
+  assert.equal(formatSize(12), '12 B');
+});
+
+for (const language of ['ko', 'en']) {
+  test(`status card shows the tree total only once known (${language})`, () => {
+    const known = wrap(language, React.createElement(DownloadStatusCard, { downloads: [{ ...base, state: 'downloading', total_bytes: 498474749563 }] }));
+    assert.ok(known.includes(t(language)('modelhub.dl.totalSize', { size: '498.5 GB' })));
+    const unknown = wrap(language, React.createElement(DownloadStatusCard, { downloads: [{ ...base, state: 'downloading' }] }));
+    assert.ok(!unknown.includes(t(language)('modelhub.dl.totalSize', { size: '' }).trim()));
+  });
+  test(`search size is labelled as a weights estimate and unknown is not 0MB (${language})`, () => {
+    const models = [
+      { id: 'MiniMaxAI/MiniMax-H3', downloads: 1, likes: 1, size_bytes: 61_700_000_000 },
+      { id: 'gguf/only', downloads: 1, likes: 1, size_bytes: null },
+    ];
+    const html = wrap(language, React.createElement(ModelSearchCard, {
+      results: [], popularModels: models, loadingPopular: false, searching: false, downloadingIds: new Set(),
+      query: '', activeSelectionId: null, onQueryChange() {}, onSubmitSearch() {}, onSelectCategory() {}, onDownload() {},
+    }));
+    assert.ok(html.includes(t(language)('modelhub.search.weightsEstimate', { size: '61.7 GB' })));
+    assert.ok(html.includes(translations[language]['modelhub.search.weightsEstimateHint']));
+    assert.ok(!/0MB|0 MB/.test(html), 'null size renders nothing, never 0MB');
   });
 }

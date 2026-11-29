@@ -829,6 +829,9 @@ export const translations: Record<Language, Record<string, string>> = {
     'modelhub.dl.error': '오류',
     'modelhub.dl.unknownError': '알 수 없는 오류',
     'modelhub.dl.resuming': '이전에 받다 만 파일에서 이어받는 중',
+    'modelhub.dl.totalSize': '전체 {size}',
+    'modelhub.search.weightsEstimate': '가중치 추정 ≈{size}',
+    'modelhub.search.weightsEstimateHint': 'HF safetensors 인덱스 기반 추정치이며 다운로드 크기가 아닙니다. 여러 구성 요소가 있는 저장소는 훨씬 클 수 있습니다. 실제 전체 크기는 다운로드를 시작하면 파일 목록에서 계산해 표시합니다.',
     'modelhub.dl.resumable': '받은 파일은 지우지 않고 보관했습니다. 같은 모델을 다시 다운로드하면 저장소 리비전이 그대로일 때 이어받습니다.',
 
     // Data Ingestion toasts/errors/logs (hooks/useDataIngest)
@@ -1989,6 +1992,9 @@ export const translations: Record<Language, Record<string, string>> = {
     'modelhub.dl.error': 'Error',
     'modelhub.dl.unknownError': 'Unknown error',
     'modelhub.dl.resuming': 'Resuming from previously kept files',
+    'modelhub.dl.totalSize': '{size} total',
+    'modelhub.search.weightsEstimate': 'weights ≈{size}',
+    'modelhub.search.weightsEstimateHint': 'Estimate from the HF safetensors index, not the download size. Repositories with several components can be much larger. The real total is computed from the file list when a download starts.',
     'modelhub.dl.resumable': 'Downloaded files were kept. Downloading this model again will resume them if the repository revision is unchanged.',
 
     // Data Ingestion toasts/errors/logs (hooks/useDataIngest)

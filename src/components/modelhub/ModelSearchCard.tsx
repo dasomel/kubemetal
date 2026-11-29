@@ -3,6 +3,7 @@ import { Search, Loader2, Download, ArrowDownToLine, Heart, Tag, HardDrive } fro
 import type { HfModel } from '../../types/ipc';
 import { MODEL_CATEGORIES, type ModelCategory } from '../../lib/modelCategories';
 import { useTranslation } from '../../i18n/i18nContext';
+import { formatSize } from '../../lib/formatSize';
 
 interface ModelSearchCardProps {
   results: HfModel[];
@@ -22,12 +23,6 @@ interface ModelSearchCardProps {
   onDownload: (repoId: string) => void;
 }
 
-const formatSize = (bytes: number): string => {
-  const gb = bytes / 1024 ** 3;
-  if (gb >= 1) return `${gb.toFixed(1)}GB`;
-  const mb = bytes / 1024 ** 2;
-  return `${mb.toFixed(0)}MB`;
-};
 
 export const ModelSearchCard: React.FC<ModelSearchCardProps> = ({
   results,
@@ -136,10 +131,11 @@ export const ModelSearchCard: React.FC<ModelSearchCardProps> = ({
                       <Heart className="w-3.5 h-3.5" />
                       {model.likes.toLocaleString()}
                     </span>
-                    {model.size_bytes !== undefined && (
-                      <span className="flex items-center gap-1">
+                    {/* D57: HF safetensors index estimate, not the download size — labelled as such. */}
+                    {model.size_bytes != null && (
+                      <span className="flex items-center gap-1" title={t('modelhub.search.weightsEstimateHint')}>
                         <HardDrive className="w-3.5 h-3.5" />
-                        {formatSize(model.size_bytes)}
+                        {t('modelhub.search.weightsEstimate', { size: formatSize(model.size_bytes) })}
                       </span>
                     )}
                     {model.pipeline_tag && (
