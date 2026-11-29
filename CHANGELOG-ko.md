@@ -4,6 +4,22 @@
 
 이 형식은 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)를 따르며, 이 프로젝트는 [유의적 버전](https://semver.org/lang/ko/spec/v2.0.0.html)을 준수합니다.
 
+## [0.3.6] - 2026-11-30
+
+### 추가
+
+- MLX 환경 카드가 환경의 Python 버전을 표시하고 확인합니다: Python 3.11 미만 환경에는 경고와 "환경 재구축" 버튼을 보여 주고, 더 새 Python이 설치돼 있으면 선택 사항으로 재구축을 안내합니다. 재구축은 학습·서빙 중에는 거부되고, 새 환경이 검증된 뒤에만 교체하며, 이전 환경을 백업으로 남깁니다.
+
+### 변경
+
+- MLX 환경을 `python3`가 가리키는 것 대신 설치된 Python 3.11 이상 중 가장 새 버전으로 만듭니다. 해당하는 버전이 없으면 찾은 버전과 설치 방법을 알려 주고 멈춥니다.
+- 비전(mlx-vlm) 파인튜닝이 `mlx_vlm.train`을 사용하며 mlx-vlm 0.8.1 이상이 필요합니다. 데이터셋 안내가 실제로 읽는 형식(`train.jsonl`, 선택적 `valid.jsonl`, 경로로 지정한 이미지)을 설명합니다.
+
+### 수정
+
+- 환경이 시스템 Python 3.9로 만들어져 mlx-lm이 오래된 버전에 묶이는 바람에, 최신 모델 서빙이 "Model type … not supported"로 실패하던 문제를 고쳤습니다. 오래된 환경에서 같은 오류가 나면 재구축을 안내합니다.
+- 앱이 호출하던 `mlx_vlm.lora` 명령이 최신 mlx-vlm에서 없어져 실패하던 비전 파인튜닝이 다시 동작합니다.
+
 ## [0.3.5] - 2026-11-29
 
 ### 변경
@@ -146,6 +162,7 @@
 - AI Ops 클러스터 진단 기능 및 다중 클러스터 배포 대상 추상화를 지원합니다.
 - 한국어 및 영어 다국어 사용자 인터페이스를 지원합니다.
 
+[0.3.6]: https://github.com/dasomel/kubemetal/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/dasomel/kubemetal/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/dasomel/kubemetal/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/dasomel/kubemetal/compare/v0.3.2...v0.3.3

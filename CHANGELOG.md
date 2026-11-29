@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6] - 2026-11-30
+
+### Added
+
+- The MLX environment card shows the environment's Python version and checks it: an environment on Python older than 3.11 gets a warning and a "Rebuild environment" action, and a newer installed Python is offered as an optional rebuild. A rebuild is refused while training or serving is running, replaces the environment only after the new one is verified, and keeps the previous one as a backup.
+
+### Changed
+
+- The MLX environment is now built with the newest installed Python 3.11 or later instead of whatever `python3` resolves to. If none is installed, setup stops with what it found and how to install one.
+- Vision (mlx-vlm) fine-tuning now uses `mlx_vlm.train` and needs mlx-vlm 0.8.1 or newer; the dataset hint describes the format it reads (`train.jsonl`, optional `valid.jsonl`, images by path).
+
+### Fixed
+
+- Serving a recent model no longer fails with "Model type … not supported" because the environment was silently built on the system Python 3.9, which caps mlx-lm at an old release. If it still happens on an old environment, the error now points to the rebuild.
+- Vision fine-tuning works again on current mlx-vlm, which removed the `mlx_vlm.lora` command the app used to call.
+
 ## [0.3.5] - 2026-11-29
 
 ### Changed
@@ -146,6 +162,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Support AI ops cluster diagnostics and multi-cluster deployment target abstractions.
 - Support bilingual user interface in English and Korean.
 
+[0.3.6]: https://github.com/dasomel/kubemetal/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/dasomel/kubemetal/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/dasomel/kubemetal/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/dasomel/kubemetal/compare/v0.3.2...v0.3.3
