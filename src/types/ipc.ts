@@ -231,6 +231,10 @@ export interface DownloadStatus {
   done_files: number;
   state: 'downloading' | 'done' | 'error';
   error?: string;
+  /** D56: this run adopted a kept partial attempt (same repo + pinned commit). */
+  resumed: boolean;
+  /** D56: on error, the partial files were kept and the next download will try to resume them. */
+  resumable: boolean;
 }
 
 export interface LocalModel {
@@ -700,6 +704,8 @@ export interface ModelDownloadStaging {
     size_bytes: number | null;
     state: 'active' | 'unknown';
     reason: 'registered_attempt' | 'no_durable_liveness_evidence';
+    /** D56: the attempt's own record (repo/commit/state) — not liveness or deletion-safety evidence. */
+    marker: { repo_id: string; revision: string; state: 'in_progress' | 'interrupted' } | null;
     errors: string[];
   }[];
   errors: string[];

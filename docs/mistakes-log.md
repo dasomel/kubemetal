@@ -9,6 +9,7 @@
 
 | Date | Mistake | Fix |
 |------|---------|-----|
+| 2026-11-29 | HF 다운로드가 파일별 curl을 `-sfL`로 실행했다 — `-s`만 있고 `-S`가 없어 curl 오류 문구가 stderr에 나오지 않았고 exit code도 보고하지 않아, `MiniMaxAI/MiniMax-H3`(280개·61.7GB)가 272/280에서 `…safetensors download failed:` 뒤 빈 사유로 실패했다(재조회 시 302→200, 일시 장애). 재시도·이어받기도 없었고 실패 시 `Attempt::finish`가 staging을 지워 받은 ~60GB를 모두 잃었다. 트리 조회는 `-f`가 없어 HTTP 오류 페이지를 JSON으로 파싱했다 | D56: 모든 HF curl을 `-sS -f -L` + 재시도로 바꾸고 오류에 exit code·HTTP 상태·stderr(없으면 명시)를 항상 넣는다. 커밋 sha를 고정하고 파일별 크기 일치 건너뛰기·`-C -` 이어받기·외부 재시도를 한다. 전송 실패 시도는 `interrupted` marker와 함께 보존하고 같은 repo·커밋의 다음 다운로드가 exclusive rename으로 채택한다. 주입형 전송 stub 회귀(빈 사유 금지·건너뛰기·보존·같은/다른 커밋 채택)와 소형 공개 저장소 실 curl 이어받기 smoke로 확인했다. 교훈: 대용량 전송에서 "실패 시 정리"는 데이터 손실이고, `-s`만 준 CLI는 빈 오류를 만든다 |
 | 2026-11-16 | #17 후속 검증에서 손상된 연결이 not_linked로 표시되고 refresh/다중 창이 ID와 UI 번들 결과를 덮어썼다 | 연결 주장에 대응하는 증거가 없거나 무효면 invalid_link로 실패한다. 최근 8개 ID를 보관하고 카드별 keyed subtree가 번들 결과를 소유한다. Rust/Python/한영 UI 회귀의 수정 전 실패를 확인했다 |
 | 2026-11-16 | #17 health 요약과 support bundle이 각각 새 관측을 모으고 연결 ID·관측 시각을 보존하지 않아 같은 증거인지 확인할 수 없었다 | snapshot ID로 최근 백엔드 원문을 재사용하고 manifest에 같은 ID·시각을 기록한다. 최근 8개를 보관하고 퇴출된 ID는 오류로 반환한다. Rust/Python verifier는 불일치와 구형 not_linked를 구별하며 redaction 후 실제 파일과 비교한다 |
 | 2026-11-16 | #84 doctor가 runner의 success=true만 신뢰해 exit_code=None도 available로 판정했다. 기존 signal 테스트는 success=false만 다뤘다 | doctor는 success와 exit 0을 함께 요구한다. 수정 전 Available != Unavailable 회귀 실패를 확인했다. harness는 이미 None을 거부하므로 판정을 유지하고 유효 지표·provenance와 success=true를 조합한 회귀만 추가했다 |

@@ -5,6 +5,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
+use crate::services::model_download::fetch::{self, RemoteFile};
+use crate::services::model_download::{AttemptIdentity, DownloadFailure};
 use crate::services::process::external_command;
 use crate::services::{model_download, ports};
 
@@ -83,13 +85,35 @@ impl From<HfModelRaw> for HfModel {
     }
 }
 
-/// `/api/models/{repo_id}/tree/main?recursive=true` 실측 스키마 중 필요한 필드만 매핑.
+/// `/api/models/{repo_id}/tree/{rev}?recursive=true` 실측 스키마 중 필요한 필드만 매핑.
 /// `type`은 "file" | "directory"이며, 디렉터리 항목은 다운로드 대상에서 제외한다.
+/// `size`/`lfs.size`는 D56의 "이미 완전한 파일은 건너뛰기" 판정에 쓴다(LFS면 `lfs.size` 우선).
 #[derive(Debug, Deserialize)]
 struct HfTreeEntry {
     #[serde(rename = "type")]
     entry_type: String,
     path: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    lfs: Option<HfLfsInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HfLfsInfo {
+    size: u64,
+}
+
+impl HfTreeEntry {
+    fn expected_size(&self) -> Option<u64> {
+        self.lfs.as_ref().map(|lfs| lfs.size).or(self.size)
+    }
+}
+
+/// `/api/models/{repo_id}` 응답 중 현재 커밋 sha만 쓴다(D56 리비전 고정).
+#[derive(Debug, Deserialize)]
+struct HfModelInfo {
+    sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,6 +123,10 @@ pub struct DownloadStatus {
     pub done_files: u32,
     pub state: String, // "downloading" | "done" | "error"
     pub error: Option<String>,
+    /// D56: this run adopted a kept partial attempt for the same repo + commit.
+    pub resumed: bool,
+    /// D56: on error, the partial payload was kept and marked for resume.
+    pub resumable: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -311,65 +339,126 @@ fn download_files(tree: &[u8]) -> Result<Vec<HfTreeEntry>, String> {
     Ok(files)
 }
 
-async fn run_download_inner(app: &tauri::AppHandle, repo_id: &str) -> Result<(), String> {
-    validate_repo_id(repo_id)?;
-    let tree_url = format!("https://huggingface.co/api/models/{repo_id}/tree/main?recursive=true");
+fn parse_revision(info: &[u8]) -> Result<String, String> {
+    let info: HfModelInfo = serde_json::from_slice(info)
+        .map_err(|e| format!("Failed to parse Hugging Face model info: {e}"))?;
+    match info.sha {
+        Some(sha) if model_download::is_commit_sha(&sha) => Ok(sha),
+        Some(sha) => Err(format!(
+            "Hugging Face returned an unrecognized commit id: {sha:?}"
+        )),
+        None => Err("Hugging Face model info has no commit sha".into()),
+    }
+}
+
+/// D56: every file URL uses the pinned commit, so resumed files cannot mix revisions.
+fn plan_files(repo_id: &str, revision: &str, tree: &[u8]) -> Result<Vec<RemoteFile>, String> {
+    download_files(tree)?
+        .into_iter()
+        .map(|file| {
+            let rel = safe_rel(&file.path)?;
+            Ok(RemoteFile {
+                url: format!(
+                    "https://huggingface.co/{repo_id}/resolve/{revision}/{}",
+                    rel_to_url_path(&rel)
+                ),
+                expected_size: file.expected_size(),
+                rel,
+            })
+        })
+        .collect()
+}
+
+/// Metadata GET: `-f` makes an HTTP error page a failure instead of "JSON" to parse.
+async fn curl_metadata(url: &str, what: &str) -> Result<Vec<u8>, String> {
     let output = external_command("curl")?
-        .args(["-sL", &tree_url])
+        .kill_on_drop(true)
+        .args(fetch::CURL_BASE_ARGS)
+        .args(["--max-time", "120", url])
         .output()
         .await
         .map_err(|e| format!("curl execution failed: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "Failed to fetch file list: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "{what} failed: {}",
+            fetch::describe_curl_failure(output.status.code(), "", &output.stderr)
         ));
     }
-    let files = download_files(&output.stdout)?;
+    Ok(output.stdout)
+}
 
-    update_status(app, repo_id, |s| {
-        s.total_files = files.len() as u32;
-    });
+pub(crate) struct HfPlan {
+    identity: AttemptIdentity,
+    files: Vec<RemoteFile>,
+}
 
-    model_download::download(models_root()?, slug(repo_id), |dir| async move {
-        for file in &files {
-            let rel = safe_rel(&file.path)?;
-            let dest = dir.join(&rel);
-            if !dest.starts_with(&dir) {
-                return Err(format!("Path traversal detected: {}", file.path));
-            }
-            let file_url = format!(
-                "https://huggingface.co/{repo_id}/resolve/main/{}",
-                rel_to_url_path(&rel)
-            );
-            if let Some(parent) = dest.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|e| format!("Failed to create directory: {e}"))?;
-            }
-            let out = external_command("curl")?
-                .kill_on_drop(true)
-                .arg("-sfL")
-                .arg("-o")
-                .arg(&dest)
-                .arg(&file_url)
-                .output()
-                .await
-                .map_err(|e| format!("curl execution failed: {e}"))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "{} download failed: {}",
-                    file.path,
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-            update_status(app, repo_id, |s| {
-                s.done_files += 1;
-            });
-        }
-
-        Ok(())
+/// Resolves the repo's current commit once, then lists the tree at that commit.
+pub(crate) async fn resolve_plan(repo_id: &str) -> Result<HfPlan, String> {
+    validate_repo_id(repo_id)?;
+    let info = curl_metadata(
+        &format!("https://huggingface.co/api/models/{repo_id}"),
+        "Fetching model revision",
+    )
+    .await?;
+    let revision = parse_revision(&info)?;
+    let tree = curl_metadata(
+        &format!("https://huggingface.co/api/models/{repo_id}/tree/{revision}?recursive=true"),
+        "Fetching file list",
+    )
+    .await?;
+    let files = plan_files(repo_id, &revision, &tree)?;
+    Ok(HfPlan {
+        identity: AttemptIdentity {
+            repo_id: repo_id.to_string(),
+            revision,
+        },
+        files,
     })
+}
+
+/// Download core without Tauri state: `on_start(total_files, resumed)` once the
+/// attempt is ready, `on_file()` per complete (downloaded or already present) file.
+pub(crate) async fn download_plan<F, Fut>(
+    models: PathBuf,
+    plan: HfPlan,
+    fetch: F,
+    retry_delay: std::time::Duration,
+    on_start: impl FnOnce(u32, bool),
+    on_file: impl FnMut(),
+) -> Result<(), DownloadFailure>
+where
+    F: Fn(String, PathBuf) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let HfPlan { identity, files } = plan;
+    let name = slug(&identity.repo_id);
+    model_download::download(models, name, identity, move |payload, resumed| async move {
+        on_start(files.len() as u32, resumed);
+        fetch::fetch_all(&payload, &files, fetch, retry_delay, on_file).await
+    })
+    .await
+}
+
+async fn run_download_inner(app: &tauri::AppHandle, repo_id: &str) -> Result<(), DownloadFailure> {
+    let plan = resolve_plan(repo_id)
+        .await
+        .map_err(DownloadFailure::plain)?;
+    update_status(app, repo_id, |s| {
+        s.total_files = plan.files.len() as u32;
+    });
+    download_plan(
+        models_root().map_err(DownloadFailure::plain)?,
+        plan,
+        fetch::curl_fetch,
+        fetch::RETRY_DELAY,
+        |total, resumed| {
+            update_status(app, repo_id, |s| {
+                s.total_files = total;
+                s.resumed = resumed;
+            })
+        },
+        || update_status(app, repo_id, |s| s.done_files += 1),
+    )
     .await?;
 
     update_status(app, repo_id, |s| {
@@ -382,7 +471,8 @@ async fn run_download(app: tauri::AppHandle, repo_id: String) {
     if let Err(e) = run_download_inner(&app, &repo_id).await {
         update_status(&app, &repo_id, |s| {
             s.state = "error".into();
-            s.error = Some(e);
+            s.error = Some(e.message);
+            s.resumable = e.resumable;
         });
     }
 }
@@ -409,6 +499,8 @@ pub async fn download_hf_model(
                 done_files: 0,
                 state: "downloading".into(),
                 error: None,
+                resumed: false,
+                resumable: false,
             },
         );
     }
@@ -780,5 +872,229 @@ mod tests {
         assert!(validate_repo_id("owner/name/extra").is_err());
         assert!(validate_repo_id("owner").is_err());
         assert!(validate_repo_id("owner/..").is_err());
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn revision_must_be_a_commit_sha() {
+        let info = format!(r#"{{"id":"o/m","sha":"{SHA}","siblings":[]}}"#);
+        assert_eq!(parse_revision(info.as_bytes()).unwrap(), SHA);
+        assert!(parse_revision(br#"{"id":"o/m"}"#)
+            .unwrap_err()
+            .contains("no commit sha"));
+        assert!(parse_revision(br#"{"sha":"main"}"#)
+            .unwrap_err()
+            .contains("unrecognized"));
+        // An HTML error page is a parse error, never a revision.
+        assert!(parse_revision(b"<html>502</html>").is_err());
+    }
+
+    #[test]
+    fn plan_pins_revision_and_prefers_lfs_size() {
+        let tree = br#"[
+            {"type":"file","path":"config.json","size":12},
+            {"type":"file","path":"w/model 1.safetensors","size":134,"lfs":{"oid":"x","size":4500000000,"pointerSize":134}},
+            {"type":"file","path":"nosize.txt"},
+            {"type":"directory","path":"w"}
+        ]"#;
+        let files = plan_files("owner/model", SHA, tree).unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(
+            files[0].url,
+            format!("https://huggingface.co/owner/model/resolve/{SHA}/config.json")
+        );
+        assert_eq!(files[0].expected_size, Some(12));
+        assert_eq!(
+            files[1].url,
+            format!("https://huggingface.co/owner/model/resolve/{SHA}/w/model%201.safetensors")
+        );
+        assert_eq!(files[1].expected_size, Some(4_500_000_000));
+        assert_eq!(files[2].expected_size, None);
+        assert!(plan_files("owner/model", SHA, br#"[{"type":"file","path":"../x"}]"#).is_err());
+    }
+
+    fn plan(revision: &str, sizes: &[(&str, u64)]) -> HfPlan {
+        HfPlan {
+            identity: AttemptIdentity {
+                repo_id: "owner/model".into(),
+                revision: revision.into(),
+            },
+            files: sizes
+                .iter()
+                .map(|(rel, size)| RemoteFile {
+                    rel: PathBuf::from(rel),
+                    url: format!("stub://{rel}"),
+                    expected_size: Some(*size),
+                })
+                .collect(),
+        }
+    }
+
+    /// Stub transfer: writes `size` bytes, except `fail` files which get 3 bytes then fail.
+    fn stub(
+        log: std::sync::Arc<Mutex<Vec<String>>>,
+        sizes: &'static [(&'static str, u64)],
+        fail: Option<&'static str>,
+    ) -> impl Fn(String, PathBuf) -> std::future::Ready<Result<(), String>> {
+        move |url, dest| {
+            log.lock().unwrap().push(url.clone());
+            let rel = url.trim_start_matches("stub://");
+            if Some(rel) == fail {
+                std::fs::write(&dest, b"abc").unwrap();
+                return std::future::ready(Err("curl exit 56: Recv failure".into()));
+            }
+            let size = sizes.iter().find(|(r, _)| *r == rel).unwrap().1;
+            std::fs::write(&dest, vec![b'x'; size as usize]).unwrap();
+            std::future::ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_plan_keeps_attempt_and_same_commit_rerun_skips_complete_files() {
+        use crate::services::model_download::tests::Root;
+        static FILES: [(&str, u64); 3] = [("a.json", 4), ("big/b.safetensors", 10), ("c.bin", 5)];
+        let root = Root::new();
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let started = Mutex::new(None);
+        let done = std::sync::atomic::AtomicU32::new(0);
+        let failure = download_plan(
+            root.models(),
+            plan(SHA, &FILES),
+            stub(log.clone(), &FILES, Some("big/b.safetensors")),
+            std::time::Duration::ZERO,
+            |total, resumed| *started.lock().unwrap() = Some((total, resumed)),
+            || {
+                done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(*started.lock().unwrap(), Some((3, false)));
+        assert_eq!(done.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(failure.resumable);
+        assert!(failure.message.starts_with(
+            "big/b.safetensors download failed after 4 attempts: curl exit 56: Recv failure"
+        ));
+        assert!(root.catalog().is_empty());
+        log.lock().unwrap().clear();
+        done.store(0, std::sync::atomic::Ordering::Relaxed);
+        download_plan(
+            root.models(),
+            plan(SHA, &FILES),
+            stub(log.clone(), &FILES, None),
+            std::time::Duration::ZERO,
+            |total, resumed| *started.lock().unwrap() = Some((total, resumed)),
+            || {
+                done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(*started.lock().unwrap(), Some((3, true)));
+        assert_eq!(done.load(std::sync::atomic::Ordering::Relaxed), 3);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["stub://big/b.safetensors", "stub://c.bin"],
+            "a.json was complete by size and not fetched again"
+        );
+        assert_eq!(root.catalog(), vec!["owner/model"]);
+        assert!(root.attempts().is_empty());
+    }
+
+    /// Live smoke (network): `cargo test --lib -- --ignored live_hf_download_smoke`.
+    /// Downloads a ~2 KB public repo into a temp models root through real curl.
+    #[tokio::test]
+    #[ignore]
+    async fn live_hf_download_smoke() {
+        use crate::services::model_download::tests::Root;
+        let root = Root::new();
+        let plan = resolve_plan("hf-internal-testing/config-no-model")
+            .await
+            .unwrap();
+        let revision = plan.identity.revision.clone();
+        let total = plan.files.len();
+        download_plan(
+            root.models(),
+            plan,
+            fetch::curl_fetch,
+            fetch::RETRY_DELAY,
+            |_, resumed| assert!(!resumed),
+            || {},
+        )
+        .await
+        .unwrap();
+        let models = list_local_models_at(&root.models()).unwrap();
+        assert_eq!(models.len(), 1);
+        println!(
+            "LIVE: {} files at {revision}, {} bytes -> {}",
+            total, models[0].size_bytes, models[0].path
+        );
+        // Real `-C -` resume: keep a truncated file from a failed run, then re-run.
+        let resumed_root = Root::new();
+        let plan = resolve_plan("hf-internal-testing/config-no-model")
+            .await
+            .unwrap();
+        let first = plan.files[0].rel.clone();
+        let full = plan.files[0].expected_size.unwrap();
+        let failure = download_plan(
+            resumed_root.models(),
+            plan,
+            |url: String, dest: PathBuf| {
+                let truncate = dest.ends_with(&first);
+                async move {
+                    fetch::curl_fetch(url, dest.clone()).await?;
+                    if truncate {
+                        let file = std::fs::OpenOptions::new().write(true).open(&dest).unwrap();
+                        file.set_len(full / 2).unwrap();
+                        return Err("simulated drop".into());
+                    }
+                    Ok(())
+                }
+            },
+            std::time::Duration::ZERO,
+            |_, _| {},
+            || {},
+        )
+        .await;
+        // The fixture truncates after every fetch of that file, so all attempts fail.
+        let failure = failure.unwrap_err();
+        assert!(failure.resumable, "{}", failure.message);
+        let plan = resolve_plan("hf-internal-testing/config-no-model")
+            .await
+            .unwrap();
+        let resumed = std::sync::atomic::AtomicBool::new(false);
+        download_plan(
+            resumed_root.models(),
+            plan,
+            fetch::curl_fetch,
+            fetch::RETRY_DELAY,
+            |_, r| resumed.store(r, std::sync::atomic::Ordering::Relaxed),
+            || {},
+        )
+        .await
+        .unwrap();
+        assert!(resumed.load(std::sync::atomic::Ordering::Relaxed));
+        let published = list_local_models_at(&resumed_root.models()).unwrap();
+        assert_eq!(published[0].size_bytes, models[0].size_bytes);
+        assert_eq!(
+            std::fs::read(Path::new(&published[0].path).join(&first)).unwrap(),
+            std::fs::read(Path::new(&models[0].path).join(&first)).unwrap(),
+            "resumed bytes equal a clean download"
+        );
+        println!(
+            "LIVE resume: kept attempt adopted, {} resumed from {} bytes",
+            first.display(),
+            full / 2
+        );
+        let missing = resolve_plan("hf-internal-testing/definitely-not-a-real-repo-kubemetal")
+            .await
+            .err()
+            .unwrap();
+        println!("LIVE missing repo: {missing}");
+        assert!(
+            missing.contains("curl exit") && missing.contains("401"),
+            "{missing}"
+        );
     }
 }

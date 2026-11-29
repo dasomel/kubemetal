@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 mod directory;
-use directory::{open_inventory_root, Directory};
+use directory::{open_in, open_inventory_root, Directory};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_ATTEMPTS: usize = 128;
@@ -23,7 +23,20 @@ pub struct StagingEntry {
     pub size_bytes: Option<u64>,
     pub state: &'static str,
     pub reason: &'static str,
+    /// D56: what the attempt's own marker records, if it has a readable one. This is
+    /// the app's record of which repo/commit the payload belongs to and whether its
+    /// transfer stopped — not liveness or deletion-safety evidence.
+    pub marker: Option<StagingMarker>,
     pub errors: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StagingMarker {
+    pub repo_id: String,
+    pub revision: String,
+    /// `interrupted` (next same-commit download adopts it) or `in_progress`
+    /// (never adopted automatically).
+    pub state: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +97,32 @@ fn entry_id(name: &OsStr) -> String {
             }
         })
         .collect()
+}
+
+/// Reads `attempt.json` relative to the already-open attempt descriptor. A missing
+/// marker (pre-D56 attempt or a crash before it was written) is `None`, not an error.
+fn read_marker(attempt: &File) -> Result<Option<StagingMarker>, String> {
+    let file = match open_in(attempt, OsStr::new(super::MARKER_FILE)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", super::MARKER_FILE)),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", super::MARKER_FILE))?;
+    if !metadata.is_file() {
+        return Err(format!("{}: not a regular file", super::MARKER_FILE));
+    }
+    let mut bytes = Vec::new();
+    file.take(super::MAX_MARKER_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {e}", super::MARKER_FILE))?;
+    let marker = super::parse_marker(&bytes)?;
+    Ok(Some(StagingMarker {
+        repo_id: marker.repo_id,
+        revision: marker.revision,
+        state: marker.state,
+    }))
 }
 
 pub(super) fn scan(
@@ -169,8 +208,17 @@ fn scan_with(
             } else {
                 "no_durable_liveness_evidence"
             },
+            marker: None,
             errors: vec![],
         };
+        if let Ok((metadata, file)) = &opened {
+            if metadata.is_dir() {
+                match read_marker(file) {
+                    Ok(marker) => entry.marker = marker,
+                    Err(e) => entry.errors.push(e),
+                }
+            }
+        }
         match opened
             .map(|(_, file)| file)
             .map_err(|e| e.to_string())

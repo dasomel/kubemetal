@@ -47,7 +47,7 @@ export const DownloadStatusCard: React.FC<DownloadStatusCardProps> = ({ download
               {d.state === 'downloading' && (
                 <div className="flex items-center gap-1.5 text-caption text-inkMuted">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
-                  <span>{t('modelhub.dl.downloading')}</span>
+                  <span>{t(d.resumed ? 'modelhub.dl.resuming' : 'modelhub.dl.downloading')}</span>
                 </div>
               )}
               {d.state === 'done' && (
@@ -57,9 +57,15 @@ export const DownloadStatusCard: React.FC<DownloadStatusCardProps> = ({ download
                 </div>
               )}
               {d.state === 'error' && (
-                <div className="flex items-center gap-1.5 text-caption text-danger">
-                  <span className="w-2 h-2 rounded-full bg-danger" />
-                  <span>{t('modelhub.dl.error')}: {d.error ?? t('modelhub.dl.unknownError')}</span>
+                <div className="space-y-1">
+                  {/* The full reason must stay readable: wrap long paths/curl text, never truncate. */}
+                  <div className="flex items-start gap-1.5 text-caption text-danger">
+                    <span className="w-2 h-2 mt-1 shrink-0 rounded-full bg-danger" />
+                    <span className="min-w-0 break-all whitespace-pre-wrap">{t('modelhub.dl.error')}: {d.error?.trim() ? d.error : t('modelhub.dl.unknownError')}</span>
+                  </div>
+                  {d.resumable && (
+                    <p className="text-caption text-inkMuted">{t('modelhub.dl.resumable')}</p>
+                  )}
                 </div>
               )}
             </div>
