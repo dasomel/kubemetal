@@ -111,9 +111,25 @@ struct HfTreeEntry {
 #[derive(Debug, Deserialize)]
 struct HfLfsInfo {
     size: u64,
+    /// sha256 of the content for LFS files (D56 resume verification).
+    #[serde(default)]
+    oid: Option<String>,
 }
 
 impl HfTreeEntry {
+    fn lfs_sha256(&self) -> Option<String> {
+        self.lfs
+            .as_ref()
+            .and_then(|lfs| lfs.oid.as_deref())
+            .filter(|oid| {
+                oid.len() == 64
+                    && oid
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .map(str::to_string)
+    }
+
     fn expected_size(&self) -> Option<u64> {
         self.lfs.as_ref().map(|lfs| lfs.size).or(self.size)
     }
@@ -335,9 +351,11 @@ fn update_status(app: &tauri::AppHandle, repo_id: &str, f: impl FnOnce(&mut Down
     }
 }
 
-fn download_files(tree: &[u8]) -> Result<Vec<HfTreeEntry>, String> {
-    let entries: Vec<HfTreeEntry> =
-        serde_json::from_slice(tree).map_err(|e| format!("Failed to parse file list: {e}"))?;
+fn parse_tree_page(tree: &[u8]) -> Result<Vec<HfTreeEntry>, String> {
+    serde_json::from_slice(tree).map_err(|e| format!("Failed to parse file list: {e}"))
+}
+
+fn select_files(entries: Vec<HfTreeEntry>) -> Result<Vec<HfTreeEntry>, String> {
     let files: Vec<HfTreeEntry> = entries
         .into_iter()
         .filter(|e| e.entry_type == "file")
@@ -349,6 +367,67 @@ fn download_files(tree: &[u8]) -> Result<Vec<HfTreeEntry>, String> {
         return Err("Hugging Face file tree contains no downloadable files".into());
     }
     Ok(files)
+}
+
+#[cfg(test)]
+fn download_files(tree: &[u8]) -> Result<Vec<HfTreeEntry>, String> {
+    select_files(parse_tree_page(tree)?)
+}
+
+/// D56: the tree API pages (~1000 entries) with an RFC 8288 `Link: <…>; rel="next"`.
+/// The next URL must stay on this repo's tree at the pinned commit, or the listing
+/// fails — a foreign or unparseable link never becomes a silently short file list.
+fn next_page(link: &str, base: &str) -> Result<Option<String>, String> {
+    for part in link.split(',') {
+        let mut fields = part.split(';').map(str::trim);
+        let Some(target) = fields.next() else {
+            continue;
+        };
+        if !fields
+            .any(|f| f.eq_ignore_ascii_case("rel=\"next\"") || f.eq_ignore_ascii_case("rel=next"))
+        {
+            continue;
+        }
+        let url = target
+            .strip_prefix('<')
+            .and_then(|t| t.strip_suffix('>'))
+            .ok_or_else(|| format!("Unparseable file-list page link: {part:?}"))?;
+        if !url.starts_with(&format!("{base}?")) {
+            return Err(format!(
+                "File-list page link left the pinned tree ({url}); refusing a partial list"
+            ));
+        }
+        return Ok(Some(url.to_string()));
+    }
+    Ok(None)
+}
+
+/// Upper bound on followed pages (~1000 entries each), so a looping cursor fails.
+const MAX_TREE_PAGES: usize = 500;
+
+async fn list_tree(
+    repo_id: &str,
+    revision: &str,
+    page_limit: Option<u32>,
+) -> Result<Vec<HfTreeEntry>, String> {
+    let base = format!("https://huggingface.co/api/models/{repo_id}/tree/{revision}");
+    let mut url = format!("{base}?recursive=true");
+    if let Some(limit) = page_limit {
+        url.push_str(&format!("&limit={limit}"));
+    }
+    let mut entries = Vec::new();
+    for page in 1..=MAX_TREE_PAGES {
+        let (body, link) =
+            curl_metadata(&url, &format!("Fetching file list page {page}"), true).await?;
+        entries.extend(parse_tree_page(&body)?);
+        match next_page(&link, &base)? {
+            Some(next) => url = next,
+            None => return Ok(entries),
+        }
+    }
+    Err(format!(
+        "File list still had more pages after {MAX_TREE_PAGES}; refusing a partial list"
+    ))
 }
 
 fn parse_revision(info: &[u8]) -> Result<String, String> {
@@ -364,8 +443,12 @@ fn parse_revision(info: &[u8]) -> Result<String, String> {
 }
 
 /// D56: every file URL uses the pinned commit, so resumed files cannot mix revisions.
-fn plan_files(repo_id: &str, revision: &str, tree: &[u8]) -> Result<Vec<RemoteFile>, String> {
-    download_files(tree)?
+fn plan_files(
+    repo_id: &str,
+    revision: &str,
+    entries: Vec<HfTreeEntry>,
+) -> Result<Vec<RemoteFile>, String> {
+    select_files(entries)?
         .into_iter()
         .map(|file| {
             let rel = safe_rel(&file.path)?;
@@ -375,6 +458,7 @@ fn plan_files(repo_id: &str, revision: &str, tree: &[u8]) -> Result<Vec<RemoteFi
                     rel_to_url_path(&rel)
                 ),
                 expected_size: file.expected_size(),
+                sha256: file.lfs_sha256(),
                 rel,
             })
         })
@@ -382,11 +466,24 @@ fn plan_files(repo_id: &str, revision: &str, tree: &[u8]) -> Result<Vec<RemoteFi
 }
 
 /// Metadata GET: `-f` makes an HTTP error page a failure instead of "JSON" to parse.
-async fn curl_metadata(url: &str, what: &str) -> Result<Vec<u8>, String> {
-    let output = external_command("curl")?
+/// With `with_link`, also returns the final response's `Link` header (tree paging);
+/// it is appended after the body on a last line of its own, which a header can't span.
+async fn curl_metadata(
+    url: &str,
+    what: &str,
+    with_link: bool,
+) -> Result<(Vec<u8>, String), String> {
+    let mut command = external_command("curl")?;
+    command
         .kill_on_drop(true)
         .args(fetch::CURL_BASE_ARGS)
-        .args(["--max-time", "120", url])
+        .args(fetch::CURL_METADATA_RETRY)
+        .args(["--max-time", "120"]);
+    if with_link {
+        command.args(["-w", "\n%header{link}"]);
+    }
+    let output = command
+        .arg(url)
         .output()
         .await
         .map_err(|e| format!("curl execution failed: {e}"))?;
@@ -396,7 +493,20 @@ async fn curl_metadata(url: &str, what: &str) -> Result<Vec<u8>, String> {
             fetch::describe_curl_failure(output.status.code(), "", &output.stderr)
         ));
     }
-    Ok(output.stdout)
+    if !with_link {
+        return Ok((output.stdout, String::new()));
+    }
+    let split = output
+        .stdout
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .ok_or_else(|| format!("{what} failed: curl output had no header trailer"))?;
+    let link = String::from_utf8_lossy(&output.stdout[split + 1..])
+        .trim()
+        .to_string();
+    let mut body = output.stdout;
+    body.truncate(split);
+    Ok((body, link))
 }
 
 pub(crate) struct HfPlan {
@@ -406,19 +516,21 @@ pub(crate) struct HfPlan {
 
 /// Resolves the repo's current commit once, then lists the tree at that commit.
 pub(crate) async fn resolve_plan(repo_id: &str) -> Result<HfPlan, String> {
+    resolve_plan_paged(repo_id, None).await
+}
+
+/// `page_limit` forces small pages (live paging test); production uses the API default.
+async fn resolve_plan_paged(repo_id: &str, page_limit: Option<u32>) -> Result<HfPlan, String> {
     validate_repo_id(repo_id)?;
-    let info = curl_metadata(
+    let (info, _) = curl_metadata(
         &format!("https://huggingface.co/api/models/{repo_id}"),
         "Fetching model revision",
+        false,
     )
     .await?;
     let revision = parse_revision(&info)?;
-    let tree = curl_metadata(
-        &format!("https://huggingface.co/api/models/{repo_id}/tree/{revision}?recursive=true"),
-        "Fetching file list",
-    )
-    .await?;
-    let files = plan_files(repo_id, &revision, &tree)?;
+    let entries = list_tree(repo_id, &revision, page_limit).await?;
+    let files = plan_files(repo_id, &revision, entries)?;
     Ok(HfPlan {
         identity: AttemptIdentity {
             repo_id: repo_id.to_string(),
@@ -449,7 +561,7 @@ pub(crate) async fn download_plan<F, Fut>(
 ) -> Result<(), DownloadFailure>
 where
     F: Fn(String, PathBuf) -> Fut,
-    Fut: std::future::Future<Output = Result<(), String>>,
+    Fut: std::future::Future<Output = Result<(), fetch::FetchError>>,
 {
     let HfPlan { identity, files } = plan;
     let name = slug(&identity.repo_id);
@@ -936,7 +1048,7 @@ mod tests {
             {"type":"file","path":"nosize.txt"},
             {"type":"directory","path":"w"}
         ]"#;
-        let files = plan_files("owner/model", SHA, tree).unwrap();
+        let files = plan_files("owner/model", SHA, parse_tree_page(tree).unwrap()).unwrap();
         assert_eq!(files.len(), 3);
         assert_eq!(
             files[0].url,
@@ -949,7 +1061,22 @@ mod tests {
         );
         assert_eq!(files[1].expected_size, Some(4_500_000_000));
         assert_eq!(files[2].expected_size, None);
-        assert!(plan_files("owner/model", SHA, br#"[{"type":"file","path":"../x"}]"#).is_err());
+        assert_eq!(
+            files[1].sha256, None,
+            "a non-sha256 oid is not a hash to verify"
+        );
+        let bad = parse_tree_page(br#"[{"type":"file","path":"../x"}]"#).unwrap();
+        assert!(plan_files("owner/model", SHA, bad).is_err());
+        let oid = "ab".repeat(32);
+        let tree =
+            format!(r#"[{{"type":"file","path":"w","size":1,"lfs":{{"oid":"{oid}","size":9}}}}]"#);
+        let files = plan_files(
+            "owner/model",
+            SHA,
+            parse_tree_page(tree.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(files[0].sha256.as_deref(), Some(oid.as_str()));
     }
 
     fn plan(revision: &str, sizes: &[(&str, u64)]) -> HfPlan {
@@ -964,6 +1091,7 @@ mod tests {
                     rel: PathBuf::from(rel),
                     url: format!("stub://{rel}"),
                     expected_size: Some(*size),
+                    sha256: None,
                 })
                 .collect(),
         }
@@ -974,13 +1102,13 @@ mod tests {
         log: std::sync::Arc<Mutex<Vec<String>>>,
         sizes: &'static [(&'static str, u64)],
         fail: Option<&'static str>,
-    ) -> impl Fn(String, PathBuf) -> std::future::Ready<Result<(), String>> {
+    ) -> impl Fn(String, PathBuf) -> std::future::Ready<Result<(), fetch::FetchError>> {
         move |url, dest| {
             log.lock().unwrap().push(url.clone());
             let rel = url.trim_start_matches("stub://");
             if Some(rel) == fail {
                 std::fs::write(&dest, b"abc").unwrap();
-                return std::future::ready(Err("curl exit 56: Recv failure".into()));
+                return std::future::ready(Err("curl exit 56: Recv failure".to_string().into()));
             }
             let size = sizes.iter().find(|(r, _)| *r == rel).unwrap().1;
             std::fs::write(&dest, vec![b'x'; size as usize]).unwrap();
@@ -1023,13 +1151,11 @@ mod tests {
             {"type":"file","path":"a.safetensors","size":134,"lfs":{"size":1000}},
             {"type":"file","path":"config.json","size":24}
         ]"#;
-        let files = plan_files("owner/model", SHA, tree).unwrap();
+        let files = plan_files("owner/model", SHA, parse_tree_page(tree).unwrap()).unwrap();
         assert_eq!(fetch::total_bytes(&files), Some(1024));
         let tree = br#"[{"type":"file","path":"a","size":1},{"type":"file","path":"b"}]"#;
-        assert_eq!(
-            fetch::total_bytes(&plan_files("owner/model", SHA, tree).unwrap()),
-            None
-        );
+        let files = plan_files("owner/model", SHA, parse_tree_page(tree).unwrap()).unwrap();
+        assert_eq!(fetch::total_bytes(&files), None);
     }
 
     #[tokio::test]
@@ -1086,7 +1212,8 @@ mod tests {
         assert_eq!(done.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(failure.resumable);
         assert!(failure.message.starts_with(
-            "big/b.safetensors download failed after 4 attempts: curl exit 56: Recv failure"
+            "big/b.safetensors download failed after 9 attempts (8 in a row without progress): \
+             curl exit 56: Recv failure"
         ));
         assert!(root.catalog().is_empty());
         log.lock().unwrap().clear();
@@ -1113,6 +1240,120 @@ mod tests {
         );
         assert_eq!(root.catalog(), vec!["owner/model"]);
         assert!(root.attempts().is_empty());
+    }
+
+    #[test]
+    fn tree_paging_follows_next_and_refuses_foreign_or_garbled_links() {
+        let base = format!("https://huggingface.co/api/models/o/m/tree/{SHA}");
+        assert_eq!(next_page("", &base).unwrap(), None);
+        let next = format!("{base}?expand=false&recursive=true&cursor=abc");
+        assert_eq!(
+            next_page(&format!(r#"<{next}>; rel="next""#), &base).unwrap(),
+            Some(next.clone())
+        );
+        assert_eq!(
+            next_page(
+                &format!(r#"<{base}?cursor=p>; rel="prev", <{next}>; rel="next""#),
+                &base
+            )
+            .unwrap(),
+            Some(next),
+            "only rel=next is followed"
+        );
+        assert_eq!(
+            next_page(&format!(r#"<{base}?cursor=p>; rel="prev""#), &base).unwrap(),
+            None
+        );
+        let foreign = r#"<https://evil.example/api/models/o/m/tree/x?cursor=1>; rel="next""#;
+        assert!(next_page(foreign, &base)
+            .unwrap_err()
+            .contains("left the pinned tree"));
+        let other_rev =
+            r#"<https://huggingface.co/api/models/o/m/tree/main?cursor=1>; rel="next""#.to_string();
+        assert!(
+            next_page(&other_rev, &base).is_err(),
+            "paging may not drift off the pinned sha"
+        );
+        assert!(next_page(r#"no-brackets; rel="next""#, &base).is_err());
+    }
+
+    /// Live paging (network, metadata only): forcing 3-entry pages must yield the same
+    /// file list as the default single page.
+    #[tokio::test]
+    #[ignore]
+    async fn live_tree_paging_matches_unpaged_listing() {
+        let repo = "hf-internal-testing/tiny-random-gpt2";
+        let whole = resolve_plan(repo).await.unwrap();
+        let paged = resolve_plan_paged(repo, Some(3)).await.unwrap();
+        let names = |p: &HfPlan| p.files.iter().map(|f| f.rel.clone()).collect::<Vec<_>>();
+        assert!(whole.files.len() > 3, "must span several pages");
+        assert_eq!(names(&whole), names(&paged));
+        assert_eq!(
+            fetch::total_bytes(&whole.files),
+            fetch::total_bytes(&paged.files)
+        );
+        println!(
+            "LIVE paging: {} files over {} pages of 3, {:?} bytes",
+            paged.files.len(),
+            paged.files.len().div_ceil(3),
+            fetch::total_bytes(&paged.files)
+        );
+    }
+
+    /// Live LFS resume (network, ~450 KB): a kept half file resumes with `curl -C -`
+    /// and must pass the LFS sha256 check.
+    #[tokio::test]
+    #[ignore]
+    async fn live_lfs_resume_is_hash_verified() {
+        use crate::services::model_download::tests::Root;
+        let root = Root::new();
+        let fresh = || async {
+            let mut plan = resolve_plan("hf-internal-testing/tiny-random-gpt2")
+                .await
+                .unwrap();
+            plan.files
+                .retain(|f| f.rel == Path::new("model.safetensors"));
+            assert!(plan.files[0].sha256.is_some(), "LFS oid present");
+            plan
+        };
+        let plan = fresh().await;
+        let full = plan.files[0].expected_size.unwrap();
+        let failure = download_plan(
+            root.models(),
+            plan,
+            |url: String, dest: PathBuf| async move {
+                fetch::curl_fetch(url, dest.clone()).await?;
+                let file = std::fs::OpenOptions::new().write(true).open(&dest).unwrap();
+                file.set_len(full / 2).unwrap();
+                Err("simulated drop".to_string().into())
+            },
+            std::time::Duration::ZERO,
+            fetch::free_bytes,
+            |_| {},
+            || {},
+        )
+        .await
+        .unwrap_err();
+        assert!(failure.resumable, "{}", failure.message);
+        let resumed = std::sync::atomic::AtomicBool::new(false);
+        download_plan(
+            root.models(),
+            fresh().await,
+            fetch::curl_fetch,
+            fetch::RETRY_DELAY,
+            fetch::free_bytes,
+            |start| resumed.store(start.resumed, std::sync::atomic::Ordering::Relaxed),
+            || {},
+        )
+        .await
+        .unwrap();
+        assert!(resumed.load(std::sync::atomic::Ordering::Relaxed));
+        let published = list_local_models_at(&root.models()).unwrap();
+        assert_eq!(published[0].size_bytes, full);
+        println!(
+            "LIVE LFS resume: model.safetensors resumed from {} of {full} bytes, sha256 verified",
+            full / 2
+        );
     }
 
     /// Live metadata only (network, no file download): the D57 tree total for the
@@ -1163,13 +1404,17 @@ mod tests {
             "LIVE: {} files at {revision}, {} bytes -> {}",
             total, models[0].size_bytes, models[0].path
         );
-        // Real `-C -` resume: keep a truncated file from a failed run, then re-run.
+        // Kept attempt adoption over the network. These are non-LFS files, so the
+        // truncated one restarts (no sha256 to verify a resume); LFS resume is
+        // covered by `live_lfs_resume_is_hash_verified`.
         let resumed_root = Root::new();
         let plan = resolve_plan("hf-internal-testing/config-no-model")
             .await
             .unwrap();
-        let first = plan.files[0].rel.clone();
-        let full = plan.files[0].expected_size.unwrap();
+        // Truncate the last file, so the first one is complete and the attempt is kept.
+        let last = plan.files.len() - 1;
+        let first = plan.files[last].rel.clone();
+        let full = plan.files[last].expected_size.unwrap();
         let failure = download_plan(
             resumed_root.models(),
             plan,
@@ -1180,7 +1425,7 @@ mod tests {
                     if truncate {
                         let file = std::fs::OpenOptions::new().write(true).open(&dest).unwrap();
                         file.set_len(full / 2).unwrap();
-                        return Err("simulated drop".into());
+                        return Err("simulated drop".to_string().into());
                     }
                     Ok(())
                 }
@@ -1218,9 +1463,8 @@ mod tests {
             "resumed bytes equal a clean download"
         );
         println!(
-            "LIVE resume: kept attempt adopted, {} resumed from {} bytes",
-            first.display(),
-            full / 2
+            "LIVE adopt: kept attempt adopted; non-LFS {} ({full} bytes) restarted and matched",
+            first.display()
         );
         let missing = resolve_plan("hf-internal-testing/definitely-not-a-real-repo-kubemetal")
             .await

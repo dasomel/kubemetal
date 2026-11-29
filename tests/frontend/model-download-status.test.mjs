@@ -64,6 +64,19 @@ test('formatSize uses decimal units like Hugging Face', () => {
   assert.equal(formatSize(12), '12 B');
 });
 
+test('formatSize switches unit at the rounding boundary, never "1000 MB"/"1000 KB"', () => {
+  assert.equal(formatSize(999_400_000), '999 MB');
+  assert.equal(formatSize(999_500_000), '1.0 GB');
+  assert.equal(formatSize(999_999_999), '1.0 GB');
+  assert.equal(formatSize(999_499), '999 KB');
+  assert.equal(formatSize(999_500), '1 MB');
+  assert.equal(formatSize(999), '999 B');
+  assert.equal(formatSize(1000), '1 KB');
+  for (const bytes of [999_500, 999_999, 999_500_000, 999_999_999, 999_999_999_999]) {
+    assert.doesNotMatch(formatSize(bytes), /^1000 /, String(bytes));
+  }
+});
+
 for (const language of ['ko', 'en']) {
   test(`status card shows the tree total only once known (${language})`, () => {
     const known = wrap(language, React.createElement(DownloadStatusCard, { downloads: [{ ...base, state: 'downloading', total_bytes: 498474749563 }] }));

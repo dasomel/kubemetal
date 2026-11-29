@@ -2,7 +2,7 @@
   "schemaVersion": "openforge-agent-trace/v1",
   "consistencyMode": "strict",
   "traceId": "kubemetal-2026-11-model-download-retry-resume",
-  "task": "Fix Hugging Face model download: explicit curl failure reasons, per-file retry/resume at a pinned commit, keep failed attempts for exact-match resume (D56); honest size display and a free-disk precheck before downloading (D57)",
+  "task": "Fix Hugging Face model download: explicit curl failure reasons, per-file retry/resume at a pinned commit, keep failed attempts for exact-match resume (D56); honest size display and a free-disk precheck before downloading (D57); review fixes (PR #284): adoption locking, resume across retries, tree paging, hash-checked resume, fail-closed unknown sizes, formatSize rounding",
   "changeContext": {
     "paths": [
       "src-tauri/**",
@@ -46,12 +46,12 @@
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "Commit 34def5f (D56): all HF curls use -sS -f -L, connect timeout and --retry 5 --retry-all-errors; failures always carry exit code, last HTTP status (-w http_code) and de-duplicated stderr or an explicit 'curl printed no error text'. Commit sha resolved once and used for tree and every resolve URL. Per file: skip when size equals lfs.size/size, resume partial with -C -, stall guard, 4 outer attempts; transfer injectable. Attempts are {attempt.json, payload/}; a failed transfer keeps the attempt marked interrupted; the next download for the same repo and commit adopts it by exclusive rename (renamex_np RENAME_EXCL); in_progress, in-process-registered, unreadable or different-commit attempts are never adopted; publish is still the exclusive rename of payload/. Second commit (D57): search size labelled as a safetensors weights estimate and null for unknown dtype or zero sum; DownloadStatus.total_bytes from the pinned tree; statvfs precheck in spawn_blocking refuses when free < remaining + max(5%, 2 GiB), counting bytes already present in an adopted attempt; decimal GB in UI and error text."
+      "summary": "Commit 34def5f (D56, as first implemented; curl flags and retry policy superseded by e8): all HF curls use -sS -f -L, connect timeout and --retry 5 --retry-all-errors; failures always carry exit code, last HTTP status (-w http_code) and de-duplicated stderr or an explicit 'curl printed no error text'. Commit sha resolved once and used for tree and every resolve URL. Per file: skip when size equals lfs.size/size, resume partial with -C -, stall guard, 4 outer attempts; transfer injectable. Attempts are {attempt.json, payload/}; a failed transfer keeps the attempt marked interrupted; the next download for the same repo and commit adopts it by exclusive rename (renamex_np RENAME_EXCL); in_progress, in-process-registered, unreadable or different-commit attempts are never adopted; publish is still the exclusive rename of payload/. Second commit (D57): search size labelled as a safetensors weights estimate and null for unknown dtype or zero sum; DownloadStatus.total_bytes from the pinned tree; statvfs precheck in spawn_blocking refuses when free < remaining + max(5%, 2 GiB), counting bytes already present in an adopted attempt; decimal GB in UI and error text."
     },
     {
       "id": "e4",
       "type": "regression_verification",
-      "summary": "Rust unit tests with temp dirs and stub transfers (no network) cover: non-empty curl reasons with exit code, skip complete file by size, resume from partial offsets, retry exhaustion message, oversized/unsized restarts, symlink refusal, attempt kept on failure, empty payload cleaned, same-commit adoption, no adoption for different commit / other repo / registered attempt / bad markers, atomic publish without marker, inventory marker reporting, estimate null on unknown dtype or zero, tree total prefers lfs.size, disk precheck refuses when short, passes at exactly required, subtracts present bytes, statvfs probe failure is an error, refused adopted attempt stays resumable, refused fresh attempt removed.",
+      "summary": "Rust unit tests with temp dirs and stub transfers (no network) cover: non-empty curl reasons with exit code, skip complete file by size, resume from partial offsets, retry exhaustion message, oversized/unsized restarts, symlink refusal, attempt kept on failure, empty payload cleaned, same-commit adoption, no adoption for different commit / other repo / registered attempt / bad markers, atomic publish without marker, inventory marker reporting, estimate null on unknown dtype or zero, tree total prefers lfs.size, disk precheck refuses when short, passes at exactly required, subtracts present bytes, statvfs probe failure is an error, refused adopted attempt stays resumable, refused fresh attempt removed. (State after commits 34def5f and 2830239.)",
       "status": "passed",
       "scope": "Rust unit tests on the macOS host with temp directories and injected transfers",
       "evidence": [
@@ -61,7 +61,7 @@
     {
       "id": "e5",
       "type": "verification",
-      "summary": "Live network smoke through the real download core and system curl into a temp models root: hf-internal-testing/config-no-model (2 files, 1812 bytes) downloaded and published at commit 40ceda67511d5131f61e04a0d77b9fc1c8b51cfa; a file truncated to half by a failing fixture was kept, adopted on re-run and resumed with curl -C - to bytes identical to a clean download; a missing repo reported 'curl exit 56: curl: (56) The requested URL returned error: 401'. The real statvfs probe ran on the temp volume. Frontend SSR tests (ko/en) for the full error reason, resume notes, staging marker wording, total size, weights-estimate label and decimal formatSize pass; make lint (fmt, clippy -D warnings, tsc, DESIGN.md lint, check_ipc_types.py, version checks) and pnpm build pass.",
+      "summary": "Live network smoke through the real download core and system curl into a temp models root: hf-internal-testing/config-no-model (2 files, 1812 bytes) downloaded and published at commit 40ceda67511d5131f61e04a0d77b9fc1c8b51cfa; a file truncated to half by a failing fixture was kept, adopted on re-run and resumed with curl -C - to bytes identical to a clean download; a missing repo reported 'curl exit 56: curl: (56) The requested URL returned error: 401'. The real statvfs probe ran on the temp volume. Frontend SSR tests (ko/en) for the full error reason, resume notes, staging marker wording, total size, weights-estimate label and decimal formatSize pass; make lint (fmt, clippy -D warnings, tsc, DESIGN.md lint, check_ipc_types.py, version checks) and pnpm build pass. (State after commits 34def5f and 2830239.)",
       "status": "passed",
       "scope": "Live HF metadata and a ~2 KB repo over the network, frontend SSR tests, lint and build gates on the macOS host",
       "evidence": [
@@ -73,17 +73,61 @@
     },
     {
       "id": "e6",
-      "type": "completion_claim",
-      "summary": "Download errors are explicit, transfers retry and resume at a pinned commit, failed transfers keep their files for exact-match resume, the hub no longer presents the safetensors estimate as the download size, and downloads refuse to start without room. Not verified: the running Tauri app UI was not observed; no large LFS file was resumed through the CDN redirect; no real disk-full refusal on a nearly full volume (stubbed probe only); repo Python unittest suites not run (python3 3.9); CI not yet run. Known gaps: attempts stopped by abort or app quit stay in_progress and are never auto-resumed; kept attempts consume disk until resumed or removed by hand (no deletion UI); the tree listing does not follow API pagination, so repos with more than about 1000 files could be listed incompletely (pre-existing, not fixed).",
-      "evidence": [
-        "e4",
-        "e5"
-      ]
+      "type": "scope_check",
+      "summary": "PR #284 independent review approved with non-blocking nits; owner asked to fix them before merge: two-instance adoption race, curl internal retries discarding bytes, fixed --retry-delay disabling backoff/Retry-After, tree paging not followed, size-only completeness, formatSize '1000 MB' rounding, unknown sizes counted as 0 in the disk check. Same scope boundaries; no new IPC command or field change in this commit."
     },
     {
       "id": "e7",
+      "type": "reproduction",
+      "summary": "Paging confirmed live: the HF tree API honours limit= and returns an RFC 8288 Link rel=\"next\" with a cursor that stays on tree/{sha}; before the fix only the first page would have been listed. While fixing, the full suite failed intermittently (about 1 in 7 runs) in adopted_attempt_failing_the_disk_check_stays_resumable: adoption compared in-process registrations by device/inode only, and a successful attempt's directory is removed just before its registration drops, so a reused inode looked 'in use'. Fixed by matching path and identity, as the D53 inventory does; 20 subsequent full runs of the model-download tests showed no recurrence of that failure.",
+      "evidence": [
+        "command:curl -D - 'https://huggingface.co/api/models/hf-internal-testing/config-no-model/tree/<sha>?recursive=true&limit=1' -> link: <.../tree/<sha>?...&cursor=...>; rel=\"next\""
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "bug_fix",
+      "summary": "Adoption runs under an exclusive flock on the staging root (list -> candidate lock -> rename -> re-check -> marker write) and every attempt holds a flock on its own directory for its life (close-on-exec); a locked candidate is skipped untouched, an identity mismatch after rename puts the name back. Body transfers use curl --retry 0; the outer loop retries with exponential backoff (2 s to 60 s cap) and at least an integer Retry-After (curl -w %header{retry-after}, capped 300 s); a file fails after 8 consecutive no-progress attempts or 64 in total. Metadata GETs keep --retry 3 --retry-all-errors without a fixed delay. Tree listing follows Link rel=next to the end (max 500 pages; off-tree, unparseable, failed page or cap fails loudly). Resumed LFS files must match lfs.oid sha256 or restart; non-LFS partials restart. Disk check refuses when any file is unsized. formatSize picks the unit by the rounded value."
+    },
+    {
+      "id": "e9",
+      "type": "regression_verification",
+      "summary": "New deterministic tests: candidate locked by a separate open file description is neither adopted nor moved and becomes adoptable once released; the reviewer's interleaving (live adopter, stale interrupted marker, no registration in the other instance) leaves the live attempt in place; prepare blocks while another holder has the staging-root lock; backoff/Retry-After math; write-out parsing; Link next/prev/foreign/off-sha/garbled cases; resumed-file hash mismatch restarts; non-LFS partial restarts; no-progress and hard-cap attempt limits; fail-closed unsized disk check; formatSize boundaries. Cross-process locking was modelled with separate descriptors in one process, not with two real app instances.",
+      "status": "passed",
+      "scope": "Rust unit tests with temp dirs and stub transfers on the macOS host; frontend SSR tests",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib: 587 passed, 0 failed, 9 ignored",
+        "test:pnpm test:frontend: 49 passed, 0 failed"
+      ]
+    },
+    {
+      "id": "e10",
+      "type": "verification",
+      "summary": "Live network (temp models root, real curl): tree paging with 3-entry pages over hf-internal-testing/tiny-random-gpt2 (10 files, 4 pages) equals the unpaged listing and total (12512611 bytes); its LFS model.safetensors (453864 bytes) truncated to half by a failing fixture was kept, adopted, resumed with curl -C - from 226932 bytes and passed the lfs.oid sha256 check; config-no-model download, adoption and the 401 error path still pass; MiniMax-H3 tree total still 498474749563 bytes. make lint and pnpm build pass. One unrelated intermittent failure was seen once in services::support_bundle::verification_tests::correlation_manifest_and_verification_contract (untouched code; its /tmp fixture name is pid+nanos) and not investigated further.",
+      "status": "passed",
+      "scope": "Live HF metadata and small-repo transfers over the network; lint and build gates on the macOS host",
+      "evidence": [
+        "test:cargo test --locked --lib -- --ignored live_hf_download_smoke live_lfs_resume live_tree_paging: 3 passed",
+        "test:cargo test --locked --lib -- --ignored live_tree_total_for_multi_component_repo: 1 passed",
+        "command:make lint -> exit 0",
+        "command:pnpm build -> exit 0"
+      ]
+    },
+    {
+      "id": "e11",
+      "type": "completion_claim",
+      "summary": "Download errors are explicit; transfers retry with backoff and resume without curl discarding bytes; resumed LFS files are hash-verified; the tree listing is complete across pages; failed transfers keep their files and only one KubeMetal process can adopt an attempt; the hub labels the safetensors estimate and refuses downloads without room or with unknown sizes. Not verified: two real app instances racing; the running Tauri app UI; a multi-GB LFS resume through the CDN redirect; a real nearly-full volume; a repo with more than 1000 files at the default page size (paging was exercised with forced small pages); Retry-After from a real 429; Python unittest suites (python3 3.9); CI. Known gaps: abort/quit attempts stay in_progress and are never auto-resumed; kept attempts use disk until resumed or removed by hand; flock is advisory and binds only KubeMetal processes.",
+      "evidence": [
+        "e4",
+        "e5",
+        "e9",
+        "e10"
+      ]
+    },
+    {
+      "id": "e12",
       "type": "task_outcome",
-      "summary": "Code complete and verified at unit, live-network (small repo and metadata) and frontend SSR level; in-app observation, large-file CDN resume and CI pending.",
+      "summary": "Review nits fixed and verified at unit, live-network (small repos, metadata) and SSR level; multi-instance, in-app, large-file CDN resume and CI observation pending.",
       "state": "A"
     }
   ]

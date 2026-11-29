@@ -151,6 +151,37 @@ fn real_dir(path: &Path) -> Option<fs::Metadata> {
         .filter(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
+/// Advisory `flock` on a directory, released when dropped (the descriptor is
+/// close-on-exec, so curl children never inherit it). Locks belong to the open file
+/// description, so they exclude other processes *and* other opens in this process.
+pub(crate) struct DirLock(fs::File);
+
+impl DirLock {
+    /// `blocking=false` returns `Ok(None)` when another holder has it.
+    pub(crate) fn acquire(path: &Path, blocking: bool) -> io::Result<Option<Self>> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?;
+        let op = libc::LOCK_EX | if blocking { 0 } else { libc::LOCK_NB };
+        // SAFETY: file owns a live descriptor for the duration of the call.
+        if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), op) } == 0 {
+            return Ok(Some(Self(file)));
+        }
+        let error = io::Error::last_os_error();
+        if !blocking && error.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            return Ok(None);
+        }
+        Err(error)
+    }
+
+    /// Device/inode of the locked directory itself, independent of its current name.
+    fn identity(&self) -> io::Result<(u64, u64)> {
+        let metadata = self.0.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+}
+
 /// Why a download failed, and whether its partial payload was kept for the next run.
 #[derive(Debug)]
 pub(crate) struct DownloadFailure {
@@ -175,6 +206,8 @@ struct Attempt {
     destination: PathBuf,
     identity: AttemptIdentity,
     _registration: Registration,
+    /// D56: held for the attempt's whole life so no other process can adopt it.
+    _lock: DirLock,
 }
 
 impl Attempt {
@@ -233,12 +266,21 @@ impl Attempt {
                 write_marker(&staging, identity, STATE_IN_PROGRESS)
                     .map_err(|e| format!("Cannot record download attempt: {e}"))
             });
-        if let Err(error) = prepared {
-            // Nothing was transferred into this fresh attempt yet.
-            let _ = fs::remove_dir_all(&staging);
-            return Err(error);
-        }
+        let locked = prepared.and_then(|()| match DirLock::acquire(&staging, false) {
+            Ok(Some(lock)) => Ok(lock),
+            Ok(None) => Err("Download attempt is locked by another process".to_string()),
+            Err(e) => Err(format!("Cannot lock download attempt: {e}")),
+        });
+        let lock = match locked {
+            Ok(lock) => lock,
+            Err(error) => {
+                // Nothing was transferred into this fresh attempt yet.
+                let _ = fs::remove_dir_all(&staging);
+                return Err(error);
+            }
+        };
         Ok(Self {
+            _lock: lock,
             _registration: registration,
             staging,
             payload,
@@ -264,7 +306,11 @@ impl Attempt {
     /// Adoption is an optimization: any doubt about a candidate skips it (leaving it
     /// untouched) rather than failing the download.
     fn adopt(staging_root: &Path, destination: &Path, identity: &AttemptIdentity) -> Option<Self> {
-        let active: Vec<(u64, u64)> = ACTIVE_ATTEMPTS.lock().ok()?.values().copied().collect();
+        // D56: one adopter at a time across processes (e.g. `make dev` beside an
+        // installed app). Held across list -> lock candidate -> rename -> re-check ->
+        // marker write, so nobody else can observe a claimed attempt still `interrupted`.
+        let _root = DirLock::acquire(staging_root, true).ok()??;
+        let active = ACTIVE_ATTEMPTS.lock().ok()?.clone();
         let mut names: Vec<_> = fs::read_dir(staging_root)
             .ok()?
             .filter_map(|entry| entry.ok().map(|e| e.file_name()))
@@ -276,15 +322,26 @@ impl Attempt {
                 continue;
             };
             let id = (metadata.dev(), metadata.ino());
-            // Registered in this process: its transfer may still be running.
-            if active.contains(&id) {
+            // Registered in this process: its transfer may still be running. Match
+            // path *and* identity (as D53 does): a finished attempt's directory is
+            // removed just before its registration drops, so a bare inode can be stale
+            // and reused by an unrelated directory.
+            if active.get(&candidate) == Some(&id) {
+                continue;
+            }
+            // Locked: a live process (any instance) owns this attempt.
+            let Ok(Some(lock)) = DirLock::acquire(&candidate, false) else {
+                continue;
+            };
+            if lock.identity().ok() != Some(id) {
                 continue;
             }
             let Ok(marker) = read_marker(&candidate) else {
                 continue;
             };
-            // `in_progress` (crash/abort/still running elsewhere) is never adopted, and
-            // a different commit is left for the user: it cannot be mixed with this one.
+            // `in_progress` (crash/abort, or a writer that lost its lock while a curl
+            // child may live on) is never adopted, and a different commit is left for
+            // the user: it cannot be mixed with this one.
             if marker.state != STATE_INTERRUPTED
                 || marker.repo_id != identity.repo_id
                 || marker.revision != identity.revision
@@ -292,32 +349,30 @@ impl Attempt {
             {
                 continue;
             }
-            // Claim by exclusive rename: exactly one adopter (any process) can win, and the
-            // old name disappears, so no other adopter can see this attempt as interrupted.
             let Ok(claimed) = fresh_attempt_path(staging_root) else {
                 continue;
             };
             if rename_exclusive(&candidate, &claimed).is_err() {
                 continue;
             }
+            // The lock follows the directory, so its identity proves what moved.
             let moved = real_dir(&claimed).map(|m| (m.dev(), m.ino()));
-            let still_ours = moved == Some(id)
-                && read_marker(&claimed).is_ok_and(|m| {
-                    m.state == STATE_INTERRUPTED
-                        && m.repo_id == identity.repo_id
-                        && m.revision == identity.revision
-                });
-            if !still_ours {
-                // Renamed but not provably the attempt we inspected: leave it, never adopt.
+            if moved != Some(id) {
+                // Not provably the attempt we locked: put the name back, never adopt.
+                let _ = rename_exclusive(&claimed, &candidate);
                 continue;
             }
             let Ok((registration, _)) = register(&claimed) else {
+                let _ = rename_exclusive(&claimed, &candidate);
                 continue;
             };
             if write_marker(&claimed, identity, STATE_IN_PROGRESS).is_err() {
+                drop(registration);
+                let _ = rename_exclusive(&claimed, &candidate);
                 continue;
             }
             return Some(Self {
+                _lock: lock,
                 _registration: registration,
                 payload: claimed.join(PAYLOAD_DIR),
                 staging: claimed,
