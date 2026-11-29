@@ -1,3 +1,23 @@
+# D59: SeaweedFS 데이터는 PVC에 둔다. 예전에는 emptyDir이라 (1) 파드가 재생성되면 버킷이
+# 통째로 사라졌고 (2) colima에서는 노드 루트 디스크(19G, 여유 17G)를 썼다 — 16GB 모델
+# 하나가 노드를 디스크 압박으로 몰 수 있었다. colima의 local-path PVC는 데이터 디스크
+# (/var/lib/rancher, 98G)에 놓인다(2026-11-29 실측: `df`·`lsblk`).
+# storageClassName은 prefect-data와 같은 이유로 생략한다 — 기본 StorageClass를 따르고,
+# 기본 SC가 없는 클러스터는 render.sh의 STORAGE_CLASS가 주입한다(D26).
+# 50Gi는 16GB급 모델 2~3개 + MLflow 아티팩트 기준이다. local-path는 용량을 강제하지
+# 않으므로 colima에서는 요청값일 뿐이고, 실제 한계는 데이터 디스크 여유다.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: seaweedfs-data
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 50Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,6 +27,13 @@ metadata:
     app: seaweedfs
 spec:
   replicas: 1
+  # RWO PVC는 한 파드만 붙을 수 있다 — RollingUpdate는 새 파드가 볼륨을 못 잡아 멈춘다.
+  # rollingUpdate: null은 기존(RollingUpdate로 만들어진) Deployment에 apply할 때 서버가
+  # 채워 둔 rollingUpdate 값을 지우기 위한 것이다(없으면 "Forbidden: may not be specified
+  # when strategy type is Recreate").
+  strategy:
+    type: Recreate
+    rollingUpdate: null
   selector:
     matchLabels:
       app: seaweedfs
@@ -62,7 +89,7 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
-            # /data는 이미 쓰기 가능(emptyDir). 실측(docker run --read-only)해 보니
+            # /data는 PVC(D59, fsGroup 65532로 쓰기 가능). 실측(docker run --read-only)해 보니
             # gRPC 유닉스 소켓(/tmp/seaweedfs-*-grpc-*.sock)을 /tmp에도 쓴다 — 그래서
             # /tmp용 emptyDir을 별도로 추가한다(D38).
             readOnlyRootFilesystem: true
@@ -73,7 +100,8 @@ spec:
               mountPath: /tmp
       volumes:
         - name: seaweedfs-data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: seaweedfs-data
         - name: seaweedfs-tmp
           emptyDir: {}
 ---
