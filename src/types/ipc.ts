@@ -634,6 +634,58 @@ export interface CumetalStatus {
     truncated: boolean;
   } | null;
   doctor_error: string | null;
+  /** D58: DEVELOPER_DIR handed to the probe children; null = inherited (selected developer dir). */
+  developer_dir: string | null;
+}
+
+/** D58: guided CuMetal setup. Snake_case, same as the Rust serde output. */
+export type CumetalSetupStep = 'metal_toolchain' | 'cumetal_cli';
+export type CumetalSetupStepId = 'xcode' | CumetalSetupStep;
+export type CumetalSetupStepState = 'done' | 'pending' | 'blocked' | 'manual' | 'attention';
+
+export interface CumetalSetupStepStatus {
+  step: CumetalSetupStepId;
+  state: CumetalSetupStepState;
+  detail: string | null;
+}
+
+export interface CumetalSetupStatus {
+  xcode: {
+    app_path: string | null;
+    developer_dir: string | null;
+    selected_developer_dir: string | null;
+    selected_error: string | null;
+    developer_dir_override: string | null;
+  };
+  first_launch: {
+    state: 'ok' | 'needs_attention' | 'unknown' | 'not_applicable';
+    exit_code: number | null;
+    detail: string | null;
+  };
+  brew_path: string | null;
+  brew_error: string | null;
+  probe: CumetalStatus;
+  steps: CumetalSetupStepStatus[];
+  /** Copyable equivalents of the allowlisted commands (backend-derived, same DEVELOPER_DIR). */
+  manual_commands: { metal_toolchain: string[]; cumetal_cli: string[]; homebrew: string[] };
+}
+
+export type CumetalSetupJobState = 'running' | 'verified' | 'not_verified' | 'cancelled';
+
+export interface CumetalSetupJob {
+  id: number;
+  step: CumetalSetupStep;
+  state: CumetalSetupJobState;
+  lines: string[];
+  dropped_lines: number;
+  current_command: string | null;
+  exit_code: number | null;
+  error: string | null;
+  step_satisfied: boolean | null;
+  probe_detail: string | null;
+  final_status: CumetalSetupStatus | null;
+  started_at_unix: number;
+  finished_at_unix: number | null;
 }
 
 /** D51: CUDA smoke harness (clang registration/JIT path). Snake_case, same as the Rust serde output. */

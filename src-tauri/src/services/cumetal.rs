@@ -9,6 +9,8 @@
 //! D22: 프로브가 실패하면 기본값으로 메우지 않고 `None` + 사유를 남긴다. `available`은 metal·
 //! metallib·cumetal·cumetalc가 모두 발견되고 `cumetal doctor`가 성공했을 때만이다. 이 상태는
 //! NVIDIA 텔레메트리를 제공하지 않는다(업스트림 v0.6.0 "Important limits").
+//!
+//! D58: 탐지는 여전히 읽기 전용이다. 설치는 `setup` 모듈이 사용자의 명시적 버튼 클릭으로만 한다.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -64,6 +66,8 @@ pub struct CumetalStatus {
     /// doctor가 끝까지 실행됐을 때만 Some. 스폰 실패/타임아웃은 `doctor_error`.
     pub doctor: Option<DoctorResult>,
     pub doctor_error: Option<String>,
+    /// D58: 프로브 자식에게 준 `DEVELOPER_DIR`. None이면 상속(선택된 개발자 디렉터리)이다.
+    pub developer_dir: Option<String>,
 }
 
 pub(crate) enum RunOutcome {
@@ -84,7 +88,34 @@ pub(crate) trait CommandRunner {
 }
 
 /// 운영 구현: 모든 스폰은 `external_command`(D5)를 거친다.
-pub(crate) struct SystemRunner;
+///
+/// D58: `developer_dir`가 있으면 모든 자식에 `DEVELOPER_DIR`를 준다 — Xcode.app이 있는데
+/// `xcode-select`가 Command Line Tools를 가리킬 때 `sudo xcode-select -s` 대신 쓰는 경로다.
+/// None이면 환경을 건드리지 않는다(선택된 개발자 디렉터리 그대로).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SystemRunner {
+    pub developer_dir: Option<String>,
+}
+
+impl SystemRunner {
+    pub(crate) fn with_developer_dir(developer_dir: Option<String>) -> Self {
+        Self { developer_dir }
+    }
+
+    /// 스폰 직전 `Command`. 테스트가 실제 실행 없이 argv/env를 검사할 수 있게 분리했다.
+    pub(crate) fn command(
+        &self,
+        bin: &str,
+        args: &[&str],
+    ) -> Result<tokio::process::Command, String> {
+        let mut cmd = external_command(bin)?;
+        cmd.args(args);
+        if let Some(dir) = &self.developer_dir {
+            cmd.env("DEVELOPER_DIR", dir);
+        }
+        Ok(cmd)
+    }
+}
 
 impl CommandRunner for SystemRunner {
     fn resolve(&self, bin: &str) -> Result<PathBuf, String> {
@@ -92,12 +123,12 @@ impl CommandRunner for SystemRunner {
     }
 
     async fn run(&self, bin: &str, args: &[&str], timeout: Duration) -> RunOutcome {
-        let mut cmd = match external_command(bin) {
+        let mut cmd = match self.command(bin, args) {
             Ok(cmd) => cmd,
             Err(e) => return RunOutcome::SpawnFailed(e),
         };
         // 타임아웃으로 future가 drop되면 자식도 정리돼야 한다.
-        cmd.args(args).kill_on_drop(true);
+        cmd.kill_on_drop(true);
         match tokio::time::timeout(timeout, cmd.output()).await {
             Err(_) => RunOutcome::TimedOut,
             Ok(Err(e)) => RunOutcome::SpawnFailed(format!("failed to run '{bin}': {e}")),
@@ -274,14 +305,25 @@ pub(crate) async fn probe_with<R: CommandRunner>(runner: &R) -> CumetalStatus {
         version_error,
         doctor,
         doctor_error,
+        developer_dir: None,
     }
 }
 
+/// D50 + D58: Xcode.app이 있으면 `DEVELOPER_DIR`를 붙여 같은 프로브를 돌린다. 설치는 하지 않는다.
 pub async fn probe_cumetal() -> CumetalStatus {
-    probe_with(&SystemRunner).await
+    let xcode = setup::detect_xcode(&SystemRunner::default()).await;
+    probe_for(&xcode).await
+}
+
+pub(crate) async fn probe_for(xcode: &setup::XcodeDetection) -> CumetalStatus {
+    let dir = xcode.developer_dir_override.clone();
+    let mut status = probe_with(&SystemRunner::with_developer_dir(dir.clone())).await;
+    status.developer_dir = dir;
+    status
 }
 
 pub mod harness;
+pub mod setup;
 
 #[cfg(test)]
 mod tests;

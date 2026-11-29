@@ -278,8 +278,26 @@ pub(crate) trait StepRunner: Clone + Send + Sync + 'static {
 }
 
 /// 운영 구현: 모든 스폰은 `external_command_at`(D5 확장)을 거친다.
-#[derive(Clone)]
-pub(crate) struct SystemStepRunner;
+///
+/// D58: `developer_dir`가 있으면 모든 단계(특히 `xcrun clang++` 링크, CuMetal 런타임)에
+/// `DEVELOPER_DIR`를 준다. 단계별 `spec.env`가 같은 키를 주면 그쪽이 이긴다(뒤에 적용).
+#[derive(Clone, Default)]
+pub(crate) struct SystemStepRunner {
+    pub developer_dir: Option<String>,
+}
+
+impl SystemStepRunner {
+    pub(crate) fn command(&self, spec: &StepSpec) -> tokio::process::Command {
+        let mut cmd = external_command_at(&spec.program, spec.path_prefix.as_deref());
+        if let Some(dir) = &self.developer_dir {
+            cmd.env("DEVELOPER_DIR", dir);
+        }
+        cmd.args(&spec.args)
+            .current_dir(&spec.cwd)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)));
+        cmd
+    }
+}
 
 impl StepRunner for SystemStepRunner {
     fn resolve(&self, bin: &str) -> Result<PathBuf, String> {
@@ -287,12 +305,9 @@ impl StepRunner for SystemStepRunner {
     }
 
     async fn run(&self, spec: &StepSpec) -> RunOutcome {
-        let mut cmd = external_command_at(&spec.program, spec.path_prefix.as_deref());
+        let mut cmd = self.command(spec);
         // 타임아웃으로 future가 drop되면 자식도 정리돼야 한다.
-        cmd.args(&spec.args)
-            .current_dir(&spec.cwd)
-            .envs(spec.env.iter().map(|(k, v)| (k, v)))
-            .kill_on_drop(true);
+        cmd.kill_on_drop(true);
         match tokio::time::timeout(spec.timeout, cmd.output()).await {
             Err(_) => RunOutcome::TimedOut,
             Ok(Err(e)) => {

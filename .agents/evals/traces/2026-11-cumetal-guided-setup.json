@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-cumetal-guided-setup",
+  "task": "Guided, button-driven CuMetal setup (Xcode, Metal Toolchain, cumetal CLI) with an allowlist, no sudo, DEVELOPER_DIR instead of xcode-select, consent dialog and re-probe as the only success signal (D58)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/src/services/cumetal.rs",
+      "src-tauri/src/services/cumetal/setup.rs",
+      "src-tauri/src/services/cumetal/setup/tests.rs",
+      "src-tauri/src/services/cumetal/harness.rs",
+      "src-tauri/src/services/cumetal/harness/tests.rs",
+      "src-tauri/src/commands/cumetal.rs",
+      "src-tauri/src/lib.rs",
+      "src/components/mlx/CumetalCard.tsx",
+      "src/components/mlx/CumetalSetupPanel.tsx",
+      "src/lib/cumetalSetup.ts",
+      "src/hooks/useCumetal.ts",
+      "src/types/ipc.ts",
+      "src/i18n/translations.ts",
+      "tests/frontend/cumetal-setup.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-11-cumetal-guided-setup.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner asked for a guided CuMetal setup. New Tauri commands that spawn installers touching network and disk are a design change: D58 row plus seven IPC rows. Xcode itself stays a manual App Store install; sudo, xcode-select -s and xcodebuild -license accept are excluded. No capability change: the opener and dialog calls for links run Rust-side, and ask() is already allowed by dialog:default."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Development Mac has only Command Line Tools and no Xcode.app; xcrun cannot find metal; cumetal is not installed. xcrun honors DEVELOPER_DIR. A latent defect: the D50 probe used only the selected developer dir, so after an Xcode install with CLT still selected it would keep reporting metal as missing.",
+      "evidence": [
+        "command:xcode-select -p -> /Library/Developer/CommandLineTools",
+        "command:xcrun --find metal -> exit 72 unable to find utility",
+        "command:DEVELOPER_DIR=/nonexistent/Dev xcrun --find clang -> missing DEVELOPER_DIR path",
+        "command:xcodebuild -checkFirstLaunchStatus -> requires Xcode (CLT selected)"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "services::cumetal::setup derives three steps from probes, runs a fixed argv per SetupStep enum through external_command with DEVELOPER_DIR when Xcode exists but CLT is selected, allows one job at a time with process-group cancel and output capped to 200 lines, and reports verified only when the re-probe shows the step done. The D50 probe and D51 smoke use the same DEVELOPER_DIR. The panel confirms via the dialog plugin; ko/en strings; the card copy is amended; docs and the mistakes-log row are added."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Rust unit tests with a stub runner cover step derivation (no Xcode, Xcode without toolchain, toolchain without CLI, all present, brew missing, unlaunched Xcode), exact argv, the DEVELOPER_DIR env on setup, probe and smoke Commands, one-job rejection, cancel, output bounding, backend refusal of non-pending steps, and success only on a confirming re-probe. Frontend tests cover the step-view helper and ko/en key parity.",
+      "status": "passed",
+      "scope": "Unit tests with injected runners; process-group cancel and line streaming exercised with sleep/sh only",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib: 631 passed, 0 failed, 10 ignored",
+        "test:pnpm test:frontend: 81 passed, 0 failed",
+        "command:make lint: passed (fmt, clippy -D warnings, tsc, DESIGN.md lint, check_ipc_types)",
+        "command:pnpm build: passed"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Opt-in live read-only probe on this Mac: xcode pending, metal_toolchain blocked, cumetal_cli blocked, no DEVELOPER_DIR override. No setup job was started.",
+      "status": "passed",
+      "scope": "Read-only host probe (xcode-select -p, xcrun --find, path lookups)",
+      "evidence": [
+        "test:cargo test --lib live_setup_status -- --ignored: passed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Design and unit-level behavior are verified. Not verified: any real install (Metal Toolchain download, brew tap/trust/install), whether -downloadComponent needs privileges, what -checkFirstLaunchStatus returns for an unaccepted license, the panel in the running app, and the App Store/Xcode/brew.sh openers.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Ready for owner/IPC review; real-install verification needs a Mac with Xcode.",
+      "state": "A"
+    }
+  ]
+}

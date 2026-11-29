@@ -7,7 +7,11 @@ use commands::colima::{
     check_latest_airgap_versions, get_airgap_status, get_cluster_status, list_kubeconfig_contexts,
     start_cluster, stop_cluster, trigger_airgap_download, trigger_airgap_install,
 };
-use commands::cumetal::{get_cumetal_status, run_cumetal_smoke};
+use commands::cumetal::{
+    cancel_cumetal_setup_job, get_cumetal_setup_job, get_cumetal_setup_status, get_cumetal_status,
+    open_homebrew_page, open_xcode_app, open_xcode_store_page, run_cumetal_smoke,
+    start_cumetal_setup_step,
+};
 use commands::data_ingest::{
     get_ingest_status, list_ingested_datasets, run_data_ingest, DataIngestState,
 };
@@ -87,6 +91,7 @@ pub fn run() {
         .manage(PrefectState::default())
         .manage(RagState::default())
         .manage(DataIngestState::default())
+        .manage(services::cumetal::setup::CumetalSetupState::default())
         .setup(|app| {
             crate::services::mlx_lifecycle::wake::spawn_heartbeat(app.handle().clone());
             update_menu::setup(app);
@@ -145,6 +150,13 @@ pub fn run() {
             create_sample_training_dataset,
             get_cumetal_status,
             run_cumetal_smoke,
+            get_cumetal_setup_status,
+            open_xcode_store_page,
+            open_xcode_app,
+            open_homebrew_page,
+            start_cumetal_setup_step,
+            get_cumetal_setup_job,
+            cancel_cumetal_setup_job,
             terminate_orphaned_mlx_process,
             get_local_inference_status,
             probe_local_inference_runtime,
