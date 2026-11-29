@@ -178,11 +178,13 @@ EOF
   fi
 
   if [ -n "$STORAGE_CLASS" ]; then
-    log "Prefect PVC storageClassName -> ${STORAGE_CLASS}"
+    # 스택의 모든 PVC에 같은 StorageClass를 준다(prefect-data, seaweedfs-data — D59).
+    # 이름을 고르지 않고 kind로 고른다: PVC가 늘 때 이 목록을 잊어 하나만 Pending으로
+    # 남는 일을 막는다.
+    log "PVC storageClassName -> ${STORAGE_CLASS}"
     cat <<EOF
   - target:
       kind: PersistentVolumeClaim
-      name: prefect-data
     patch: |-
       - op: add
         path: /spec/storageClassName

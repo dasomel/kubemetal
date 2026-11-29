@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-seaweedfs-pvc",
+  "task": "Move SeaweedFS data from an emptyDir on the node root disk to a PVC (D59)",
+  "changeContext": {
+    "paths": [
+      "scripts/k8s/**",
+      "scripts/k8s/seaweedfs-deployment.yaml",
+      "scripts/k8s/render.sh",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-11-seaweedfs-pvc.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner approved moving SeaweedFS storage to a dedicated volume after the upload failure. Scope: PVC seaweedfs-data, Recreate strategy, render.sh storage-class patch for all PVCs, D59. No app code change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "On the owner colima node the emptyDir was on the 19G root disk with 17G free, while local-path PVCs are on the 98G data disk; a 16GB model would nearly fill the root disk and any pod recreation wiped the buckets.",
+      "evidence": [
+        "command:colima ssh df -h / /var/lib/rancher -> /dev/root 19G 17G avail; /dev/vdb1 98G 80G avail",
+        "command:kubectl exec deploy/seaweedfs df -h /data -> /dev/root 18.3G"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "seaweedfs-deployment.yaml adds PVC seaweedfs-data (RWO, 50Gi, default StorageClass), mounts it at /data and uses strategy Recreate with rollingUpdate: null. render.sh patches storageClassName on every PVC by kind."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Rendered manifests pass a server-side dry-run against the live colima cluster: PVC created, seaweedfs Deployment configured with the Recreate strategy accepted. --storage-class patches both PVCs.",
+      "status": "passed",
+      "scope": "render.sh output and kubectl apply --dry-run=server on the owner colima k3s",
+      "evidence": [
+        "command:render.sh --namespace default --keep-bridge | kubectl apply --dry-run=server -> persistentvolumeclaim/seaweedfs-data created, deployment.apps/seaweedfs configured",
+        "command:render.sh --storage-class foo | grep -c storageClassName: foo -> 2"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Rust lib tests (including the GOMEMLIMIT-below-limit manifest test) and make lint pass.",
+      "status": "passed",
+      "scope": "cargo test --lib and make lint on the macOS host",
+      "evidence": [
+        "test:cargo test --locked --lib: passed",
+        "ci:make-lint-exit-0"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The manifest change is validated by server dry-run. The live apply and a real multi-GB upload onto the PVC are done after merge and reported separately; not covered by this commit: migration of old emptyDir data (none), and external-cluster provisioning.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Manifest ready; live apply follows.",
+      "state": "A"
+    }
+  ]
+}
