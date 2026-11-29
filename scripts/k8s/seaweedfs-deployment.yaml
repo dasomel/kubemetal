@@ -36,6 +36,14 @@ spec:
             - -dir=/data
             - -s3
             - -filer
+          # Go 런타임은 컨테이너 메모리 한도를 모른다 — GC가 힙을 한도 너머로 키워 대용량 업로드
+          # 중 OOMKilled됐다(실측 2026-11-29: limits 512Mi에서 120MB S3 PUT 한 번에 종료, 한도를
+          # 3Gi로 풀면 120MB/400MB/1GB 업로드의 cgroup peak가 660/1128/1739Mi).
+          # GOMEMLIMIT=384MiB를 주면 같은 512Mi 한도에서 5.35GB PUT이 200으로 끝났다
+          # (peak 514Mi, 재시작 0). limits를 바꾸면 이 값도 함께 바꾼다(한도의 약 75%).
+          env:
+            - name: GOMEMLIMIT
+              value: 384MiB
           ports:
             - containerPort: 8333
             - containerPort: 8888

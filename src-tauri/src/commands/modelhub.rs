@@ -761,24 +761,14 @@ pub async fn upload_model_to_storage(repo_id: String) -> Result<String, String> 
             rel_to_url_path(&safe_rel_path)
         );
         let out = external_command("curl")?
-            .args([
-                "-s",
-                "-o",
-                "/dev/null",
-                "-w",
-                "%{http_code}",
-                "-X",
-                "PUT",
-                "--data-binary",
-            ])
-            .arg(format!("@{}", abs.display()))
+            .args(UPLOAD_CURL_ARGS)
+            .arg(&abs)
             .arg(&url)
             .output()
             .await
             .map_err(|e| format!("curl execution failed ({rel_str}): {e}"))?;
-        let code = String::from_utf8_lossy(&out.stdout).to_string();
-        if !code.starts_with('2') {
-            return Err(format!("{rel_str} upload failed (HTTP {code})"));
+        if let Some(reason) = upload_failure(out.status.code(), &out.stdout, &out.stderr) {
+            return Err(format!("{rel_str} upload failed ({reason})"));
         }
     }
 
@@ -786,6 +776,40 @@ pub async fn upload_model_to_storage(repo_id: String) -> Result<String, String> 
         "{repo_id} ({} files) uploaded to SeaweedFS models bucket.",
         files.len()
     ))
+}
+
+/// curl argv for one S3 PUT; the file path and the URL follow. `-T` streams the file from
+/// disk. `--data-binary @file` reads the whole file into memory first: on a 5.35 GB
+/// safetensors shard curl died with "option --data-binary: out of memory" before sending
+/// anything, and with `-s` alone that left an empty HTTP code (measured 2026-11-29).
+/// `-sS` keeps curl's own error text.
+const UPLOAD_CURL_ARGS: [&str; 6] = ["-sS", "-o", "/dev/null", "-w", "%{http_code}", "-T"];
+
+/// `None` when the PUT succeeded (curl exit 0 and a 2xx status). Otherwise a reason that
+/// is never empty: the HTTP status when there is one, curl's exit code and its stderr.
+fn upload_failure(exit_code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Option<String> {
+    let code = String::from_utf8_lossy(stdout).trim().to_string();
+    if exit_code == Some(0) && code.starts_with('2') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if !code.is_empty() && code != "000" {
+        parts.push(format!("HTTP {code}"));
+    }
+    match exit_code {
+        Some(0) => {}
+        Some(n) => parts.push(format!("curl exit {n}")),
+        None => parts.push("curl terminated by a signal".to_string()),
+    }
+    let detail = String::from_utf8_lossy(stderr);
+    let detail = detail.trim();
+    if !detail.is_empty() {
+        parts.push(detail.chars().take(300).collect());
+    }
+    if parts.is_empty() {
+        parts.push("no HTTP status and no curl error output".to_string());
+    }
+    Some(parts.join("; "))
 }
 
 fn list_repo_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -919,6 +943,96 @@ pub async fn list_registered_models() -> Result<Vec<RegisteredModel>, String> {
 
 #[cfg(test)]
 mod tests {
+    /// SeaweedFS is a Go process: without GOMEMLIMIT below the container limit, the GC lets
+    /// the heap pass the limit during a large upload and the pod is OOMKilled (measured
+    /// 2026-11-29). The two numbers live in one manifest; fail if they drift apart.
+    #[test]
+    fn seaweedfs_gomemlimit_stays_below_its_memory_limit() {
+        const MANIFEST: &str = include_str!("../../../scripts/k8s/seaweedfs-deployment.yaml");
+        let mib = |marker: &str, suffix: &str| -> u64 {
+            let line = MANIFEST
+                .lines()
+                .map(str::trim)
+                .find(|l| l.starts_with(marker) && l.ends_with(suffix))
+                .unwrap_or_else(|| {
+                    panic!("no `{marker} …{suffix}` line in seaweedfs-deployment.yaml")
+                });
+            line[marker.len()..line.len() - suffix.len()]
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        let gomemlimit = mib("value:", "MiB");
+        let limits = MANIFEST.split("limits:").nth(1).expect("limits block");
+        let limit: u64 = limits
+            .lines()
+            .map(str::trim)
+            .find_map(|l| {
+                l.strip_prefix("memory:")?
+                    .trim()
+                    .strip_suffix("Mi")?
+                    .parse()
+                    .ok()
+            })
+            .expect("memory limit in Mi");
+        assert!(MANIFEST.contains("- name: GOMEMLIMIT"));
+        assert!(
+            gomemlimit < limit,
+            "GOMEMLIMIT {gomemlimit}MiB must be below the {limit}Mi limit"
+        );
+        assert!(
+            gomemlimit * 10 >= limit * 6,
+            "GOMEMLIMIT {gomemlimit}MiB is needlessly far below {limit}Mi"
+        );
+    }
+
+    #[test]
+    fn upload_streams_the_file_instead_of_loading_it_into_memory() {
+        assert!(super::UPLOAD_CURL_ARGS.contains(&"-T"));
+        assert_eq!(
+            super::UPLOAD_CURL_ARGS.last(),
+            Some(&"-T"),
+            "the file path must follow -T"
+        );
+        assert!(!super::UPLOAD_CURL_ARGS
+            .iter()
+            .any(|a| a.starts_with("--data")));
+        assert!(super::UPLOAD_CURL_ARGS.contains(&"-sS"));
+    }
+
+    #[test]
+    fn upload_failure_reason_is_never_empty() {
+        use super::upload_failure;
+        assert_eq!(upload_failure(Some(0), b"200", b""), None);
+        assert_eq!(upload_failure(Some(0), b"201", b""), None);
+        // The owner's failure: curl ran out of memory before sending, so no HTTP code at all.
+        let oom =
+            upload_failure(Some(2), b"", b"curl: option --data-binary: out of memory").unwrap();
+        assert!(
+            oom.contains("curl exit 2") && oom.contains("out of memory"),
+            "{oom}"
+        );
+        let reset = upload_failure(
+            Some(56),
+            b"100",
+            b"curl: (56) Recv failure: Connection reset by peer",
+        )
+        .unwrap();
+        assert!(
+            reset.contains("HTTP 100") && reset.contains("curl exit 56"),
+            "{reset}"
+        );
+        assert_eq!(
+            upload_failure(Some(0), b"403", b"").as_deref(),
+            Some("HTTP 403")
+        );
+        assert!(!upload_failure(None, b"", b"").unwrap().is_empty());
+        assert!(!upload_failure(Some(0), b"", b"").unwrap().is_empty());
+        assert!(!upload_failure(Some(7), b"000", b"")
+            .unwrap()
+            .contains("HTTP 000"));
+    }
+
     use super::*;
 
     #[test]
