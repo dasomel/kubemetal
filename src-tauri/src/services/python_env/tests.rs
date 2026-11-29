@@ -426,7 +426,7 @@ async fn rebuild_swaps_in_the_new_venv_and_keeps_one_backup() {
         "the venv must be created by the selected interpreter: {calls}"
     );
     assert!(
-        calls.contains("-m pip install -U mlx-lm mlx-vlm[train]"),
+        calls.contains("-m pip install -U mlx-lm mlx-vlm[train]>=0.8.1"),
         "{calls}"
     );
     std::fs::remove_dir_all(root).unwrap();

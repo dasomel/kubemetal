@@ -22,8 +22,10 @@ pub const MIN_PYTHON: (u32, u32) = (3, 11);
 /// still probed and still has to meet [`MIN_PYTHON`]; a bad value is an error, never a fallback.
 pub const PYTHON_OVERRIDE_ENV: &str = "KUBEMETAL_PYTHON";
 
-/// Same list `setup_mlx_env` has always installed (D15/D29).
-pub const PACKAGES: [&str; 2] = ["mlx-lm", "mlx-vlm[train]"];
+/// Same list `setup_mlx_env` has always installed (D15/D29). mlx-vlm has a lower bound:
+/// VLM fine-tuning calls `mlx_vlm.train --progress-file`, measured on 0.8.1 (D29 amendment
+/// 2026-11-30); older releases ship only `mlx_vlm.lora`, so pip must not settle on one.
+pub const PACKAGES: [&str; 2] = ["mlx-lm", "mlx-vlm[train]>=0.8.1"];
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const VENV_TIMEOUT: Duration = Duration::from_secs(180);

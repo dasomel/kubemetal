@@ -100,5 +100,88 @@ class FineTuneStartupTests(unittest.TestCase):
         self.assertEqual(events[-1], {"type": "error", "message": "training failed"})
 
 
+# Records in the shape mlx_vlm.train 0.8.1 writes to --progress-file (measured 2026-11-30,
+# trimmed to the keys the wrapper reads plus one it ignores).
+VLM_PROGRESS = [
+    {"event": "start", "task": "vlm", "algorithm": "sft", "iters": 2, "adapter_file": "x"},
+    {"event": "train", "iteration": 1, "train_loss": 22.87, "learning_rate": 1e-4},
+    {"event": "validation", "iteration": 2, "val_loss": 3.5},
+    {"event": "train", "iteration": 2, "train_loss": None},  # divergent loss is written as null
+    {"event": "train", "iteration": 2, "train_loss": 19.96},
+    {"event": "end", "iteration": 2, "train_loss": 19.96},
+]
+
+
+class VlmTrainTests(unittest.TestCase):
+    def run_vlm(self, records, returncode=0, stderr=b"", train_vision=False, partial_tail=b""):
+        reporter = Mock()
+        output = io.StringIO()
+        seen = {}
+
+        def spawn(cmd, **streams):
+            seen["cmd"] = cmd
+            progress = Path(cmd[cmd.index("--progress-file") + 1])
+            seen["progress_dir"] = progress.parent
+            payload = "".join(json.dumps(r) + "\n" for r in records).encode() + partial_tail
+            progress.write_bytes(b"{not json}\n" + payload)
+            streams["stderr"].write(stderr)
+            streams["stderr"].flush()
+            return Mock(returncode=returncode, poll=Mock(return_value=returncode))
+        argv = ["finetune_wrapper.py", "--model", "m", "--data", "d", "--iters", "2",
+                "--batch-size", "1", "--learning-rate", "0.0001", "--adapter-name", "a",
+                "--runtime", "mlx-vlm"] + (["--train-vision"] if train_vision else [])
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(sys, "argv", argv + ["--output-dir", out]), \
+                patch.object(finetune_wrapper, "MlflowReporter", return_value=reporter), \
+                patch.object(finetune_wrapper, "vlm_train_unavailable", return_value=None), \
+                patch.object(finetune_wrapper.subprocess, "Popen", side_effect=spawn), \
+                patch.object(sys, "stdout", output):
+            result = finetune_wrapper.main()
+            self.assertEqual(list(Path(out).iterdir()), [], "nothing but the trainer writes out/")
+        self.assertFalse(seen["progress_dir"].exists(), "the private progress dir is removed")
+        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        return result, seen["cmd"], events, reporter, out
+
+    def test_argv_uses_mlx_vlm_train_flags(self):
+        _, cmd, _, _, out = self.run_vlm(VLM_PROGRESS)
+        self.assertEqual(cmd[1:4], ["-u", "-m", "mlx_vlm.train"])
+        flag = lambda name: cmd[cmd.index(name) + 1]  # noqa: E731
+        self.assertEqual(flag("--model"), "m")
+        self.assertEqual(flag("--data"), "d")
+        self.assertEqual(flag("--output-path"), out)
+        self.assertEqual(flag("--steps-per-report"), "1")
+        self.assertEqual(flag("--steps-per-save"), "3")  # iters + 1: no numbered copies
+        for absent in ["--dataset", "--adapter-path", "--resume-adapter-file", "--train-vision"]:
+            self.assertNotIn(absent, cmd)
+        _, cmd, _, _, _ = self.run_vlm(VLM_PROGRESS, train_vision=True)
+        self.assertEqual(cmd[-1], "--train-vision")
+
+    def test_progress_records_become_the_same_events_as_mlx_lm(self):
+        result, _, events, reporter, out = self.run_vlm(VLM_PROGRESS, partial_tail=b'{"event": "tr')
+        self.assertEqual(result, 0)
+        self.assertEqual(events, [
+            {"type": "progress", "iter": 1, "train_loss": 22.87},
+            {"type": "progress", "iter": 2, "train_loss": 19.96},
+            {"type": "done", "adapter_path": out, "last_loss": 19.96},
+        ])
+        self.assertEqual([c.args for c in reporter.log_metric.call_args_list],
+                         [("train_loss", 22.87), ("val_loss", 3.5), ("train_loss", 19.96)])
+        reporter.end_run.assert_called_once_with("FINISHED")
+
+    def test_missing_end_record_warns_before_done(self):
+        _, _, events, _, _ = self.run_vlm(VLM_PROGRESS[:2])
+        self.assertEqual([e["type"] for e in events], ["progress", "warning", "done"])
+
+    def test_child_failure_reports_stderr_without_tqdm_redraws(self):
+        stderr = (b"Training:   0%|          | 0/2 [00:00<?, ?it/s]\r"
+                  b"Training:  50%|#####     | 1/2 [00:01<00:01, loss=2.0]\n"
+                  b"Traceback (most recent call last):\nValueError: Media file does not exist: x.png\n")
+        result, _, events, reporter, _ = self.run_vlm(VLM_PROGRESS[:2], returncode=1, stderr=stderr)
+        self.assertEqual(result, 1)
+        self.assertEqual(events[-1], {"type": "error", "message":
+                         "Traceback (most recent call last):\nValueError: Media file does not exist: x.png"})
+        reporter.end_run.assert_called_once_with("FAILED")
+
+
 if __name__ == "__main__":
     unittest.main()

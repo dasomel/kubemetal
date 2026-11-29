@@ -68,7 +68,7 @@ test('the sample button is offered only for a missing default path', () => {
   assert.equal(shouldOfferSampleDataset(result('missing_files'), DEFAULT_DATASET_PATH, 'mlx-lm'), false);
   assert.equal(shouldOfferSampleDataset(result('ok'), DEFAULT_DATASET_PATH, 'mlx-lm'), false);
   assert.equal(shouldOfferSampleDataset({ kind: 'error', error: 'x' }, DEFAULT_DATASET_PATH, 'mlx-lm'), false);
-  // The sample is text-only; mlx_vlm.lora needs messages/images columns, so never offer it there.
+  // The sample is text-only (no images), so it is never offered under the vision runtime.
   assert.equal(shouldOfferSampleDataset(result('not_found'), DEFAULT_DATASET_PATH, 'mlx-vlm'), false);
 });
 

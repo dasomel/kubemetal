@@ -103,7 +103,7 @@ Copyright: Prince Canuma and mlx-vlm contributors
 License: MIT
 Role in KubeMetal: the vision MLX runtime (D29) — same host-process model as
 mlx-lm, used for VLM fine-tuning/serving (`mlx_vlm.server`,
-`mlx_vlm.lora`).
+`mlx_vlm.train`).
 
 ================================================================================
 kubectl

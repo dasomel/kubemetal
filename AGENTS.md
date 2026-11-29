@@ -94,8 +94,10 @@ forwards die with their parent.
   `docs/archive/`.
 - **Two MLX runtimes (D29)**: mlx-lm (text) and mlx-vlm (vision), one venv, default
   mlx-lm. Both servers get `--host 127.0.0.1` explicitly — mlx_vlm.server defaults to
-  0.0.0.0. In `mlx_vlm.lora`, `--adapter-path` means *resume*, not output — output is
-  `--output-path`, and its adapter_config.json has no `model` key. `--train-vision`
+  0.0.0.0. VLM training is `mlx_vlm.train` (mlx-vlm 0.8.1; `mlx_vlm.lora` is gone):
+  `--adapter-path` means *resume*, not output — output is `--output-path`; a local dir
+  goes in `--data` (`--dataset` is a Hub id); progress comes from `--progress-file`, not
+  stdout; adapter_config.json has no `model` key. `--train-vision`
   needs a non-quantized (bf16) model — 4-bit dies on `QuantizedMatmul::vjp`.
 - colima is not reentrant — one lifecycle op at a time, and never above the D4 profile.
 
