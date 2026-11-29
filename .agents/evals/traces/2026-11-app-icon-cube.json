@@ -1,0 +1,80 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-app-icon-cube",
+  "task": "Replace the \"KM\" lettermark with a designed app icon (isometric metal cube) in the bundle, sidebar and favicon",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/icons/source/kubemetal-icon.svg",
+      "src-tauri/icons/icon.icns",
+      "src-tauri/icons/icon.ico",
+      "src-tauri/icons/icon.png",
+      "src-tauri/icons/32x32.png",
+      "src-tauri/icons/128x128.png",
+      "src-tauri/icons/128x128@2x.png",
+      "src/components/layout/BrandMark.tsx",
+      "src/components/layout/Sidebar.tsx",
+      "public/favicon.svg",
+      "index.html",
+      ".agents/evals/traces/2026-11-app-icon-cube.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner asked for a real icon because the app shows only the letters KM. Scope: icon master SVG, the six bundle icon files, a BrandMark component replacing the KM text in the sidebar, and a favicon. No behavior change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "The app icon and the sidebar logo were a violet tile with the letters KM.",
+      "evidence": [
+        "command:view src-tauri/icons/icon.png -> white KM letters on a violet squircle"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "New master SVG: an isometric cube of stacked plates with a lit top face on the same Silicon Violet squircle. Bundle files regenerated with the Tauri CLI from the SVG; BrandMark.tsx draws the same geometry in the sidebar; public/favicon.svg replaces the missing vite.svg reference."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Rendered icon.png and 32x32.png were inspected by eye; the icns unpacks into the full 10-image iconset; a release bundle carries the same icns.",
+      "status": "passed",
+      "scope": "Generated icon files and a local release bundle",
+      "evidence": [
+        "command:iconutil -c iconset icon.icns -> 10 images",
+        "command:cmp bundle Contents/Resources/icon.icns src-tauri/icons/icon.icns -> identical"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Frontend tests, make lint and the app bundle build pass.",
+      "status": "passed",
+      "scope": "pnpm test:frontend, make lint, tauri build --bundles app on the macOS host",
+      "evidence": [
+        "test:pnpm test:frontend: 88 passed",
+        "ci:make-lint-exit-0"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The icon files are verified by rendering and bundling. The sidebar mark and the Dock icon were not observed in the running app.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Icon ready; in-app appearance to be confirmed by the owner.",
+      "state": "A"
+    }
+  ]
+}
