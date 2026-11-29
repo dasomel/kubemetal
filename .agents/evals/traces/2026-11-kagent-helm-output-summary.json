@@ -1,0 +1,69 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-11-kagent-helm-output-summary",
+  "task": "Shorten the kagent helm result message that filled the screen with the chart NOTES",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/kagent.rs",
+      ".agents/evals/traces/2026-11-kagent-helm-output-summary.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner reported the kagent model-config result message is too long and fills the screen. Scope: the result strings of install_kagent and configure_kagent_model; no helm invocation change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Both commands returned helm stdout verbatim, which includes the chart NOTES (about 60 lines, with port-forward advice for 8080 that contradicts the app kagent UI port 8090).",
+      "evidence": [
+        "command:owner-pasted configure_kagent_model result -> full kagent chart NOTES after \"returned:\""
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "summarize_helm_output keeps only the Release line and the STATUS, REVISION, NAMESPACE and LAST DEPLOYED fields helm printed before NOTES, joined on one line; unexpected output falls back to a bounded verbatim excerpt."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Unit tests use the owner-reported output shape and assert the one-line summary, that NOTES content is dropped, and the bounded fallback.",
+      "status": "passed",
+      "scope": "Rust unit tests for summarize_helm_output",
+      "evidence": [
+        "test:cargo test --locked --lib helm_output: 2 passed"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Full Rust lib tests and make lint pass.",
+      "status": "passed",
+      "scope": "cargo test --lib and make lint on the macOS host",
+      "evidence": [
+        "test:cargo test --locked --lib: passed",
+        "ci:make-lint-exit-0"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The message is shortened at the source and unit-tested. Not observed in the running app; no real helm upgrade was run for this change.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Ready; in-app appearance to be confirmed by the owner.",
+      "state": "A"
+    }
+  ]
+}

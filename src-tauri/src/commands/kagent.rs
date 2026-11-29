@@ -428,7 +428,10 @@ pub async fn install_kagent(
 
     // helm이 실제로 출력한 내용만 인용한다 — 파드가 떴는지는 여기서 알 수 없으므로
     // "설치 완료"를 단정하지 않는다(D22). 실제 상태는 get_kagent_diagnostics 재조회로 확인.
-    let res = format!("helm upgrade --install kagent [{target_ctx}] returned: {stdout}");
+    let res = format!(
+        "helm upgrade --install kagent [{target_ctx}] returned: {}",
+        summarize_helm_output(&stdout)
+    );
     guard.complete(res.clone());
     Ok(res)
 }
@@ -685,13 +688,69 @@ pub async fn configure_kagent_model(
     // 단정하지 않고, 실제 반영 여부는 get_kagent_model_status 재조회로 확인한다.
     Ok(format!(
         "helm upgrade kagent (model config) [{}] returned: {}. Reachability not verified — re-check status.",
-        target.context, stdout
+        target.context,
+        summarize_helm_output(&stdout)
     ))
+}
+
+/// helm prints the chart's whole NOTES (about 60 lines for kagent) after an upgrade; shown
+/// verbatim it filled the screen, and its port-forward advice (8080) contradicts the app's
+/// own kagent UI port (8090, D1). Keep only the facts helm itself reported — the release
+/// line and the STATUS / REVISION / NAMESPACE / LAST DEPLOYED fields — quoted, not
+/// rephrased (D22). If none of those lines exist, the output is not the shape we expect:
+/// return a bounded excerpt of what helm really printed instead of inventing a summary.
+fn summarize_helm_output(stdout: &str) -> String {
+    const FIELDS: [&str; 4] = ["STATUS:", "REVISION:", "NAMESPACE:", "LAST DEPLOYED:"];
+    const EXCERPT_CHARS: usize = 300;
+    let mut parts: Vec<&str> = Vec::new();
+    for line in stdout.lines().map(str::trim) {
+        // NOTES starts the chart's free text; nothing after it is a helm status field.
+        if line.starts_with("NOTES:") {
+            break;
+        }
+        if line.starts_with("Release \"") || FIELDS.iter().any(|f| line.starts_with(f)) {
+            parts.push(line);
+        }
+    }
+    if parts.is_empty() {
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() {
+            return "(helm printed no output)".to_string();
+        }
+        let excerpt: String = trimmed.chars().take(EXCERPT_CHARS).collect();
+        return if trimmed.chars().count() > EXCERPT_CHARS {
+            format!("{excerpt}…")
+        } else {
+            excerpt
+        };
+    }
+    parts.join(" · ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helm_output_is_reduced_to_the_fields_helm_reported() {
+        let out = "Pulled: ghcr.io/kagent-dev/kagent/helm/kagent:0.9.12\nDigest: sha256:ec0d\nRelease \"kagent\" has been upgraded. Happy Helming!\nNAME: kagent\nLAST DEPLOYED: Mon Nov 30 01:13:26 2026\nNAMESPACE: kagent\nSTATUS: deployed\nREVISION: 2\nDESCRIPTION: Upgrade complete\nTEST SUITE: None\nNOTES:\n####\nkubectl -n kagent port-forward service/kagent-ui 8080:8080\nSTATUS: not a real field, it is inside NOTES\n";
+        let summary = summarize_helm_output(out);
+        assert_eq!(
+            summary,
+            "Release \"kagent\" has been upgraded. Happy Helming! · LAST DEPLOYED: Mon Nov 30 01:13:26 2026 · NAMESPACE: kagent · STATUS: deployed · REVISION: 2"
+        );
+        assert!(!summary.contains("8080") && !summary.contains('\n'));
+    }
+
+    #[test]
+    fn unexpected_helm_output_is_quoted_and_bounded_not_invented() {
+        assert_eq!(summarize_helm_output("  \n"), "(helm printed no output)");
+        assert_eq!(summarize_helm_output("something else\n"), "something else");
+        let long = "x".repeat(1000);
+        let s = summarize_helm_output(&long);
+        assert_eq!(s.chars().count(), 301);
+        assert!(s.ends_with('…'));
+    }
 
     /// 차트의 `modelconfig-secret.yaml`은 `if and $model.apiKeySecretRef $model.apiKey`로
     /// 가드돼 있고 차트 기본 values는 `apiKey`를 주지 않는다. 그래서 우리 values가 이 값을
