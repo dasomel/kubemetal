@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { confirm } from '@tauri-apps/plugin-dialog';
+import { confirm } from '../../lib/dialog';
 import { Rocket, Loader2, Play, Square, ArrowUpRight, AlertTriangle, RotateCcw } from 'lucide-react';
 import type { LocalModel, MlxServingState, MlxRuntime, ServingStatus } from '../../types/ipc';
 import { ModelChatPlayground } from './ModelChatPlayground';

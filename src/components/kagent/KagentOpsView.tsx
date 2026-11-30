@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
-import { message } from '@tauri-apps/plugin-dialog';
+import { message } from '../../lib/dialog';
 import {
   AlertTriangle,
   ArrowUpRight,

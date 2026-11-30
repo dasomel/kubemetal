@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ask, message } from '@tauri-apps/plugin-dialog';
+import { ask, message } from './dialog';
 import type { OperationSummary } from '../types/ipc';
 
 type TranslateFn = (key: string, params?: Record<string, string | number>) => string;

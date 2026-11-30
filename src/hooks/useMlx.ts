@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { isTrainingActive } from '../lib/trainingStatus';
 import { invoke } from '@tauri-apps/api/core';
-import { confirm, message } from '@tauri-apps/plugin-dialog';
+import { confirm, message } from '../lib/dialog';
 import type {
   MlxEnvStatus,
   MlxStatus,

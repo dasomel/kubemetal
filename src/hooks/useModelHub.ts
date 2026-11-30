@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { message } from '@tauri-apps/plugin-dialog';
+import { message } from '../lib/dialog';
 import type { HfModel, DownloadStatus, LocalModel, ModelDownloadStaging } from '../types/ipc';
 import { createStagingReader } from '../lib/modelDownloadStaging';
 import type { StagingSnapshot } from '../lib/modelDownloadStaging';

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { message } from '@tauri-apps/plugin-dialog';
+import { message } from '../lib/dialog';
 import type { PrefectStatus, EvalMetric } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
 

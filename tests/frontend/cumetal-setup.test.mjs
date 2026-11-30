@@ -113,7 +113,7 @@ test('card copy stays truthful: detection read-only, installs only on a button p
   assert.ok(!en.includes('does not install, compile or run anything.'), 'old absolute claim must be gone');
   // The panel confirms through the dialog plugin, never alert().
   const panel = src('components/mlx/CumetalSetupPanel.tsx');
-  assert.ok(panel.includes("from '@tauri-apps/plugin-dialog'") && panel.includes('await ask('));
+  assert.ok(panel.includes("from '../../lib/dialog'") && panel.includes('await ask('));
   assert.ok(!/\balert\(/.test(panel));
 });
 
