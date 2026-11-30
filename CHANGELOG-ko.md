@@ -4,6 +4,17 @@
 
 이 형식은 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)를 따르며, 이 프로젝트는 [유의적 버전](https://semver.org/lang/ko/spec/v2.0.0.html)을 준수합니다.
 
+## [0.3.7] - 2026-11-30
+
+### 변경
+
+- 새 앱 아이콘: Dock·사이드바·탭 아이콘의 "KM" 글자를 금속판을 쌓은 큐브 모양으로 바꿨습니다.
+- kagent 설치와 모델 연결 결과를 Helm 출력 전체 대신 릴리스 상태와 리비전이 담긴 한 줄로 보여 줍니다.
+
+### 수정
+
+- 긴 결과·오류 메시지 때문에 앱이 멈춘 것처럼 되던 문제를 고쳤습니다. kagent 모델 연결 결과가 화면보다 긴 대화상자로 떠서 확인 버튼을 누를 수 없었고, 다른 곳도 클릭되지 않았습니다. 이제 대화상자 글 길이를 제한하고 잘린 양을 표시합니다.
+
 ## [0.3.6] - 2026-11-30
 
 ### 추가
@@ -162,6 +173,7 @@
 - AI Ops 클러스터 진단 기능 및 다중 클러스터 배포 대상 추상화를 지원합니다.
 - 한국어 및 영어 다국어 사용자 인터페이스를 지원합니다.
 
+[0.3.7]: https://github.com/dasomel/kubemetal/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/dasomel/kubemetal/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/dasomel/kubemetal/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/dasomel/kubemetal/compare/v0.3.3...v0.3.4
