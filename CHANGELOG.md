@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.7] - 2026-11-30
+
+### Changed
+
+- New app icon: a cube of stacked metal plates replaces the "KM" letters in the Dock, the sidebar and the browser tab icon.
+- The kagent install and model-connection results are now one line with the release status and revision, instead of the whole Helm output.
+
+### Fixed
+
+- A long result or error message can no longer make the app unresponsive: the kagent model-connection result opened a dialog taller than the screen, its OK button could not be reached and nothing else could be clicked. Dialog text is now limited in length and says how much was cut.
+
 ## [0.3.6] - 2026-11-30
 
 ### Added
@@ -162,6 +173,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Support AI ops cluster diagnostics and multi-cluster deployment target abstractions.
 - Support bilingual user interface in English and Korean.
 
+[0.3.7]: https://github.com/dasomel/kubemetal/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/dasomel/kubemetal/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/dasomel/kubemetal/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/dasomel/kubemetal/compare/v0.3.3...v0.3.4
