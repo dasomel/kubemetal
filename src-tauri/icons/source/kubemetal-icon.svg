@@ -1,10 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- KubeMetal app icon master. Colors are the DESIGN.md tokens primary (#6D3FE0) -> primaryStrong (#5B2FC7)
-       on a macOS icon grid (824px body, 100px margin). Regenerate the bundle set:
-       rsvg-convert -w 1024 -h 1024 src-tauri/icons/source/kubemetal-icon.svg -o /tmp/km-1024.png
-       pnpm exec tauri icon /tmp/km-1024.png -o /tmp/km-icons
+  <!-- KubeMetal app icon master: an isometric cube (the "kube") milled from metal plates, with a
+       lit top face (the Metal GPU). Colors are the DESIGN.md tokens primary (#6D3FE0) ->
+       primaryStrong (#5B2FC7) on a macOS icon grid (824px body, 100px margin).
+       Regenerate the bundle set (the Tauri CLI reads this SVG directly):
+       pnpm exec tauri icon src-tauri/icons/source/kubemetal-icon.svg -o /tmp/km-icons
        then copy 32x32.png 128x128.png 128x128@2x.png icon.png icon.icns icon.ico into src-tauri/icons/
-       (the generator also emits android/ios/Windows-store sets this Apple-Silicon desktop app does not use). -->
+       (the generator also emits android/ios/Windows-store sets this Apple-Silicon desktop app does not use).
+       The same mark, without the body, is src/components/layout/BrandMark.tsx and public/favicon.svg. -->
   <defs>
     <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#6D3FE0"/>
@@ -21,9 +23,15 @@
   <rect x="100" y="100" width="824" height="824" rx="188" fill="url(#body)" filter="url(#drop)"/>
   <rect x="100" y="100" width="824" height="824" rx="188" fill="url(#sheen)"/>
   <rect x="103" y="103" width="818" height="818" rx="185" fill="none" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="6"/>
-  <g transform="translate(-27 0)" fill="none" stroke="#FFFFFF" stroke-width="64" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M330 342V682"/>
-    <path d="M468 342L338 512L474 682"/>
-    <path d="M582 682V342L666 492L750 342V682"/>
+  <!-- Cube: centre (512,520), edge 250. Faces are separated by a 22px gap so the mark reads at 16px. -->
+  <g stroke-linejoin="round" stroke="none">
+    <!-- top face: lit -->
+    <path d="M512 258L728 383L512 508L296 383Z" fill="#FFFFFF"/>
+    <!-- left face: two stacked plates -->
+    <path d="M285 409L501 534V646L285 521Z" fill="#FFFFFF" fill-opacity="0.62"/>
+    <path d="M285 547L501 672V784L285 659Z" fill="#FFFFFF" fill-opacity="0.62"/>
+    <!-- right face: two stacked plates -->
+    <path d="M739 409L523 534V646L739 521Z" fill="#FFFFFF" fill-opacity="0.86"/>
+    <path d="M739 547L523 672V784L739 659Z" fill="#FFFFFF" fill-opacity="0.86"/>
   </g>
 </svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Same mark as src-tauri/icons/source/kubemetal-icon.svg, simplified for tab size. -->
+  <rect width="64" height="64" rx="14" fill="#5B2FC7"/>
+  <g fill="#FFFFFF" transform="translate(32 32) scale(0.092) translate(-512 -521)">
+    <path d="M512 258L728 383L512 508L296 383Z"/>
+    <path d="M285 409L501 534V646L285 521Z" fill-opacity="0.62"/>
+    <path d="M285 547L501 672V784L285 659Z" fill-opacity="0.62"/>
+    <path d="M739 409L523 534V646L739 521Z" fill-opacity="0.86"/>
+    <path d="M739 547L523 672V784L739 659Z" fill-opacity="0.86"/>
+  </g>
+</svg>

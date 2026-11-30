@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { BrandMark } from './BrandMark';
 import { LayoutDashboard, Bot, Rocket, Database, Cpu, HardDrive, Key, ChevronLeft, ChevronRight, Package } from 'lucide-react';
 import { useTranslation } from '../../i18n/i18nContext';
 import type { HardwareSpec } from '../../types/ipc';
@@ -72,18 +73,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="h-16 px-4 flex items-center justify-between border-b border-hairline/8">
           {!collapsed ? (
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-primaryStrong text-inverse flex items-center justify-center font-bold text-bodyStrong shadow-sm">
-                KM
-              </div>
+              <BrandMark />
               <div>
                 <h1 className="text-bodyStrong text-ink font-bold leading-tight">KubeMetal</h1>
                 <span className="text-label text-inkFaint">Hybrid MLOps</span>
               </div>
             </div>
           ) : (
-            <div className="w-8 h-8 rounded-lg bg-primaryStrong text-inverse flex items-center justify-center font-bold text-bodyStrong shadow-sm mx-auto">
-              KM
-            </div>
+            <BrandMark className="mx-auto" />
           )}
 
           <button
