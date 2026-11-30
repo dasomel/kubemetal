@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ask } from '@tauri-apps/plugin-dialog';
+import { ask } from '../../lib/dialog';
 import { AlertTriangle, CheckCircle2, Circle, Clipboard, ExternalLink, Loader2, Lock, Play, RefreshCw, Square } from 'lucide-react';
 import {
   cancelCumetalSetupJob,

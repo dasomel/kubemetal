@@ -2,11 +2,16 @@
   "schemaVersion": "openforge-agent-trace/v1",
   "consistencyMode": "strict",
   "traceId": "kubemetal-2026-11-kagent-helm-output-summary",
-  "task": "Shorten the kagent helm result message that filled the screen with the chart NOTES",
+  "task": "Shorten the kagent helm result message and clamp every native dialog so a long text cannot block the app",
   "changeContext": {
     "paths": [
       "src-tauri/**",
       "src-tauri/src/commands/kagent.rs",
+      "src/lib/dialog.ts",
+      "src/**",
+      "tests/frontend/dialog-clamp.test.mjs",
+      "tests/frontend/cumetal-setup.test.mjs",
+      "docs/mistakes-log.md",
       ".agents/evals/traces/2026-11-kagent-helm-output-summary.json"
     ]
   },
@@ -14,7 +19,7 @@
     {
       "id": "e1",
       "type": "scope_check",
-      "summary": "Owner reported the kagent model-config result message is too long and fills the screen. Scope: the result strings of install_kagent and configure_kagent_model; no helm invocation change."
+      "summary": "Owner reported the kagent model-config result message is too long and fills the screen. Scope: the result strings of install_kagent and configure_kagent_model; no helm invocation change. Follow-up report: nothing else could be clicked — the native modal dialog grew past the screen and its OK button was unreachable. Added scope: a single dialog wrapper that clamps text."
     },
     {
       "id": "e2",
@@ -27,16 +32,17 @@
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "summarize_helm_output keeps only the Release line and the STATUS, REVISION, NAMESPACE and LAST DEPLOYED fields helm printed before NOTES, joined on one line; unexpected output falls back to a bounded verbatim excerpt."
+      "summary": "summarize_helm_output keeps only the Release line and the STATUS, REVISION, NAMESPACE and LAST DEPLOYED fields helm printed before NOTES, joined on one line; unexpected output falls back to a bounded verbatim excerpt. src/lib/dialog.ts is now the only importer of the dialog plugin and clamps message/ask/confirm text to 14 lines and 900 characters, noting how much was cut."
     },
     {
       "id": "e4",
       "type": "regression_verification",
-      "summary": "Unit tests use the owner-reported output shape and assert the one-line summary, that NOTES content is dropped, and the bounded fallback.",
+      "summary": "Unit tests use the owner-reported output shape and assert the one-line summary, that NOTES content is dropped, and the bounded fallback. Frontend tests cover the clamp (short text unchanged, 60-line dump bounded, one long line bounded) and fail if any other file imports the plugin directly.",
       "status": "passed",
       "scope": "Rust unit tests for summarize_helm_output",
       "evidence": [
-        "test:cargo test --locked --lib helm_output: 2 passed"
+        "test:cargo test --locked --lib helm_output: 2 passed",
+        "test:pnpm test:frontend: 92 passed, 0 failed"
       ]
     },
     {
@@ -53,7 +59,7 @@
     {
       "id": "e6",
       "type": "completion_claim",
-      "summary": "The message is shortened at the source and unit-tested. Not observed in the running app; no real helm upgrade was run for this change.",
+      "summary": "The message is shortened at the source and every dialog is clamped at the boundary; both are unit-tested. Not observed in the running app: the dialog size on screen was not measured.",
       "evidence": [
         "e4",
         "e5"

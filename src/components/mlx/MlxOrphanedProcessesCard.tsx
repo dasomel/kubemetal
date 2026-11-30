@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ask } from '@tauri-apps/plugin-dialog';
+import { ask } from '../../lib/dialog';
 import { AlertTriangle, Loader2, RefreshCw, ShieldAlert, Square } from 'lucide-react';
 import type { OrphanScan, OrphanedProcessInfo } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
