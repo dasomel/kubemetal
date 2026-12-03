@@ -53,7 +53,7 @@
       "scope": "Wrapper run directly from a shell with the owner's venv (Python 3.15.2, mlx-vlm 0.8.1) and a scratch out dir; not the packaged app, not run_mlx_finetune via IPC, no staging/manifest/promotion executed, MLflow not reachable",
       "evidence": [
         "command:finetune_wrapper.py --runtime mlx-vlm --iters 4 (no --train-vision) -> exit=0; events: warning (MLflow connection refused), progress iter 1..4 train_loss 22.874/22.193/19.962/17.040, done last_loss 17.040; out: adapter_config.json 10460 B, adapters.safetensors 9816897 B (420 LoRA keys, 0 vision keys)",
-        "command:finetune_wrapper.py --runtime mlx-vlm --iters 4 --train-vision -> exit=0; progress iter 1..4 train_loss 22.874/15.229/10.461/12.729, done; adapters.safetensors 196863656 B (618 keys, 197 vision keys); processes during the run: wrapper plus one mlx_vlm.train child",
+        "command:finetune_wrapper.py --runtime mlx-vlm --iters 4 --train-vision -> exit=0; progress iter 1..4 train_loss 22.874/15.229/10.461/12.729, done; adapters.safetensors 196863656 B (618 keys, 197 vision keys); processes during the run: the wrapper, one mlx_vlm.train child and that child's multiprocessing resource_tracker, all in the wrapper's process group (corrected 2026-12-03: first recorded as 'wrapper plus one mlx_vlm.train child', which missed the tracker; seen in review and in ps -g on a later SmolVLM run)",
         "command:finetune_wrapper.py with train.jsonl + valid.jsonl, 2 iters -> exit=0, progress x2 + done; a direct mlx_vlm.train run on the same data wrote a validation record val_loss 20.13",
         "command:grep -c '\"model\"' out/adapter_config.json -> 0"
       ]
