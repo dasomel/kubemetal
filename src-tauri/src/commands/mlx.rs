@@ -1437,6 +1437,15 @@ where
             }
             return Err(format!("Failed to SIGTERM process {pid}: {error}"));
         }
+        if use_process_group {
+            // A training group may be paused (guardrail SIGSTOP). The default SIGTERM
+            // action kills a stopped process at once, but a *handled* SIGTERM (the VLM
+            // wrapper removes its temp dir first) stays pending until the process runs
+            // again — measured on macOS: `T` until SIGCONT. Continue the group so the
+            // stop takes effect inside this 1 s window either way; a no-op when running.
+            // A failure here only means nothing is left to continue.
+            unsafe { libc::kill(target, libc::SIGCONT) };
+        }
         std::thread::sleep(std::time::Duration::from_secs(1));
         Ok(signal_target_is_alive(target))
     })
@@ -3339,6 +3348,64 @@ mod tests {
         // PID 0은 시그널 전송이나 sleep 대기 없이 즉시 no-op으로 반환되어야 한다.
         assert!(terminate_pid(0, false, None).await.is_ok());
         assert!(terminate_pid(0, true, None).await.is_ok());
+    }
+
+    /// A paused (SIGSTOPped) training group whose leader *handles* SIGTERM, as the VLM
+    /// wrapper does to remove its temp dir. Without the SIGCONT the handler cannot run
+    /// inside the 1 s window and the stop falls through to the SIGKILL re-verification.
+    #[tokio::test]
+    async fn terminate_pid_lets_a_paused_group_run_its_sigterm_handler() {
+        use std::os::unix::process::CommandExt;
+        let marker = std::env::temp_dir().join(format!(
+            "kubemetal-paused-stop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ready = marker.with_extension("ready");
+        let script = "import os,signal,sys,time\n\
+            def stop(s,f):\n open(sys.argv[1],'w').close()\n signal.signal(s,signal.SIG_DFL)\n os.kill(os.getpid(),s)\n\
+            signal.signal(signal.SIGTERM,stop)\n\
+            open(sys.argv[2],'w').close()\n\
+            time.sleep(30)\n";
+        let mut leader = std::process::Command::new(resolve_cli_path("python3").unwrap())
+            .arg("-c")
+            .arg(script)
+            .arg(&marker)
+            .arg(&ready)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = leader.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "handler never installed"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(unsafe { libc::kill(-(pid as i32), libc::SIGSTOP) }, 0);
+        // The app's reader reaps the wrapper; an unreaped zombie still counts as alive.
+        let reaper = tokio::task::spawn_blocking(move || leader.wait().unwrap());
+        let result = terminate_pid(pid, true, None).await;
+        if result.is_err() {
+            // Never leave a stopped group behind (the reaper would wait forever).
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        }
+        let status = reaper.await.unwrap();
+        let handled = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(&ready);
+        assert_eq!(result, Ok(()));
+        assert!(
+            handled,
+            "the SIGTERM handler ran although the group was paused"
+        );
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
     }
 
     #[tokio::test]
