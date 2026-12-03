@@ -36,6 +36,109 @@ fn structured_argv_distinguishes_wrapper_path_from_report_argument() {
     );
 }
 
+/// Trainers the wrapper spawns put `-u` before `-m` (measured argv, 2026-12-03:
+/// `.../Python.app/Contents/MacOS/Python -u -m mlx_vlm.train --model ...`).
+#[test]
+fn trainer_argv_with_valueless_interpreter_flags_is_mlx() {
+    let framework = "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python";
+    for argv in [
+        vec![
+            framework,
+            "-u",
+            "-m",
+            "mlx_vlm.train",
+            "--model",
+            "m",
+            "--data",
+            "d",
+        ],
+        vec![
+            "/Users/u/.kubemetal/venv/bin/python",
+            "-u",
+            "-m",
+            "mlx_lm",
+            "lora",
+            "--train",
+        ],
+        vec!["python3", "-u", "-B", "-m", "mlx_lm.server"],
+        vec![
+            "python3",
+            "-u",
+            "/tmp/k m/scripts/mlx/finetune_wrapper.py",
+            "--model",
+            "m",
+        ],
+    ] {
+        let argv: Vec<String> = argv.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            marker::classify_mlx_argv(&argv),
+            CmdlineVerification::Mlx(argv.join(" ")),
+            "{argv:?}"
+        );
+    }
+    for argv in [
+        // The trainer's multiprocessing helper shares its process group; it is not MLX.
+        vec![
+            framework,
+            "-c",
+            "from multiprocessing.resource_tracker import main;main(5)",
+        ],
+        vec!["python3", "-u"],
+        vec!["python3", "-u", "-c", "report", "-m", "mlx_lm"],
+        vec!["python3", "-u", "/tmp/report.py", "-m", "mlx_lm"],
+        // `-u` is never the module flag, and the word after `-m` is the module.
+        vec!["python3", "-m", "-u", "mlx_lm"],
+        vec!["python3", "-u", "mlx_lm"],
+        // Options that take a value end recognition (fail closed), as do combined flags.
+        vec!["python3", "-X", "dev", "-m", "mlx_lm"],
+        vec!["python3", "-W", "ignore", "-m", "mlx_lm"],
+        vec!["python3", "-uB", "-m", "mlx_lm"],
+        vec!["python3", "-u", "-m", "mlx_lmx"],
+        vec!["python3", "-u", "scripts/mlx/finetune_wrapper.py"],
+        vec!["/usr/bin/env", "-u", "X", "python3", "-m", "mlx_lm"],
+    ] {
+        let argv: Vec<String> = argv.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            marker::classify_mlx_argv(&argv),
+            CmdlineVerification::NotMlx,
+            "{argv:?}"
+        );
+    }
+}
+
+/// The same shapes through the native argv of live processes (stand-in modules on
+/// PYTHONPATH, nothing from MLX is imported).
+#[tokio::test]
+async fn live_trainer_processes_started_with_dash_u_are_recognised() {
+    let lib = make_temp_dir("fake-mlx-modules");
+    for (module, file) in [("mlx_vlm", "train.py"), ("mlx_lm", "__main__.py")] {
+        std::fs::create_dir_all(lib.join(module)).unwrap();
+        std::fs::write(lib.join(module).join("__init__.py"), "").unwrap();
+        std::fs::write(lib.join(module).join(file), "import time\ntime.sleep(30)\n").unwrap();
+    }
+    let python = crate::services::process::resolve_cli_path("python3").unwrap();
+    for args in [
+        &["-u", "-m", "mlx_vlm.train", "--model", "m"][..],
+        &["-u", "-m", "mlx_lm", "lora", "--train"][..],
+    ] {
+        let mut child = std::process::Command::new(&python)
+            .args(args)
+            .env("PYTHONPATH", &lib)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        wait_for_argv_settled(pid).await;
+        let verdict = inspect_mlx_process(pid).await;
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            matches!(&verdict, CmdlineVerification::Mlx(cmd) if cmd.ends_with(&args.join(" "))),
+            "{args:?}: {verdict:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
 #[tokio::test]
 async fn scan_rejects_real_report_process_with_wrapper_argument() {
     let dir = make_temp_dir("argv-spoof");

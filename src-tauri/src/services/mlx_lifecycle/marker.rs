@@ -416,8 +416,21 @@ pub async fn scan_orphaned_mlx_processes(
     })
 }
 
+/// Interpreter flags that take no value and do not change *what* runs, accepted before
+/// `-m <module>` / the script. The wrapper starts its trainer as `python -u -m mlx_lm lora`
+/// and `python -u -m mlx_vlm.train` (measured argv, 2026-12-03). Anything else ends the
+/// interpreter options and fails closed: `-c` (inline code), `-X`/`-W` (take a value, so
+/// the next word is not a module flag), combined flags such as `-uB`.
+const VALUELESS_INTERPRETER_FLAGS: [&str; 8] = ["-u", "-B", "-E", "-I", "-s", "-S", "-O", "-OO"];
+
 /// Native argv boundaries are mandatory for process authorization: ps text
 /// cannot distinguish a spaced wrapper path from a script mentioning that path.
+///
+/// Recognises the wrapper the app spawns (`python <abs>/scripts/mlx/finetune_wrapper.py`),
+/// the servers (`python -m mlx_lm server`, `python -m mlx_vlm.server`) and the trainers the
+/// wrapper spawns (`python -u -m mlx_lm lora`, `python -u -m mlx_vlm.train`). The trainers
+/// matter after a stop: when SIGTERM ended the wrapper but its trainer survives, the trainer
+/// is the pre-TERM group witness that authorizes the SIGKILL (`surviving_training_group_witness`).
 pub fn classify_mlx_argv(argv: &[String]) -> CmdlineVerification {
     let Some(executable) = argv.first() else {
         return CmdlineVerification::Unverifiable;
@@ -425,11 +438,16 @@ pub fn classify_mlx_argv(argv: &[String]) -> CmdlineVerification {
     if !is_python_executable(executable) {
         return CmdlineVerification::NotMlx;
     }
-    let Some(first_arg) = argv.get(1) else {
+    let options = argv[1..]
+        .iter()
+        .take_while(|arg| VALUELESS_INTERPRETER_FLAGS.contains(&arg.as_str()))
+        .count();
+    let target = &argv[1 + options..];
+    let Some(first_arg) = target.first() else {
         return CmdlineVerification::NotMlx;
     };
     let is_module = first_arg == "-m"
-        && argv.get(2).is_some_and(|module| {
+        && target.get(1).is_some_and(|module| {
             ["mlx_lm", "mlx_vlm"]
                 .iter()
                 .any(|prefix| module == *prefix || module.starts_with(&format!("{prefix}.")))

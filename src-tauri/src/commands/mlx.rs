@@ -2345,6 +2345,81 @@ mod tests {
         }
     }
 
+    /// The real shape after a stop: SIGTERM ends the wrapper, but its trainer
+    /// (`python -u -m mlx_vlm.train`, a stand-in module here that ignores SIGTERM)
+    /// survives. The trainer is the pre-TERM witness that authorizes the group SIGKILL;
+    /// before the classifier skipped `-u`, it read as NotMlx and the stop was refused.
+    #[tokio::test]
+    async fn stop_kills_a_surviving_dash_u_trainer_through_the_group_witness() {
+        use std::os::unix::process::CommandExt;
+        let root = std::env::temp_dir().join(format!(
+            "kubemetal-dash-u-witness-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let package = root.join("lib/mlx_vlm");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("__init__.py"), "").unwrap();
+        std::fs::write(
+            package.join("train.py"),
+            "import signal,sys,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n\
+             open(sys.argv[1],'w').close()\ntime.sleep(30)\n",
+        )
+        .unwrap();
+        let ready = root.join("trainer.ready");
+        let pid_file = root.join("trainer.pid");
+        // Leader: start the trainer exactly as the wrapper does, report its pid once
+        // the trainer has installed its SIGTERM disposition, then wait (default SIGTERM).
+        let leader_script = "import subprocess,sys,os,time\n\
+            p=subprocess.Popen([sys.executable,'-u','-m','mlx_vlm.train',sys.argv[1]])\n\
+            while not os.path.exists(sys.argv[1]): time.sleep(.01)\n\
+            open(sys.argv[2]+'.tmp','w').write(str(p.pid)); os.rename(sys.argv[2]+'.tmp',sys.argv[2])\n\
+            time.sleep(30)\n";
+        let mut leader = std::process::Command::new(resolve_cli_path("python3").unwrap())
+            .arg("-c")
+            .arg(leader_script)
+            .arg(&ready)
+            .arg(&pid_file)
+            .env("PYTHONPATH", root.join("lib"))
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = leader.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let trainer_pid: u32 = loop {
+            if let Some(n) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+            {
+                break n;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "trainer never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        let start_time = services::process::process_start_time(pid).unwrap();
+        let trainer_start = services::process::process_start_time(trainer_pid).unwrap();
+        let reaper = tokio::task::spawn_blocking(move || leader.wait().unwrap());
+        let result = terminate_pid(pid, true, Some(start_time)).await;
+        let trainer_survived =
+            services::process::process_still_in_group(trainer_pid, trainer_start, pid);
+        if trainer_survived {
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        }
+        let _ = reaper.await;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(result, Ok(()));
+        assert!(
+            !trainer_survived,
+            "the SIGTERM-resistant trainer was killed"
+        );
+    }
+
     #[test]
     fn validate_adapter_name_accepts_simple_names() {
         assert!(validate_adapter_name("smoke-test").is_ok());
