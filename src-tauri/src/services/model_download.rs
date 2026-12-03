@@ -154,7 +154,24 @@ fn real_dir(path: &Path) -> Option<fs::Metadata> {
 /// Advisory `flock` on a directory, released when dropped (the descriptor is
 /// close-on-exec, so curl children never inherit it). Locks belong to the open file
 /// description, so they exclude other processes *and* other opens in this process.
+///
+/// Drop unlocks explicitly (`LOCK_UN`) before closing. Closing alone releases the lock
+/// only when the *last* reference to the open file description goes away, and a child
+/// that any thread of this process is spawning at that instant holds a copy of every
+/// descriptor until its exec closes the close-on-exec ones. Measured on macOS: with
+/// 4 threads spawning `/usr/bin/true` through std's default `posix_spawn`, 221 of
+/// 40,000 close-only releases were still held at the next non-blocking `flock`
+/// (fork path: 1,727); with `LOCK_UN` first, 0 of 40,000 on both paths. An adopter
+/// treats a held candidate as "in use elsewhere" and skips it, so the stale hold
+/// silently turned a resume into a fresh download (CI run 46420775476).
 pub(crate) struct DirLock(fs::File);
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor is owned by self.0 and still open here.
+        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&self.0), libc::LOCK_UN) };
+    }
+}
 
 impl DirLock {
     /// `blocking=false` returns `Ok(None)` when another holder has it.
