@@ -4,7 +4,7 @@ import { test } from 'node:test';
 const output = process.env.FRONTEND_TEST_OUTPUT;
 assert.ok(output);
 const { translations } = await import(new URL('i18n/translations.js', output));
-const { mlxPythonState, mlxEnvUsable, mlxEnvShowsReadyBadge, mlxEnvVersionParts, oldPythonExplainsError } =
+const { mlxPythonState, mlxEnvUsable, mlxEnvShowsReadyBadge, mlxEnvVersionParts, oldPythonExplainsError, mlxCanRebuild } =
   await import(new URL('lib/mlxEnv.js', output));
 const src = path => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
 const sources = ['components/mlx/MlxEnvCard.tsx', 'components/mlx/MlxStudio.tsx', 'hooks/useMlx.ts'].map(src).join('\n');
@@ -65,9 +65,9 @@ test('the rebuild hint is added only for the unsupported-model error on an old-P
 });
 
 test('new env strings exist in ko and en with matching placeholders, and are all referenced', () => {
-  const added = /^mlx\.(env\.(python(WillUse|None|Unknown|FromCfg|CfgDiffers|TooOld)|newerPython|rebuild\w+|noBuildPython|oldPython\w+)|toast\.envRebuild\w+)$/;
+  const added = /^mlx\.(env\.(python(WillUse|None|Unknown|FromCfg|CfgDiffers|TooOld)|newerPython|rebuild\w+|noBuildPython|oldPython\w+|builtWith|venvBackupRecoverable)|toast\.envRebuild\w+)$/;
   const keysOf = language => Object.keys(translations[language]).filter(key => added.test(key)).sort();
-  assert.equal(keysOf('ko').length, 17);
+  assert.equal(keysOf('ko').length, 21);
   assert.deepEqual(keysOf('ko'), keysOf('en'));
   const params = text => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
   for (const key of keysOf('ko')) {
@@ -89,4 +89,45 @@ test('the rebuild is confirmed through the dialog plugin and sent as setup_mlx_e
     const text = translations[language]['mlx.env.rebuildConfirm'];
     for (const mention of ['RAG', 'Prefect', 'lm-eval', 'venv.previous']) assert.ok(text.includes(mention), `${language}: ${mention}`);
   }
+});
+
+test('the confirm names the last-checked interpreter as such and makes no VLM claim', () => {
+  for (const language of ['ko', 'en']) {
+    const text = translations[language]['mlx.env.rebuildConfirm'];
+    // The backend selects again at build time (D60); the dialog may not present the earlier
+    // check as the interpreter that will be used, and the card shows the one actually used.
+    assert.ok(text.includes(language === 'ko' ? '다시 고르며' : 'selects again'), language);
+    // VLM fine-tuning runs on the rebuilt venv since the mlx_vlm.train port (D29, 2026-11-30).
+    // (`mlx-vlm` the package is named; the runtime `VLM` and vision features are not.)
+    assert.doesNotMatch(text, /VLM|[Vv]ision|비전/, language);
+  }
+  const card = src('components/mlx/MlxEnvCard.tsx');
+  assert.match(card, /envSetup\?\.state === 'done' && envSetup\.python && envSetup\.python_version/);
+});
+
+test('rebuild hints say what a rebuild installs, and only appear when a rebuild can run', () => {
+  for (const language of ['ko', 'en']) {
+    for (const key of ['mlx.env.pythonTooOld', 'mlx.env.oldPythonStartNote', 'mlx.env.oldPythonErrorHint',
+      'mlx.env.rebuildInstallsCurrent', 'mlx.env.oldPythonRebuildHint']) {
+      // Measured for one model type (qwen3_5): never promise that a rebuild fixes the model.
+      assert.doesNotMatch(translations[language][key], /fixes it|해결됩니다/, `${language} ${key}`);
+    }
+    for (const key of ['mlx.env.rebuildInstallsCurrent', 'mlx.env.oldPythonRebuildHint']) {
+      assert.ok(translations[language][key].includes('mlx-lm'), `${language} ${key}`);
+    }
+  }
+  assert.equal(mlxCanRebuild(tooOld), true);
+  assert.equal(mlxCanRebuild({ ...tooOld, build_python: null, build_python_version: null,
+    build_python_unavailable: 'found python3 3.9.6 (needs 3.11)' }), false);
+  assert.equal(mlxCanRebuild(null), false);
+  const card = src('components/mlx/MlxEnvCard.tsx');
+  assert.match(card, /\{canRebuild && <> \{t\('mlx\.env\.rebuildInstallsCurrent'\)\}<\/>\}/);
+  const studio = src('components/mlx/MlxStudio.tsx');
+  assert.match(studio, /mlxCanRebuild\(envStatus\) \? ` \$\{t\('mlx\.env\.oldPythonRebuildHint'\)\}` : ''/);
+  assert.equal((studio.match(/\{rebuildHint\}|\+ rebuildHint/g) ?? []).length, 2, 'start note and error hint');
+});
+
+test('a recoverable backup is reported by the backend flag and not shown mid-install', () => {
+  const card = src('components/mlx/MlxEnvCard.tsx');
+  assert.match(card, /envStatus\?\.venv_backup_recoverable && !installing/);
 });

@@ -1,0 +1,176 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-followups-after-0.3.7",
+  "task": "Clean up the follow-ups after 0.3.7: root-cause the D56 adoption flake, clean the VLM wrapper's temp dir on SIGTERM without changing stop semantics, fix D55/D29/trace/mistakes-log accuracy, address the PR #296 rebuild dialog and env-card review nits, and make the MLX process classifier recognise the wrapper's trainers",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/services/mlx_lifecycle/marker.rs",
+      "src-tauri/src/services/mlx_lifecycle/tests.rs",
+      "src-tauri/src/services/model_download.rs",
+      "src-tauri/src/services/model_download/tests/resume.rs",
+      "src-tauri/src/services/python_env.rs",
+      "src-tauri/src/services/python_env/tests.rs",
+      "src-tauri/src/services/support_bundle/verification_tests.rs",
+      "scripts/mlx/**",
+      "scripts/mlx/finetune_wrapper.py",
+      "tests/mlx/test_finetune_wrapper_signals.py",
+      "src/components/mlx/MlxEnvCard.tsx",
+      "src/components/mlx/MlxStudio.tsx",
+      "src/i18n/translations.ts",
+      "src/lib/mlxEnv.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/mlx-env.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-11-vlm-train-port.json",
+      ".agents/evals/traces/2026-12-followups-after-0.3.7.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Five follow-ups after 0.3.7: (1) the flaky D56 adoption test, (2) the VLM wrapper's temp dir left on SIGTERM, (3) doc accuracy in D55, D29, trace e4 and one mistakes-log row, (4) the PR #296 rebuild dialog and env-card nits (interpreter shown vs used, VLM wording, hint wording and gating, crash recovery of an interrupted venv swap, KUBEMETAL_PYTHON launch scope), (5) MLX process recognition for the wrapper's trainers. One addition outside the five: a test-only temp-dir collision in support_bundle::verification_tests, found while measuring item 1 at 32 threads; it is its own commit (56dd0ab) and can be dropped independently. Work stayed in the follow-ups worktree; ~/.kubemetal/venv was only read and executed. IPC names are unchanged; check_mlx_env gains a State argument (no frontend call change) and two serialized fields (MlxEnvStatus.venv_backup_recoverable, EnvSetupStatus.python/python_version, the latter omitted when absent). Not pushed."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Item 1. CI run 46420775476 failed failed_plan_keeps_attempt_and_same_commit_rerun_skips_complete_files with left Some((3, false)): the rerun did not adopt. Code reading ruled out the three suggested causes: the registration and lock drop inside the awaited spawn_blocking in download(), registry entries are keyed by per-test paths, and interrupted is written inside finish before it returns. Mechanism: DirLock released its flock by closing the descriptor; a child that another thread is spawning at that instant holds a copy of every descriptor until its exec, and a flock lives until the last reference to the open file description closes, so adopt's non-blocking flock skipped the attempt. A standalone probe (one thread close-then-relock, four threads spawning /usr/bin/true) measured the stale holds. The full suite at --test-threads=32 reproduced the symptom in four different adoption tests.",
+      "evidence": [
+        "runtime:flock probe, 40,000 close-only releases: 0 refused with no spawner; 221 refused with 4 posix_spawn spawners; 1,727 refused with 4 fork (pre_exec) spawners",
+        "test:kubemetal_lib --test-threads=32 x60 before the fix: 10/60 runs failed; 8 adoption failures (second_file_failure_is_invisible_kept_and_retry_resumes x2, attempt_locked_by_another_holder_is_never_adopted_or_moved x3, adopted_attempt_failing_the_disk_check_stays_resumable x2, reviewer_interleaving_live_adopter_keeps_its_attempt x1), 3 unrelated cumetal::harness timing failures"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Item 1 (commit 347e522). DirLock::drop calls flock(LOCK_UN) before the descriptor closes, which releases the lock for every reference to the open file description. adopt's skip-if-locked rule is unchanged. Regression test lingering_copy_of_a_released_lock_does_not_block_adoption keeps a try_clone of the lock descriptor (what the spawning child holds) open through the rerun, with no sleeps. D56 amendment and a mistakes-log row. Also (commit 56dd0ab) the support_bundle verification fixture name gets a counter: macOS SystemTime has microsecond resolution, so two tests could share /tmp/sv-<pid>-<nanos> and one Drop deleted the other's dir (2/60 runs at 32 threads)."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Item 1 after the fix: no adoption failure in 120 full-suite runs at 32 threads. The two remaining failures in those runs were the support_bundle fixture collision, which is fixed separately. The regression test fails every time with the unlock disabled. With LOCK_UN the probe refuses nothing.",
+      "status": "passed",
+      "scope": "macOS host (this Mac), cargo lib test binary; flakiness measured under load, not on the GitHub macOS runner",
+      "evidence": [
+        "test:lingering_copy_of_a_released_lock_does_not_block_adoption with LOCK_UN removed: 5/5 FAILED; with the fix: passed",
+        "runtime:flock probe with LOCK_UN before close: 0/40,000 refused (posix_spawn) and 0/40,000 (fork)",
+        "test:kubemetal_lib --test-threads=32 x60 (run overlapped real VLM runs): 1 failing run, failure output not captured; x60 rerun with full capture: 2 failing runs, both support_bundle::verification_tests ENOENT; 0 model_download failures in the 120 runs",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib x10 on HEAD: 10/10 ok, 674 passed, 0 failed, 13 ignored"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "reproduction",
+      "summary": "Item 2. Ran the 0.3.7 wrapper with the app venv on SmolVLM-256M-Instruct-bf16 (scratch model and dataset, MLflow on a closed port) as a process-group leader. SIGTERM to the group gave exit -15 and left $TMPDIR/kubemetal-vlm-train-*. ps -g showed three processes in the group: the wrapper, python -u -m mlx_vlm.train, and a multiprocessing resource_tracker whose parent is the trainer. While designing the handler, measured that a handled SIGTERM is held while a process is SIGSTOPped (state T until SIGCONT), whereas the default action kills a stopped process at once (Z, -15). The app's stop sends no SIGCONT, so a handler alone would have left a paused run stopped past the 1 s window and sent the stop to the SIGKILL re-verification path.",
+      "evidence": [
+        "runtime:old wrapper, group SIGTERM: returncode -15, temp dirs after: ['kubemetal-vlm-train-vwf67cq_']; paused then SIGTERM+SIGCONT: -15, temp dir left",
+        "runtime:python3 child, SIGSTOP then SIGTERM: default action ps stat Z, poll -15; with a SIGTERM handler ps stat T, poll None, handler ran only after SIGCONT"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "bug_fix",
+      "summary": "Item 2 (commit 4d5bb14). While the trainer runs, the wrapper handles SIGTERM/SIGINT: it raises a BaseException that unwinds through finally, forwards the signal to the trainer (waiting at most 0.5 s), removes the temp dir with stop signals blocked, restores the previous handlers, then re-raises the same signal with the default action. The parent therefore sees the same wait status as before. terminate_pid follows a training group's SIGTERM with SIGCONT (a no-op on a running group). The app's stop outcome (killed) comes from request_stop, recorded before signalling, not from the exit status, so nothing that reads the status changes. D17 amendment, D29 cross-reference, mistakes-log row."
+    },
+    {
+      "id": "e7",
+      "type": "regression_verification",
+      "summary": "Item 2 with the new wrapper on the same real model: group SIGTERM (+SIGCONT) exits -15 with no temp dir and an empty group; a stop while paused behaves the same; SIGTERM without SIGCONT on a running group also cleans up; SIGSTOP/SIGCONT pause and resume still train to completion. Unit tests signal a real wrapper process group with a stand-in mlx_vlm.train: five cases, three of which fail on the old wrapper (the SIGINT case passed before too, since KeyboardInterrupt runs finally). A Rust test stops a SIGSTOPped group whose leader handles SIGTERM: Ok with SIGCONT, refused without it.",
+      "status": "passed",
+      "scope": "Wrapper run directly from a shell with the owner's venv (Python 3.15.2, mlx-vlm 0.8.1), SmolVLM-256M bf16, MLflow unreachable; not through run_mlx_finetune or the packaged app",
+      "evidence": [
+        "runtime:new wrapper term: returncode -15 (exited 0.05s after signal), group members after: none, temp dirs after: [], out after: []",
+        "runtime:new wrapper paused_term: -15 (0.13s), temp dirs after: []; term_no_cont: -15 (0.34s), temp dirs after: []",
+        "runtime:new wrapper pause_resume (6 iters): states while paused ['T','T','T'], last event done (last_loss 13.40), returncode 0, out: adapter_config.json, adapters.safetensors, temp dirs after: []",
+        "test:tests.mlx.test_finetune_wrapper_signals: 5 OK on the new wrapper; on the 0.3.7 wrapper 3 FAILED (temp dir left), wait status -15 asserted equal on both",
+        "test:terminate_pid_lets_a_paused_group_run_its_sigterm_handler: passed; with the SIGCONT removed: Err(Refusing to SIGKILL process ...: could not re-verify MLX argv identity.)"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "reproduction",
+      "summary": "Item 5. classify_mlx_argv accepted only -m or the absolute wrapper path right after the interpreter. The app spawns the wrapper as <venv python> <abs>/scripts/mlx/finetune_wrapper.py (recognised) and the servers as -m mlx_lm server / -m mlx_vlm.server (recognised), but the wrapper's trainers are python -u -m mlx_lm lora and python -u -m mlx_vlm.train (argv seen with ps -g during the real run), so they were NotMlx. Callers checked: orphan scan, kill_orphan, training re-verification and the SIGKILL re-verify all look at the leader. surviving_training_group_witness alone looks at group members, so when SIGTERM ended the wrapper but the trainer survived, the stop was refused.",
+      "evidence": [
+        "test:stop_kills_a_surviving_dash_u_trainer_through_the_group_witness with the old marker.rs: Err(Refusing to SIGKILL process ...: process start time differs from its marker.), trainer left alive"
+      ]
+    },
+    {
+      "id": "e9",
+      "type": "bug_fix",
+      "summary": "Item 5 (commit e34c7df). Skips an allowlist of value-less interpreter flags (-u -B -E -I -s -S -O -OO) before -m or the wrapper path. -c, value-taking -X/-W and combined flags such as -uB end recognition (fail closed). The resource_tracker (python -c ...) stays NotMlx. D17 amendment and mistakes-log row."
+    },
+    {
+      "id": "e10",
+      "type": "regression_verification",
+      "summary": "Item 5: argv-shape tests (trainer, server and wrapper forms accepted; resource_tracker, -c, -X, -W, -uB, -m -u, a relative wrapper path and env-wrapped python rejected), live processes started as python3 -u -m mlx_vlm.train and -u -m mlx_lm lora classified through get_process_argv, and a group stop in which a SIGTERM-ignoring -u -m mlx_vlm.train trainer survives the leader and is then killed via the witness.",
+      "status": "passed",
+      "scope": "macOS host, Homebrew python3 with stand-in modules on PYTHONPATH (no MLX imported); not run against a real mlx_lm trainer",
+      "evidence": [
+        "test:trainer_argv_with_valueless_interpreter_flags_is_mlx: passed",
+        "test:live_trainer_processes_started_with_dash_u_are_recognised: passed",
+        "test:stop_kills_a_surviving_dash_u_trainer_through_the_group_witness: passed (Ok, trainer not alive after)"
+      ]
+    },
+    {
+      "id": "e11",
+      "type": "change",
+      "summary": "Item 3 (commit 9ed05af). D55 drops its mlx_vlm.lora facts and points to D29's mlx_vlm.train --data contract. The D29 amendment and trace 2026-11-vlm-train-port e4 now say the training group has three processes (wrapper, mlx_vlm.train, resource_tracker), and say that the earlier 'wrapper + 1 child' missed the tracker. The VLM-port mistakes-log row now says the missing mlx_vlm.lora was found during the D60 investigation, not when a user pressed VLM training. Docs only."
+    },
+    {
+      "id": "e12",
+      "type": "change",
+      "summary": "Item 4 (commit 30fc075). (a) BuildReport carries the interpreter selected at build time; env_setup exposes python/python_version and the card shows them after a build; the confirm dialog says its interpreter is from the last check and that the build selects again. (b) The confirm text has no VLM claim; a test pins that. (c) The too-old note, start note and error hint say a rebuild installs the current mlx-lm, which supports newer model types, not that it fixes the model, and that sentence shows only when mlxCanRebuild (a build interpreter exists). (d) setup_env first restores venv.previous when venv is missing and the backup is usable, and removes the cut build's staging dir; status reports venv_backup_recoverable, masked while a setup runs; a venv without bin/python is removed instead of moved over a usable backup. (e) D60 states KUBEMETAL_PYTHON's launch scope. D60 amendment, docs/02 IPC rows, mistakes-log row."
+    },
+    {
+      "id": "e13",
+      "type": "verification",
+      "summary": "Item 4: temp-dir unit tests for detecting, restoring and rebuilding after an interrupted swap, for a broken venv over a usable backup, and for a failed post-swap verification leaving the backup recoverable; the existing rebuild test now asserts the reported interpreter; a Rust test for the masking; frontend tests for the dialog and hint wording, mlxCanRebuild gating and new i18n keys. KUBEMETAL_PYTHON scope measured with a throwaway LSUIElement .app in the scratchpad that writes its environment: a variable exported in a shell reached it when started with open from that shell; under a Finder launch (osascript tell Finder to open) it did not; after launchctl setenv of a uniquely named dummy variable, a Finder launch saw it. The dummy variables were unset afterwards and KUBEMETAL_PYTHON itself was never set.",
+      "status": "passed",
+      "scope": "Unit tests with temp dirs and a stub runner (no real pip or venv build); frontend logic and source tests; one launchd environment probe on this Mac. The card itself was not observed in the running app.",
+      "evidence": [
+        "test:cargo test --lib python_env: 21 passed, 3 ignored (includes 5 new recovery tests)",
+        "test:recoverable_backup_is_not_reported_while_a_setup_runs: passed",
+        "test:pnpm test:frontend: 95 passed, 0 failed",
+        "runtime:scratch .app env probe: open from the shell -> var present; Finder open with only a shell export -> absent; Finder open after launchctl setenv -> present; launchctl getenv after unsetenv -> empty"
+      ]
+    },
+    {
+      "id": "e14",
+      "type": "verification",
+      "summary": "Completion gates on HEAD 30fc075 (clean tree).",
+      "status": "passed",
+      "scope": "macOS host, this worktree",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib x10: 10/10 ok, 674 passed, 0 failed, 13 ignored each",
+        "test:pnpm test:frontend: 95 passed, 0 failed",
+        "test:make lint (rustfmt --check, clippy -D warnings, tsc, DESIGN.md lint, IPC type check, version checks): exit 0",
+        "test:pnpm build: exit 0",
+        "test:~/.kubemetal/venv/bin/python -m unittest discover -s tests/mlx: Ran 62 tests, OK"
+      ]
+    },
+    {
+      "id": "e15",
+      "type": "completion_claim",
+      "summary": "The adoption flake's cause is fixed in product code and covered by a deterministic test. A stopped VLM wrapper removes its temp dir with an unchanged wait status, including a stop while paused. The wrapper's trainers count as MLX for the post-SIGTERM witness. The docs match what was measured. The rebuild dialog, hints and swap recovery behave as described in D60. Not verified: anything in the packaged or dev app UI (env card, dialog, recovery note, built-with line, stop button), run_mlx_finetune via Tauri IPC, the flake on the GitHub macOS runner (measured only on this Mac under load), a real mlx_lm lora trainer (only stand-in modules for item 5, real mlx_vlm.train for item 2), a real pip rebuild or a real crash between the swap renames (stub runner and temp dirs), MLflow logging during a stop, and models larger than SmolVLM-256M. The unrelated cumetal::harness 200 ms timing flake seen in the baseline loop is not addressed.",
+      "evidence": [
+        "e4",
+        "e7",
+        "e10",
+        "e13",
+        "e14"
+      ]
+    },
+    {
+      "id": "e16",
+      "type": "task_outcome",
+      "summary": "Six commits on fix/followups-after-0.3.7 plus this trace commit, not pushed; in-app observation pending.",
+      "state": "A"
+    }
+  ]
+}

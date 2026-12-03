@@ -29,8 +29,10 @@ import importlib.metadata
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -171,6 +173,57 @@ def finite_number(value) -> Optional[float]:
 
 TQDM_LINE_RE = re.compile(r"^Training:\s")
 
+# Stop = SIGTERM to the training process group (D17); SIGINT is a terminal Ctrl-C.
+TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+# Upper bound on waiting for the trainer after forwarding the stop signal. The app
+# re-checks the group 1 s after SIGTERM and SIGKILLs a verified survivor, so this only
+# matters when a signal reached the wrapper alone; a trainer on the default action
+# exits in milliseconds.
+CHILD_STOP_GRACE_SECONDS = 0.5
+
+
+class Terminated(BaseException):
+    """A termination signal arrived; unwinds through `finally` so the temp dir is removed.
+
+    BaseException, like KeyboardInterrupt, so no `except Exception` swallows a stop.
+    """
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _raise_terminated(signum, _frame):
+    # Further stop signals during cleanup are ignored; `die_by_signal` restores the
+    # default action, and the app's SIGKILL fallback still applies.
+    for sig in TERMINATION_SIGNALS:
+        signal.signal(sig, signal.SIG_IGN)
+    raise Terminated(signum)
+
+
+def die_by_signal(signum: int) -> None:
+    """End the process the way the default action would, after cleanup has run.
+
+    The parent then sees the same wait status as before the handler existed (killed by
+    SIGTERM/SIGINT), not an exit code, so nothing that reads the status changes.
+    """
+    signal.signal(signum, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, [signum])
+    os.kill(os.getpid(), signum)
+    # Not reached; a signal that could not be delivered still must not look like success.
+    os._exit(128 + signum)
+
+
+def stop_child(proc, signum: int) -> None:
+    """Forward the stop to the trainer (a no-op when the group signal already ended it)."""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.send_signal(signum)
+        proc.wait(timeout=CHILD_STOP_GRACE_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
 
 def child_error_tail(stderr_text: str) -> str:
     """Last 4000 chars of the child's stderr without tqdm bar redraws."""
@@ -186,9 +239,18 @@ def run_vlm_training(args, adapter_path: Path, reporter, poll_seconds: float = 0
     output dir (Rust refuses anything but regular adapter files there, D45). The child's
     stdout/stderr go to files, not pipes: tqdm redraws on stderr every report and an
     unread pipe would block training.
+
+    A stop signal (SIGTERM/SIGINT) raises `Terminated` here so the temp dir is removed
+    before the process dies by that signal (`die_by_signal` in `__main__`). The default
+    action would skip `finally` and leave `$TMPDIR/kubemetal-vlm-train-*` behind. A handled
+    SIGTERM is held while the process is SIGSTOPped (paused), unlike the default action,
+    so the app follows its group SIGTERM with SIGCONT (`terminate_pid`).
     """
-    work = Path(tempfile.mkdtemp(prefix="kubemetal-vlm-train-"))
+    previous = {sig: signal.signal(sig, _raise_terminated) for sig in TERMINATION_SIGNALS}
+    work: Optional[Path] = None
+    proc = None
     try:
+        work = Path(tempfile.mkdtemp(prefix="kubemetal-vlm-train-"))
         progress_file = work / "progress.jsonl"
         reader = ProgressFileReader(progress_file)
         last_loss: Optional[float] = None
@@ -234,8 +296,20 @@ def run_vlm_training(args, adapter_path: Path, reporter, poll_seconds: float = 0
         reporter.end_run("FINISHED")
         emit({"type": "done", "adapter_path": str(adapter_path), "last_loss": last_loss})
         return 0
+    except Terminated as stop:
+        stop_child(proc, stop.signum)
+        raise
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        # A stop arriving during cleanup stays pending until the dir is gone, then takes
+        # the restored (default) action.
+        signal.pthread_sigmask(signal.SIG_BLOCK, TERMINATION_SIGNALS)
+        try:
+            if work is not None:
+                shutil.rmtree(work, ignore_errors=True)
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, TERMINATION_SIGNALS)
 
 
 def emit(event: dict) -> None:
@@ -363,4 +437,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Terminated as stopped:
+        sys.stdout.flush()
+        die_by_signal(stopped.signum)

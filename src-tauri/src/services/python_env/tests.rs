@@ -407,6 +407,11 @@ async fn rebuild_swaps_in_the_new_venv_and_keeps_one_backup() {
     assert_eq!(report.mlx_lm_version, "0.32.2");
     assert_eq!(report.backup.as_deref(), Some(paths.backup.as_path()));
     assert_eq!(
+        report.python.path,
+        root.join("python3.15"),
+        "the report names the interpreter the build selected"
+    );
+    assert_eq!(
         marker(&paths.backup).as_deref(),
         Some("old"),
         "the previous backup is replaced by the venv that was just retired"
@@ -644,4 +649,122 @@ async fn real_rebuild_in_a_scratch_directory() {
     println!("{found:?}");
     assert!(found.effective().unwrap().0.meets_minimum());
     assert_eq!(found.disagreeing_cfg(), None);
+}
+
+/// The state an app kill between the swap's two renames leaves: no `venv`, a usable
+/// `venv.previous`, and the staging dir of the cut build.
+fn interrupted(root: &Path) -> EnvPaths {
+    let paths = old_venv(root, "previous");
+    std::fs::rename(&paths.venv, &paths.backup).unwrap();
+    std::fs::create_dir_all(paths.staging.join("bin")).unwrap();
+    std::fs::write(paths.staging.join("bin/python"), "").unwrap();
+    paths
+}
+
+#[test]
+fn interrupted_swap_needs_a_missing_venv_and_a_usable_real_backup() {
+    let root = temp_dir("interrupted-detect");
+    let paths = interrupted(&root);
+    assert!(interrupted_swap(&paths));
+
+    std::fs::create_dir_all(&paths.venv).unwrap();
+    assert!(
+        !interrupted_swap(&paths),
+        "a venv dir exists (even a broken one)"
+    );
+    std::fs::remove_dir(&paths.venv).unwrap();
+
+    std::fs::remove_file(paths.backup.join("bin/python")).unwrap();
+    assert!(
+        !interrupted_swap(&paths),
+        "a backup that cannot run is nothing to restore"
+    );
+
+    let elsewhere = old_venv(&root.join("elsewhere"), "x");
+    std::fs::remove_dir_all(&paths.backup).unwrap();
+    std::os::unix::fs::symlink(&elsewhere.venv, &paths.backup).unwrap();
+    assert!(!interrupted_swap(&paths), "a symlinked backup is not ours");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn setup_after_an_interrupted_swap_restores_the_backup_and_tops_it_up() {
+    let root = temp_dir("interrupted-setup");
+    let paths = interrupted(&root);
+    let (mut stub, discovery) = interpreters(&root, &[("python3.15", "3.15.2 final")]);
+    stub.versions
+        .insert(paths.venv.join("bin/python"), "3.13.1 final".into());
+
+    assert_eq!(
+        setup_env(&stub, &paths, &discovery, false).await.unwrap(),
+        None,
+        "topped up in place, not rebuilt"
+    );
+    assert_eq!(marker(&paths.venv).as_deref(), Some("previous"));
+    assert!(!paths.backup.exists() && !paths.staging.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn rebuild_after_an_interrupted_swap_keeps_the_restored_venv_as_the_backup() {
+    let root = temp_dir("interrupted-rebuild");
+    let paths = interrupted(&root);
+    let (stub, discovery) = interpreters(&root, &[("python3.15", "3.15.2 final")]);
+
+    let report = setup_env(&stub, &paths, &discovery, true)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(report.backup.as_deref(), Some(paths.backup.as_path()));
+    assert_eq!(marker(&paths.backup).as_deref(), Some("previous"));
+    assert_eq!(marker(&paths.venv), None, "the new venv is in place");
+    assert_eq!(report.python.path, root.join("python3.15"));
+    assert_eq!(report.python.version.to_string(), "3.15.2");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_venv_dir_that_cannot_run_never_replaces_a_usable_backup() {
+    let root = temp_dir("broken-venv");
+    let paths = old_venv(&root, "broken");
+    std::fs::remove_file(paths.venv.join("bin/python")).unwrap();
+    std::fs::create_dir_all(paths.backup.join("bin")).unwrap();
+    std::fs::write(paths.backup.join("bin/python"), "").unwrap();
+    std::fs::write(paths.backup.join("marker"), "good").unwrap();
+    let (stub, discovery) = interpreters(&root, &[("python3.15", "3.15.2 final")]);
+
+    let report = setup_env(&stub, &paths, &discovery, true)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(report.backup, None, "nothing usable was retired");
+    assert_eq!(marker(&paths.backup).as_deref(), Some("good"));
+    assert!(is_usable_venv(&paths.venv) && marker(&paths.venv).is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_swap_over_a_broken_venv_leaves_the_backup_recoverable() {
+    let root = temp_dir("broken-venv-undo");
+    let paths = old_venv(&root, "broken");
+    std::fs::remove_file(paths.venv.join("bin/python")).unwrap();
+    std::fs::create_dir_all(paths.backup.join("bin")).unwrap();
+    std::fs::write(paths.backup.join("bin/python"), "").unwrap();
+    std::fs::write(paths.backup.join("marker"), "good").unwrap();
+    let (mut stub, discovery) = interpreters(&root, &[("python3.15", "3.15.2 final")]);
+    stub.fail_post_swap = true;
+
+    let error = setup_env(&stub, &paths, &discovery, true)
+        .await
+        .unwrap_err();
+
+    assert!(
+        error.contains("failed verification after the swap"),
+        "{error}"
+    );
+    assert_eq!(marker(&paths.backup).as_deref(), Some("good"));
+    assert!(interrupted_swap(&paths), "the next setup can restore it");
+    std::fs::remove_dir_all(root).unwrap();
 }

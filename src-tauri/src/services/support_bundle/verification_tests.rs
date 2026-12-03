@@ -7,14 +7,20 @@ impl Drop for TestDir {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+/// macOS `SystemTime` has microsecond resolution (names ended in `000`), so two tests
+/// starting in the same microsecond shared one dir and the first `Drop` deleted it under
+/// the other (ENOENT, seen at `--test-threads=32`). The counter makes names unique.
+static NEXT_FIXTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn fixture() -> (TestDir, PathBuf) {
     let temp = TestDir(PathBuf::from("/tmp").join(format!(
-            "sv-{}-{}",
+            "sv-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT_FIXTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         )));
     fs::create_dir_all(&temp.0).unwrap();
     let result = generate_support_bundle(

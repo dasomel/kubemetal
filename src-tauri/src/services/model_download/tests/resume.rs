@@ -669,6 +669,34 @@ async fn reviewer_interleaving_live_adopter_keeps_its_attempt() {
     assert_eq!(root.catalog(), vec!["owner/model"]);
 }
 
+/// CI run 46420775476: a child that another thread was spawning at the moment the
+/// failed attempt dropped its lock still held a copy of the lock's open file
+/// description, so the immediate rerun saw the attempt "locked elsewhere" and started
+/// from zero. A second descriptor on the same description (what that child holds)
+/// models it without timing: before `DirLock` unlocked explicitly, this failed every run.
+#[test]
+fn lingering_copy_of_a_released_lock_does_not_block_adoption() {
+    let root = Root::new();
+    let attempt = Attempt::begin(&root.models(), "owner__model", &fixture()).unwrap();
+    fs::write(attempt.payload.join("a.bin"), b"complete").unwrap();
+    let inherited = attempt._lock.0.try_clone().unwrap();
+    let failure = attempt
+        .finish(
+            Err("curl exit 56: connection reset".into()),
+            |_, _| unreachable!("a failed transfer is never promoted"),
+            |_| unreachable!("a non-empty failed attempt is kept"),
+        )
+        .unwrap_err();
+    assert!(failure.resumable);
+    let (adopted, resumed) = Attempt::prepare(&root.models(), "owner__model", &fixture()).unwrap();
+    assert!(
+        resumed,
+        "a released lock must not stay held through another reference to its description"
+    );
+    assert!(adopted.payload.join("a.bin").exists());
+    drop(inherited);
+}
+
 #[test]
 fn adoption_waits_for_the_staging_root_lock() {
     let root = Root::new();

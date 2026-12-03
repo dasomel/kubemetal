@@ -55,12 +55,21 @@ pub struct MlxEnvStatus {
     /// 0.31.3) 같은 venv에 공존한다 — 별도 venv를 만들지 않는다.
     pub mlx_vlm_installed: bool,
     pub mlx_vlm_version: Option<String>,
+    /// D60 crash safety: no `venv`, but a usable `venv.previous` — a swap was cut between its
+    /// two renames. Setup/rebuild restore it first. Never set while a setup/rebuild runs.
+    pub venv_backup_recoverable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EnvSetupStatus {
     pub state: String, // "idle" | "installing" | "done" | "error"
     pub error: Option<String>,
+    /// After a build that created a venv: the interpreter it actually used (path, version).
+    /// Selection runs again at build time, so this — not the earlier status — is the fact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_version: Option<String>,
 }
 
 impl Default for EnvSetupStatus {
@@ -68,6 +77,8 @@ impl Default for EnvSetupStatus {
         Self {
             state: "idle".into(),
             error: None,
+            python: None,
+            python_version: None,
         }
     }
 }
@@ -304,6 +315,8 @@ impl MlxState {
         }
         guard.state = "installing".into();
         guard.error = None;
+        guard.python = None;
+        guard.python_version = None;
         Ok(())
     }
 
@@ -700,6 +713,11 @@ async fn check_mlx_env_inner() -> MlxEnvStatus {
     };
     status.venv_exists = venv_py.is_file();
     if !status.venv_exists {
+        let paths = python_env::EnvPaths::for_venv(venv);
+        status.venv_backup_recoverable =
+            tokio::task::spawn_blocking(move || python_env::interrupted_swap(&paths))
+                .await
+                .unwrap_or(false);
         return status;
     }
 
@@ -729,9 +747,20 @@ async fn check_mlx_env_inner() -> MlxEnvStatus {
     status
 }
 
+/// A missing venv beside its backup is the expected mid-swap state while a setup runs;
+/// only report it as recoverable when nothing is setting the venv up.
+fn mask_recovery_while_setting_up(status: &mut MlxEnvStatus, setup: &EnvSetupStatus) {
+    if setup.state == "installing" {
+        status.venv_backup_recoverable = false;
+    }
+}
+
 #[tauri::command]
-pub async fn check_mlx_env() -> Result<MlxEnvStatus, String> {
-    Ok(check_mlx_env_inner().await)
+pub async fn check_mlx_env(state: State<'_, MlxState>) -> Result<MlxEnvStatus, String> {
+    let mut status = check_mlx_env_inner().await;
+    let setup = state.env_setup.lock().map_err(|e| e.to_string())?.clone();
+    mask_recovery_while_setting_up(&mut status, &setup);
+    Ok(status)
 }
 
 /// Clears `env_rebuilding` however the setup task ends.
@@ -747,14 +776,15 @@ async fn run_setup(app: tauri::AppHandle, rebuild: bool) {
     let state = app.state::<MlxState>();
     let _flag = rebuild.then(|| RebuildFlag(&state.env_rebuilding));
     let result = match venv_dir() {
-        Ok(venv) => python_env::setup_env(
-            &python_env::SystemRunner,
-            &python_env::EnvPaths::for_venv(venv),
-            &python_env::Discovery::system(),
-            rebuild,
-        )
-        .await
-        .map(|_| ()),
+        Ok(venv) => {
+            python_env::setup_env(
+                &python_env::SystemRunner,
+                &python_env::EnvPaths::for_venv(venv),
+                &python_env::Discovery::system(),
+                rebuild,
+            )
+            .await
+        }
         Err(e) => Err(e),
     };
     let mut guard = match state.env_setup.lock() {
@@ -762,9 +792,13 @@ async fn run_setup(app: tauri::AppHandle, rebuild: bool) {
         Err(_) => return,
     };
     match result {
-        Ok(()) => {
+        Ok(report) => {
             guard.state = "done".into();
             guard.error = None;
+            if let Some(report) = report {
+                guard.python = Some(report.python.path.to_string_lossy().into_owned());
+                guard.python_version = Some(report.python.version.to_string());
+            }
         }
         Err(e) => {
             guard.state = "error".into();
@@ -1228,8 +1262,9 @@ pub async fn run_mlx_finetune(
 
 #[tauri::command]
 pub async fn get_mlx_status(state: State<'_, MlxState>) -> Result<MlxStatus, String> {
-    let env = check_mlx_env_inner().await;
+    let mut env = check_mlx_env_inner().await;
     let env_setup = state.env_setup.lock().map_err(|e| e.to_string())?.clone();
+    mask_recovery_while_setting_up(&mut env, &env_setup);
     let training = state.training.lock().map_err(|e| e.to_string())?.clone();
     let serving = state.serving.lock().map_err(|e| e.to_string())?.clone();
     let last_serving_error = state
@@ -1436,6 +1471,15 @@ where
                 return Ok(false);
             }
             return Err(format!("Failed to SIGTERM process {pid}: {error}"));
+        }
+        if use_process_group {
+            // A training group may be paused (guardrail SIGSTOP). The default SIGTERM
+            // action kills a stopped process at once, but a *handled* SIGTERM (the VLM
+            // wrapper removes its temp dir first) stays pending until the process runs
+            // again — measured on macOS: `T` until SIGCONT. Continue the group so the
+            // stop takes effect inside this 1 s window either way; a no-op when running.
+            // A failure here only means nothing is left to continue.
+            unsafe { libc::kill(target, libc::SIGCONT) };
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
         Ok(signal_target_is_alive(target))
@@ -2333,6 +2377,103 @@ mod tests {
                 child_still_alive,
                 "unverified child was signaled with SIGKILL"
             );
+        }
+    }
+
+    /// The real shape after a stop: SIGTERM ends the wrapper, but its trainer
+    /// (`python -u -m mlx_vlm.train`, a stand-in module here that ignores SIGTERM)
+    /// survives. The trainer is the pre-TERM witness that authorizes the group SIGKILL;
+    /// before the classifier skipped `-u`, it read as NotMlx and the stop was refused.
+    #[tokio::test]
+    async fn stop_kills_a_surviving_dash_u_trainer_through_the_group_witness() {
+        use std::os::unix::process::CommandExt;
+        let root = std::env::temp_dir().join(format!(
+            "kubemetal-dash-u-witness-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let package = root.join("lib/mlx_vlm");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("__init__.py"), "").unwrap();
+        std::fs::write(
+            package.join("train.py"),
+            "import signal,sys,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n\
+             open(sys.argv[1],'w').close()\ntime.sleep(30)\n",
+        )
+        .unwrap();
+        let ready = root.join("trainer.ready");
+        let pid_file = root.join("trainer.pid");
+        // Leader: start the trainer exactly as the wrapper does, report its pid once
+        // the trainer has installed its SIGTERM disposition, then wait (default SIGTERM).
+        let leader_script = "import subprocess,sys,os,time\n\
+            p=subprocess.Popen([sys.executable,'-u','-m','mlx_vlm.train',sys.argv[1]])\n\
+            while not os.path.exists(sys.argv[1]): time.sleep(.01)\n\
+            open(sys.argv[2]+'.tmp','w').write(str(p.pid)); os.rename(sys.argv[2]+'.tmp',sys.argv[2])\n\
+            time.sleep(30)\n";
+        let mut leader = std::process::Command::new(resolve_cli_path("python3").unwrap())
+            .arg("-c")
+            .arg(leader_script)
+            .arg(&ready)
+            .arg(&pid_file)
+            .env("PYTHONPATH", root.join("lib"))
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = leader.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let trainer_pid: u32 = loop {
+            if let Some(n) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+            {
+                break n;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "trainer never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        let start_time = services::process::process_start_time(pid).unwrap();
+        let trainer_start = services::process::process_start_time(trainer_pid).unwrap();
+        let reaper = tokio::task::spawn_blocking(move || leader.wait().unwrap());
+        let result = terminate_pid(pid, true, Some(start_time)).await;
+        let trainer_survived =
+            services::process::process_still_in_group(trainer_pid, trainer_start, pid);
+        if trainer_survived {
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        }
+        let _ = reaper.await;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(result, Ok(()));
+        assert!(
+            !trainer_survived,
+            "the SIGTERM-resistant trainer was killed"
+        );
+    }
+
+    #[test]
+    fn recoverable_backup_is_not_reported_while_a_setup_runs() {
+        let flagged = || MlxEnvStatus {
+            venv_backup_recoverable: true,
+            ..Default::default()
+        };
+        for (state, expected) in [
+            ("installing", false),
+            ("idle", true),
+            ("done", true),
+            ("error", true),
+        ] {
+            let mut status = flagged();
+            let setup = EnvSetupStatus {
+                state: state.into(),
+                ..Default::default()
+            };
+            mask_recovery_while_setting_up(&mut status, &setup);
+            assert_eq!(status.venv_backup_recoverable, expected, "{state}");
         }
     }
 
@@ -3339,6 +3480,64 @@ mod tests {
         // PID 0은 시그널 전송이나 sleep 대기 없이 즉시 no-op으로 반환되어야 한다.
         assert!(terminate_pid(0, false, None).await.is_ok());
         assert!(terminate_pid(0, true, None).await.is_ok());
+    }
+
+    /// A paused (SIGSTOPped) training group whose leader *handles* SIGTERM, as the VLM
+    /// wrapper does to remove its temp dir. Without the SIGCONT the handler cannot run
+    /// inside the 1 s window and the stop falls through to the SIGKILL re-verification.
+    #[tokio::test]
+    async fn terminate_pid_lets_a_paused_group_run_its_sigterm_handler() {
+        use std::os::unix::process::CommandExt;
+        let marker = std::env::temp_dir().join(format!(
+            "kubemetal-paused-stop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ready = marker.with_extension("ready");
+        let script = "import os,signal,sys,time\n\
+            def stop(s,f):\n open(sys.argv[1],'w').close()\n signal.signal(s,signal.SIG_DFL)\n os.kill(os.getpid(),s)\n\
+            signal.signal(signal.SIGTERM,stop)\n\
+            open(sys.argv[2],'w').close()\n\
+            time.sleep(30)\n";
+        let mut leader = std::process::Command::new(resolve_cli_path("python3").unwrap())
+            .arg("-c")
+            .arg(script)
+            .arg(&marker)
+            .arg(&ready)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = leader.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "handler never installed"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(unsafe { libc::kill(-(pid as i32), libc::SIGSTOP) }, 0);
+        // The app's reader reaps the wrapper; an unreaped zombie still counts as alive.
+        let reaper = tokio::task::spawn_blocking(move || leader.wait().unwrap());
+        let result = terminate_pid(pid, true, None).await;
+        if result.is_err() {
+            // Never leave a stopped group behind (the reaper would wait forever).
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        }
+        let status = reaper.await.unwrap();
+        let handled = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(&ready);
+        assert_eq!(result, Ok(()));
+        assert!(
+            handled,
+            "the SIGTERM handler ran although the group was paused"
+        );
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
     }
 
     #[tokio::test]

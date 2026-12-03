@@ -34,6 +34,14 @@ export function mlxEnvShowsReadyBadge(env: MlxEnvStatus | null | undefined): boo
   return mlxEnvUsable(env) && (state === 'current' || state === 'newer_available');
 }
 
+/**
+ * A rebuild can run: the backend found an interpreter at or above the minimum to build with.
+ * Without one the Rebuild button is disabled, so no hint may suggest rebuilding.
+ */
+export function mlxCanRebuild(env: MlxEnvStatus | null | undefined): boolean {
+  return !!(env?.build_python && env.build_python_version);
+}
+
 /** "Python 3.15.2", "mlx-lm v0.32.2" — only what was measured. */
 export function mlxEnvVersionParts(env: MlxEnvStatus | null | undefined): string[] {
   const parts: string[] = [];
@@ -48,7 +56,8 @@ const UNSUPPORTED_MODEL_TYPE = /Model type \S+ not supported/;
 /**
  * Whether a serving/training error is the failure an old-Python venv causes: pip on Python
  * below the minimum installs an mlx-lm that predates the model. The raw error is shown as is;
- * this only decides whether to add the "rebuild fixes it" hint under it.
+ * this only decides whether to add the likely-cause hint under it. Measured for one model type
+ * (qwen3_5), so the hint says what a rebuild installs, not that it fixes this model.
  */
 export function oldPythonExplainsError(error: string | null | undefined, env: MlxEnvStatus | null | undefined): boolean {
   return !!error && mlxPythonState(env) === 'too_old' && UNSUPPORTED_MODEL_TYPE.test(error);
