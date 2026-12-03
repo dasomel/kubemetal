@@ -55,12 +55,21 @@ pub struct MlxEnvStatus {
     /// 0.31.3) 같은 venv에 공존한다 — 별도 venv를 만들지 않는다.
     pub mlx_vlm_installed: bool,
     pub mlx_vlm_version: Option<String>,
+    /// D60 crash safety: no `venv`, but a usable `venv.previous` — a swap was cut between its
+    /// two renames. Setup/rebuild restore it first. Never set while a setup/rebuild runs.
+    pub venv_backup_recoverable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EnvSetupStatus {
     pub state: String, // "idle" | "installing" | "done" | "error"
     pub error: Option<String>,
+    /// After a build that created a venv: the interpreter it actually used (path, version).
+    /// Selection runs again at build time, so this — not the earlier status — is the fact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_version: Option<String>,
 }
 
 impl Default for EnvSetupStatus {
@@ -68,6 +77,8 @@ impl Default for EnvSetupStatus {
         Self {
             state: "idle".into(),
             error: None,
+            python: None,
+            python_version: None,
         }
     }
 }
@@ -304,6 +315,8 @@ impl MlxState {
         }
         guard.state = "installing".into();
         guard.error = None;
+        guard.python = None;
+        guard.python_version = None;
         Ok(())
     }
 
@@ -700,6 +713,11 @@ async fn check_mlx_env_inner() -> MlxEnvStatus {
     };
     status.venv_exists = venv_py.is_file();
     if !status.venv_exists {
+        let paths = python_env::EnvPaths::for_venv(venv);
+        status.venv_backup_recoverable =
+            tokio::task::spawn_blocking(move || python_env::interrupted_swap(&paths))
+                .await
+                .unwrap_or(false);
         return status;
     }
 
@@ -729,9 +747,20 @@ async fn check_mlx_env_inner() -> MlxEnvStatus {
     status
 }
 
+/// A missing venv beside its backup is the expected mid-swap state while a setup runs;
+/// only report it as recoverable when nothing is setting the venv up.
+fn mask_recovery_while_setting_up(status: &mut MlxEnvStatus, setup: &EnvSetupStatus) {
+    if setup.state == "installing" {
+        status.venv_backup_recoverable = false;
+    }
+}
+
 #[tauri::command]
-pub async fn check_mlx_env() -> Result<MlxEnvStatus, String> {
-    Ok(check_mlx_env_inner().await)
+pub async fn check_mlx_env(state: State<'_, MlxState>) -> Result<MlxEnvStatus, String> {
+    let mut status = check_mlx_env_inner().await;
+    let setup = state.env_setup.lock().map_err(|e| e.to_string())?.clone();
+    mask_recovery_while_setting_up(&mut status, &setup);
+    Ok(status)
 }
 
 /// Clears `env_rebuilding` however the setup task ends.
@@ -747,14 +776,15 @@ async fn run_setup(app: tauri::AppHandle, rebuild: bool) {
     let state = app.state::<MlxState>();
     let _flag = rebuild.then(|| RebuildFlag(&state.env_rebuilding));
     let result = match venv_dir() {
-        Ok(venv) => python_env::setup_env(
-            &python_env::SystemRunner,
-            &python_env::EnvPaths::for_venv(venv),
-            &python_env::Discovery::system(),
-            rebuild,
-        )
-        .await
-        .map(|_| ()),
+        Ok(venv) => {
+            python_env::setup_env(
+                &python_env::SystemRunner,
+                &python_env::EnvPaths::for_venv(venv),
+                &python_env::Discovery::system(),
+                rebuild,
+            )
+            .await
+        }
         Err(e) => Err(e),
     };
     let mut guard = match state.env_setup.lock() {
@@ -762,9 +792,13 @@ async fn run_setup(app: tauri::AppHandle, rebuild: bool) {
         Err(_) => return,
     };
     match result {
-        Ok(()) => {
+        Ok(report) => {
             guard.state = "done".into();
             guard.error = None;
+            if let Some(report) = report {
+                guard.python = Some(report.python.path.to_string_lossy().into_owned());
+                guard.python_version = Some(report.python.version.to_string());
+            }
         }
         Err(e) => {
             guard.state = "error".into();
@@ -1228,8 +1262,9 @@ pub async fn run_mlx_finetune(
 
 #[tauri::command]
 pub async fn get_mlx_status(state: State<'_, MlxState>) -> Result<MlxStatus, String> {
-    let env = check_mlx_env_inner().await;
+    let mut env = check_mlx_env_inner().await;
     let env_setup = state.env_setup.lock().map_err(|e| e.to_string())?.clone();
+    mask_recovery_while_setting_up(&mut env, &env_setup);
     let training = state.training.lock().map_err(|e| e.to_string())?.clone();
     let serving = state.serving.lock().map_err(|e| e.to_string())?.clone();
     let last_serving_error = state
@@ -2418,6 +2453,28 @@ mod tests {
             !trainer_survived,
             "the SIGTERM-resistant trainer was killed"
         );
+    }
+
+    #[test]
+    fn recoverable_backup_is_not_reported_while_a_setup_runs() {
+        let flagged = || MlxEnvStatus {
+            venv_backup_recoverable: true,
+            ..Default::default()
+        };
+        for (state, expected) in [
+            ("installing", false),
+            ("idle", true),
+            ("done", true),
+            ("error", true),
+        ] {
+            let mut status = flagged();
+            let setup = EnvSetupStatus {
+                state: state.into(),
+                ..Default::default()
+            };
+            mask_recovery_while_setting_up(&mut status, &setup);
+            assert_eq!(status.venv_backup_recoverable, expected, "{state}");
+        }
     }
 
     #[test]

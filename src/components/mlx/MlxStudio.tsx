@@ -4,7 +4,7 @@ import { useMlx } from '../../hooks/useMlx';
 import { useServingRollback } from '../../hooks/useServingRollback';
 import { useTranslation } from '../../i18n/i18nContext';
 import { MlxEnvCard } from './MlxEnvCard';
-import { mlxEnvUsable, mlxPythonState, oldPythonExplainsError } from '../../lib/mlxEnv';
+import { mlxCanRebuild, mlxEnvUsable, mlxPythonState, oldPythonExplainsError } from '../../lib/mlxEnv';
 import { MlxFineTuneCard } from './MlxFineTuneCard';
 import { MlxGuardrailCard } from './MlxGuardrailCard';
 import { GpuBenchmarkCard } from './GpuBenchmarkCard';
@@ -58,11 +58,13 @@ export const MlxStudio: React.FC = () => {
   const { t } = useTranslation();
 
   const envReady = mlxEnvUsable(envStatus);
+  // Only point at a rebuild when one can run (the Rebuild button is disabled otherwise).
+  const rebuildHint = mlxCanRebuild(envStatus) ? ` ${t('mlx.env.oldPythonRebuildHint')}` : '';
   // D60: an old-Python venv still runs older models, so nothing is blocked — it is said, before Start.
   const oldPythonNote = mlxPythonState(envStatus) === 'too_old' ? (
     <div className="animate-card-in rounded-xl bg-surface p-4 shadow-panel flex items-start gap-2 text-caption text-warning">
       <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-      <span>{t('mlx.env.oldPythonStartNote', { version: envStatus?.python_version ?? '', min: envStatus?.min_python ?? '' })}</span>
+      <span>{t('mlx.env.oldPythonStartNote', { version: envStatus?.python_version ?? '', min: envStatus?.min_python ?? '' })}{rebuildHint}</span>
     </div>
   ) : null;
 
@@ -96,7 +98,7 @@ export const MlxStudio: React.FC = () => {
       lastServingError={mlxStatus?.last_serving_error}
       lastServingErrorHint={
         oldPythonExplainsError(mlxStatus?.last_serving_error, envStatus)
-          ? t('mlx.env.oldPythonErrorHint', { version: envStatus?.python_version ?? '', min: envStatus?.min_python ?? '' })
+          ? t('mlx.env.oldPythonErrorHint', { version: envStatus?.python_version ?? '', min: envStatus?.min_python ?? '' }) + rebuildHint
           : undefined
       }
       localModels={localModels}

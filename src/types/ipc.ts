@@ -157,6 +157,8 @@ export interface MlxEnvStatus {
   /** VLM 런타임(D29). mlx-vlm은 mlx-lm과 같은 venv에 공존한다. */
   mlx_vlm_installed: boolean;
   mlx_vlm_version?: string;
+  /** D60 crash safety: no venv, but a usable venv.previous (a swap was cut off). Setup restores it. */
+  venv_backup_recoverable?: boolean;
 }
 
 /** 서빙 런타임(D29). 값은 Rust enum의 kebab-case 직렬화와 1:1이다. */
@@ -165,6 +167,9 @@ export type MlxRuntime = 'mlx-lm' | 'mlx-vlm';
 export interface MlxEnvSetupState {
   state: string;
   error?: string;
+  /** After a build that created a venv: the interpreter it actually used (selected at build time). */
+  python?: string;
+  python_version?: string;
 }
 
 export interface MlxTrainingState {

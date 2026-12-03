@@ -2,7 +2,7 @@ import React from 'react';
 import { AlertTriangle, Cpu, Loader2, RefreshCw } from 'lucide-react';
 import type { MlxEnvStatus, MlxEnvSetupState } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
-import { mlxEnvShowsReadyBadge, mlxEnvUsable, mlxEnvVersionParts, mlxPythonState } from '../../lib/mlxEnv';
+import { mlxCanRebuild, mlxEnvShowsReadyBadge, mlxEnvUsable, mlxEnvVersionParts, mlxPythonState } from '../../lib/mlxEnv';
 
 interface MlxEnvCardProps {
   envStatus: MlxEnvStatus | null;
@@ -58,11 +58,15 @@ export const MlxEnvCard: React.FC<MlxEnvCardProps> = ({
   const min = envStatus?.min_python ?? '';
   const buildPython = envStatus?.build_python ?? null;
   const buildVersion = envStatus?.build_python_version ?? null;
-  const canRebuild = !!buildPython && !!buildVersion;
+  const canRebuild = mlxCanRebuild(envStatus);
   const rebuild = () => {
     if (buildPython && buildVersion) onRebuild(buildPython, buildVersion);
   };
   const setupError = envSetup?.state === 'error' && envSetup.error ? envSetup.error : null;
+  // D60: selection runs again at build time; this is the interpreter the build really used.
+  const builtWith = envSetup?.state === 'done' && envSetup.python && envSetup.python_version
+    ? { path: envSetup.python, version: envSetup.python_version }
+    : null;
 
   if (compact && mlxEnvShowsReadyBadge(envStatus) && !installing && !setupError) {
     return (
@@ -155,7 +159,17 @@ export const MlxEnvCard: React.FC<MlxEnvCardProps> = ({
       {!checking && pythonState === 'too_old' && (
         <div className="mb-4 flex items-start gap-1.5 text-caption text-warning">
           <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-          <span>{t('mlx.env.pythonTooOld', { version: envStatus?.python_version ?? '', min })}</span>
+          <span>
+            {t('mlx.env.pythonTooOld', { version: envStatus?.python_version ?? '', min })}
+            {canRebuild && <> {t('mlx.env.rebuildInstallsCurrent')}</>}
+          </span>
+        </div>
+      )}
+
+      {!checking && envStatus?.venv_backup_recoverable && !installing && (
+        <div className="mb-4 flex items-start gap-1.5 text-caption text-warning">
+          <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+          <span>{t('mlx.env.venvBackupRecoverable')}</span>
         </div>
       )}
 
@@ -172,6 +186,12 @@ export const MlxEnvCard: React.FC<MlxEnvCardProps> = ({
       {!checking && envStatus?.build_python_unavailable && pythonState !== 'current' && (
         <p className="mb-4 text-caption text-inkMuted break-words">
           {t('mlx.env.noBuildPython')}{envStatus.build_python_unavailable}
+        </p>
+      )}
+
+      {builtWith && !installing && (
+        <p className="mb-4 text-caption text-inkMuted break-all">
+          {t('mlx.env.builtWith', { version: builtWith.version, path: builtWith.path })}
         </p>
       )}
 

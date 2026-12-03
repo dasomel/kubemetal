@@ -549,6 +549,43 @@ pub struct BuildReport {
     pub mlx_lm_version: String,
     /// Where the replaced venv went, when there was one.
     pub backup: Option<PathBuf>,
+    /// The interpreter this build selected and ran `-m venv` with. Selection runs again at
+    /// build time, so it can differ from the one a status check showed before.
+    pub python: Selected,
+}
+
+/// A directory whose `bin/python` resolves to a file — the least a venv must have to run.
+/// A real directory only: the paths here are app-owned, a symlink is not one of ours.
+pub fn is_usable_venv(dir: &Path) -> bool {
+    dir.symlink_metadata()
+        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        && dir.join("bin").join("python").is_file()
+}
+
+/// D60 crash safety: a swap is two renames (`venv` → `venv.previous`, staging → `venv`).
+/// An app killed between them leaves no `venv` and a usable `venv.previous`. Callers must
+/// not ask while a setup/rebuild runs — mid-swap, this state is expected for an instant.
+pub fn interrupted_swap(paths: &EnvPaths) -> bool {
+    matches!(paths.venv.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        && is_usable_venv(&paths.backup)
+}
+
+/// Undoes an interrupted swap by moving `venv.previous` back to `venv` (one rename).
+/// Returns whether it did. The staging dir of the cut build is removed afterwards (it may be
+/// complete, but nothing proves it; `build_fresh` removes leftovers the same way).
+pub fn restore_interrupted_swap(paths: &EnvPaths) -> Result<bool, String> {
+    if !interrupted_swap(paths) {
+        return Ok(false);
+    }
+    std::fs::rename(&paths.backup, &paths.venv).map_err(|e| {
+        format!(
+            "The MLX environment is missing and its backup could not be restored ({} -> {}): {e}",
+            paths.backup.display(),
+            paths.venv.display()
+        )
+    })?;
+    remove_tree(&paths.staging)?;
+    Ok(true)
 }
 
 fn remove_tree(path: &Path) -> Result<(), String> {
@@ -607,8 +644,16 @@ pub fn relocate_text_paths(root: &Path, from: &Path, to: &Path) -> Result<usize,
 
 /// Moves the old venv to the single backup name (replacing an earlier backup), then the
 /// staged one into place. If the second move fails the old venv is moved back.
+///
+/// An existing `venv` that cannot run (`bin/python` missing) never replaces a usable
+/// backup: it is removed instead, and the backup stays what a later undo restores.
 fn swap_into_place(paths: &EnvPaths) -> Result<Option<PathBuf>, String> {
-    let had_old = paths.venv.symlink_metadata().is_ok();
+    let exists = paths.venv.symlink_metadata().is_ok();
+    let keep_backup = exists && !is_usable_venv(&paths.venv) && is_usable_venv(&paths.backup);
+    if keep_backup {
+        remove_tree(&paths.venv)?;
+    }
+    let had_old = exists && !keep_backup;
     if had_old {
         remove_tree(&paths.backup)?;
         std::fs::rename(&paths.venv, &paths.backup).map_err(|e| {
@@ -724,8 +769,9 @@ async fn stage<R: CommandRunner>(
 pub async fn build_fresh<R: CommandRunner>(
     runner: &R,
     paths: &EnvPaths,
-    interpreter: &Path,
+    selected: &Selected,
 ) -> Result<BuildReport, String> {
+    let interpreter = selected.path.as_path();
     let staging = paths.staging.clone();
     blocking(move || remove_tree(&staging)).await?; // leftover of an interrupted build
 
@@ -759,6 +805,7 @@ pub async fn build_fresh<R: CommandRunner>(
         Ok(mlx_lm_version) => Ok(BuildReport {
             mlx_lm_version,
             backup,
+            python: selected.clone(),
         }),
         Err(error) => {
             let undo_paths = paths.clone();
@@ -787,6 +834,10 @@ pub async fn setup_env<R: CommandRunner>(
     discovery: &Discovery,
     rebuild: bool,
 ) -> Result<Option<BuildReport>, String> {
+    // An earlier swap was cut between its two renames: put the backup back first, so a
+    // top-up works on it and a rebuild keeps it as the backup again (never discards it).
+    let repair = paths.clone();
+    blocking(move || restore_interrupted_swap(&repair)).await?;
     let python = paths.venv.join("bin").join("python");
     if !rebuild && python.is_file() {
         let found = venv_python(runner, &paths.venv).await;
@@ -805,7 +856,7 @@ pub async fn setup_env<R: CommandRunner>(
     // Measured again, uncached: a cached probe is fine for a status card, not for the
     // decision that creates a venv.
     let selected = select_inner(runner, discovery, None, true).await?;
-    build_fresh(runner, paths, &selected.path).await.map(Some)
+    build_fresh(runner, paths, &selected).await.map(Some)
 }
 
 #[cfg(test)]
