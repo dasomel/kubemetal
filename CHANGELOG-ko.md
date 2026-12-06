@@ -4,6 +4,22 @@
 
 이 형식은 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)를 따르며, 이 프로젝트는 [유의적 버전](https://semver.org/lang/ko/spec/v2.0.0.html)을 준수합니다.
 
+## [0.3.8] - 2026-12-07
+
+### 추가
+
+- MLX 환경 재구축 도중 앱이 종료된 경우, 환경 카드가 이를 알려 주고 다음 구축·재구축 때 처음부터 만들지 않고 이전 환경을 복원합니다.
+
+### 변경
+
+- MLX 환경을 재구축한 뒤 실제로 사용한 Python 인터프리터를 카드에 표시하며, 재구축 안내가 새 mlx-lm으로 할 수 있는 범위만 말합니다.
+
+### 수정
+
+- 다운로드가 실패한 직후 같은 모델을 다시 받으면, 이미 받은 파일을 이어 받지 않고 처음부터 받던 문제를 고쳤습니다.
+- 비전(mlx-vlm) 파인튜닝을 중지하면 임시 파일을 정리하고, 일시정지 상태에서도 중지가 동작합니다.
+- 파인튜닝을 중지했는데 학습 프로세스가 계속 살아 있는 경우, 앱이 그 프로세스를 찾아 멈출 수 있습니다.
+
 ## [0.3.7] - 2026-11-30
 
 ### 변경
@@ -173,6 +189,7 @@
 - AI Ops 클러스터 진단 기능 및 다중 클러스터 배포 대상 추상화를 지원합니다.
 - 한국어 및 영어 다국어 사용자 인터페이스를 지원합니다.
 
+[0.3.8]: https://github.com/dasomel/kubemetal/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/dasomel/kubemetal/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/dasomel/kubemetal/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/dasomel/kubemetal/compare/v0.3.4...v0.3.5
