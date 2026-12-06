@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.8] - 2026-12-07
+
+### Added
+
+- If the app was closed in the middle of rebuilding the MLX environment, the environment card says so and the next setup or rebuild restores the previous environment instead of starting from nothing.
+
+### Changed
+
+- After an MLX environment rebuild the card shows the Python interpreter that was actually used, and the rebuild hint no longer promises more than a newer mlx-lm can do.
+
+### Fixed
+
+- Downloading a model again right after a failed download could start from zero instead of resuming the files already fetched.
+- Stopping a vision (mlx-vlm) fine-tuning run now cleans up its temporary files, and Stop also works on a run that is paused.
+- When a fine-tuning run is stopped but its training process keeps running, the app can now find and stop that process.
+
 ## [0.3.7] - 2026-11-30
 
 ### Changed
@@ -173,6 +189,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Support AI ops cluster diagnostics and multi-cluster deployment target abstractions.
 - Support bilingual user interface in English and Korean.
 
+[0.3.8]: https://github.com/dasomel/kubemetal/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/dasomel/kubemetal/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/dasomel/kubemetal/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/dasomel/kubemetal/compare/v0.3.4...v0.3.5
