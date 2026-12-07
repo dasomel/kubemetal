@@ -77,8 +77,25 @@ class QueryClassifierTests(unittest.TestCase):
             ("D26이 뭐야?", "hybrid", "natural_language"),
             ("D26이 뭐야", "hybrid", "natural_language"),
             ("D10 브릿지가 뭔가요?", "hybrid", "natural_language"),
+            # Variants of the same question: formal/casual tails, request forms, a leading Korean
+            # interrogative, and a tail glued to the id without a space.
+            ("D26이 무엇입니까?", "hybrid", "natural_language"),
+            ("D26이 뭐임?", "hybrid", "natural_language"),
+            ("D26 뭐냐고", "hybrid", "natural_language"),
+            ("D26 알려줘", "hybrid", "natural_language"),
+            ("D10 설명해주세요", "hybrid", "natural_language"),
+            ("왜 D26?", "hybrid", "natural_language"),
+            ("어떻게 D10 설정", "hybrid", "natural_language"),
+            ("D26이뭐야?", "hybrid", "natural_language"),
+            ("D10브릿지가뭔가요", "hybrid", "natural_language"),
             # A bare id or an id with a Korean particle but no question tail stays identifier-like.
             ("D26이", "lexical", "short_token_with_digit_or_symbol"),
+            ("D26 설정", "lexical", "short_token_with_digit_or_symbol"),
+            # A single-syllable tail is never matched glued: "D26왜" is not read as a question.
+            ("D26왜", "lexical", "short_token_with_digit_or_symbol"),
+            # Path and K8s rules keep priority over Korean question words.
+            ("scripts/rag 뭐야", "lexical", "path_separator"),
+            ("pod 뭐야", "lexical", "k8s_resource"),
             # A single plain all-caps word is a word, not an id (no digit/symbol/casing transition).
             ("README", "hybrid", "natural_language"),
             # In-word hyphen -> identifier-like slug; exact match matters.
