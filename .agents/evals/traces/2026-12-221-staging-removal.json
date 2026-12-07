@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-221-staging-removal",
+  "task": "Close the remaining #221 cleanup acceptance criterion: a user-initiated, guarded removal of one model-download staging attempt (D61), with UI, tests and docs",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/modelhub.rs",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/services/model_download.rs",
+      "src-tauri/src/services/model_download/inventory.rs",
+      "src-tauri/src/services/model_download/removal.rs",
+      "src-tauri/src/services/model_download/removal/tests.rs",
+      "src/components/modelhub/ModelDownloadStagingCard.tsx",
+      "src/components/modelhub/ModelHub.tsx",
+      "src/hooks/useModelHub.ts",
+      "src/i18n/translations.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/model-download-staging.test.mjs",
+      "tests/frontend/model-download-status.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/04-architecture.md",
+      "docs/06-mlops-user-guide.md",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-221-staging-removal.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "#221 staging, exclusive promotion, D56 resume and the read-only D53 inventory were merged; docs recorded the cleanup AC as UNMET (no deletion IPC/UI, interrupted attempts up to ~60GB removable only by hand). Scope: one new IPC remove_model_download_staging(id) that removes exactly one attempt, no TTL sweep, no bulk delete, no evaluation-scratch work. Agent Teams feature not available; roles ran as separate subagents (research, single-writer implementation in an isolated worktree, independent review). New IPC that deletes files: owner approval required before merge."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Code reading found a guard gap the removal relies on: Attempt::create ran mkdir -> register -> marker -> lock without the staging-root lock, so a new attempt was briefly neither registered nor locked and another process could not tell it was live.",
+      "evidence": [
+        "policy:docs/03 D53 '#221 cleanup AC remains UNMET'; D56 'removed by hand'"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Commits 970747f and 52d7732. prepare holds the staging-root flock across adopt and create (a root-lock failure now fails the download instead of creating an unguarded attempt). removal.rs: canonical single-component id, real-dir root, root lock, refuse this-process registration (active) and a held attempt lock (in_use), identity check, bounded observed size, exclusive rename to a removing-* tombstone with identity re-check, marker unlinked first, remove_dir_all (no symlink following). Every refusal carries a reason code. Inventory reports removing-* as unknown/removal_incomplete; adopt skips the prefix. UI Remove button (hidden for active) via the dialog plugin confirm, ko/en strings. D61 plus D53/D56 amendments, docs/02/04/06, mistakes-log row."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Rust unit tests with temp roots for removal guards and the adoption interaction, frontend SSR tests, full lint and verify gates.",
+      "status": "passed",
+      "scope": "macOS host (this Mac), worktree at 52d7732; unit tests with temp roots and local fixtures; no running Tauri app and no real Hugging Face download removed",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib model_download: 59 passed, 0 failed (5 reruns at --test-threads=32: 59/59)",
+        "test:cargo test --lib modelhub: 21 passed, 4 ignored",
+        "test:make lint (rustfmt, clippy -D warnings, tsc, DESIGN.md lint, IPC type check): exit 0",
+        "test:make test-frontend: 99 passed, 0 failed",
+        "test:PATH=/opt/homebrew/bin:$PATH make verify: exit 0 (default /usr/bin/python3 3.9 fails tests/rag imports, pre-existing environment issue)",
+        "ci:PR #310 verify job: pass"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Independent review agent read the full diff and re-ran gates: APPROVE, no blocker or should-fix; 5 of 6 nits applied in 52d7732 (error-code prefixes, both partially_removed forms documented, older-build adoption caveat, removal-in-progress wording, root-lock failure note).",
+      "status": "passed",
+      "scope": "Independent read-only review of branch fix/221-staging-removal; unit-level gates only",
+      "evidence": [
+        "test:reviewer cargo test --lib model_download: 59 passed, 0 failed",
+        "test:reviewer make lint: pass; make test-frontend: 99 passed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Removal of one staging attempt is guarded and covered by unit tests; status stays D22-honest. Not verified: the Remove button, confirm dialog and a real deletion in the running app; an end-to-end removal of a real interrupted HF download; a deterministic test for the prepare lock-gap window; dedicated tests for the io_error/ELOOP mappings.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "PR #310 open on fix/221-staging-removal; merge awaits owner approval of D61; in-app observation pending.",
+      "state": "A"
+    }
+  ]
+}
