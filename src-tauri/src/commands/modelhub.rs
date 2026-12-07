@@ -674,6 +674,16 @@ pub async fn list_model_download_staging(
     model_download::inventory::list(models_root()?).await
 }
 
+/// D61 (#221): removes ONE staging attempt by its inventory id. Accepts no path; refuses
+/// with an explicit reason (`invalid_id`, `not_found`, `not_a_directory`, `active`,
+/// `in_use`, `identity_changed`, `partially_removed`) instead of guessing.
+#[tauri::command]
+pub async fn remove_model_download_staging(
+    id: String,
+) -> Result<model_download::removal::RemovedStagingAttempt, String> {
+    model_download::removal::remove_attempt(models_root()?, id).await
+}
+
 #[tauri::command]
 pub fn list_local_models() -> Result<Vec<LocalModel>, String> {
     list_local_models_at(&models_root()?)

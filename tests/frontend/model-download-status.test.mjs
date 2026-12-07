@@ -48,12 +48,13 @@ for (const language of ['ko', 'en']) {
       { ...entry, id: 'b', marker: { ...entry.marker, state: 'in_progress' } },
       { ...entry, id: 'c', state: 'active', reason: 'registered_attempt' },
     ] };
-    const html = wrap(language, React.createElement(ModelDownloadStagingCard, { inventory, error: null, onRefresh() {} }));
+    const html = wrap(language, React.createElement(ModelDownloadStagingCard, { inventory, error: null, onRefresh() {}, onRemove() {}, removingIds: new Set() }));
     const interrupted = t(language)('modelhub.staging.markerInterrupted', { repo: 'owner/model', revision: 'a'.repeat(12) });
     const inProgress = t(language)('modelhub.staging.markerInProgress', { repo: 'owner/model', revision: 'a'.repeat(12) });
     assert.equal(html.split(interrupted).length - 1, 1, 'only the non-active interrupted entry promises resume');
     assert.equal(html.split(inProgress).length - 1, 2);
-    assert.ok(!/delete|삭제하기|orphan/i.test(html));
+    // D61: removal is offered, but nothing calls an attempt an orphan.
+    assert.ok(!/orphan/i.test(html));
   });
 }
 

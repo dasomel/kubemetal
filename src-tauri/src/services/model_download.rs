@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod fetch;
 pub(crate) mod inventory;
+pub(crate) mod removal;
 
 static ACTIVE_ATTEMPTS: LazyLock<Mutex<HashMap<PathBuf, (u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -30,6 +31,9 @@ pub(crate) const MAX_MARKER_BYTES: u64 = 4096;
 pub(crate) const STATE_IN_PROGRESS: &str = "in_progress";
 /// Written only after the transfer future returned an error, i.e. every curl child was awaited.
 pub(crate) const STATE_INTERRUPTED: &str = "interrupted";
+/// #221 (D61): an attempt being removed is first renamed to this prefix. Never adopted;
+/// a leftover one is reported as `removal_incomplete` and can be removed again.
+pub(crate) const REMOVING_PREFIX: &str = "removing-";
 
 fn staging_root(models: &Path) -> PathBuf {
     models.with_file_name("model-downloads")
@@ -151,6 +155,17 @@ fn real_dir(path: &Path) -> Option<fs::Metadata> {
         .filter(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
+/// Exclusive, blocking `flock` on the staging root. Every change to the set of attempts
+/// (create, adopt, remove) happens under it, so whoever holds it sees each attempt
+/// either absent or already registered and locked by its owner (D56, D61).
+fn lock_staging_root(staging_root: &Path) -> Result<DirLock, String> {
+    match DirLock::acquire(staging_root, true) {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => Err("Cannot lock download staging root: lock unavailable".into()),
+        Err(e) => Err(format!("Cannot lock download staging root: {e}")),
+    }
+}
+
 /// Advisory `flock` on a directory, released when dropped (the descriptor is
 /// close-on-exec, so curl children never inherit it). Locks belong to the open file
 /// description, so they exclude other processes *and* other opens in this process.
@@ -260,9 +275,13 @@ impl Attempt {
     #[cfg(test)]
     fn begin(models: &Path, name: &str, identity: &AttemptIdentity) -> Result<Self, String> {
         let (destination, staging_root) = Self::check_roots(models, name)?;
+        let _root = lock_staging_root(&staging_root)?;
         Self::create(&staging_root, destination, identity)
     }
 
+    /// Callers hold the staging-root lock: between `mkdir` and the attempt's own lock
+    /// the new directory is unregistered and unlocked, so it must not be observable
+    /// by a removal (D61) in that window.
     fn create(
         staging_root: &Path,
         destination: PathBuf,
@@ -314,7 +333,13 @@ impl Attempt {
         identity: &AttemptIdentity,
     ) -> Result<(Self, bool), String> {
         let (destination, staging_root) = Self::check_roots(models, name)?;
-        if let Some(attempt) = Self::adopt(&staging_root, &destination, identity) {
+        // D56: one adopter at a time across processes (e.g. `make dev` beside an
+        // installed app). D61: held through `create` too, so a removal never sees a
+        // fresh attempt before it is registered and locked. Cost: a download waits
+        // while another process (or a removal) holds the root; a root that cannot be
+        // locked fails the download instead of creating an unguarded attempt.
+        let root_lock = lock_staging_root(&staging_root)?;
+        if let Some(attempt) = Self::adopt(&staging_root, &root_lock, &destination, identity) {
             return Ok((attempt, true));
         }
         Ok((Self::create(&staging_root, destination, identity)?, false))
@@ -322,11 +347,15 @@ impl Attempt {
 
     /// Adoption is an optimization: any doubt about a candidate skips it (leaving it
     /// untouched) rather than failing the download.
-    fn adopt(staging_root: &Path, destination: &Path, identity: &AttemptIdentity) -> Option<Self> {
-        // D56: one adopter at a time across processes (e.g. `make dev` beside an
-        // installed app). Held across list -> lock candidate -> rename -> re-check ->
-        // marker write, so nobody else can observe a claimed attempt still `interrupted`.
-        let _root = DirLock::acquire(staging_root, true).ok()??;
+    /// `_root` is the caller's staging-root lock, held across list -> lock candidate ->
+    /// rename -> re-check -> marker write, so nobody else can observe a claimed attempt
+    /// still `interrupted`.
+    fn adopt(
+        staging_root: &Path,
+        _root: &DirLock,
+        destination: &Path,
+        identity: &AttemptIdentity,
+    ) -> Option<Self> {
         let active = ACTIVE_ATTEMPTS.lock().ok()?.clone();
         let mut names: Vec<_> = fs::read_dir(staging_root)
             .ok()?
@@ -334,6 +363,13 @@ impl Attempt {
             .collect();
         names.sort();
         for name in names {
+            // D61: a half-removed attempt is never resumed, whatever its marker says.
+            if name
+                .as_encoded_bytes()
+                .starts_with(REMOVING_PREFIX.as_bytes())
+            {
+                continue;
+            }
             let candidate = staging_root.join(&name);
             let Some(metadata) = real_dir(&candidate) else {
                 continue;

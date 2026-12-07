@@ -17,9 +17,9 @@ const { ModelDownloadStagingCard } = await import(new URL('components/modelhub/M
 const { I18nContext } = await import(new URL('i18n/i18nContext.js', output));
 const { translations } = await import(new URL('i18n/translations.js', output));
 const empty = { state: 'observed', observed_at_unix_ms: 1000, entries: [], errors: [], truncated: false };
-function render(inventory, error = null, language = 'en') {
+function render(inventory, error = null, language = 'en', removingIds = new Set()) {
   const t = (key, params = {}) => Object.entries(params).reduce((text, [k, v]) => text.replace(`{${k}}`, String(v)), translations[language][key]);
-  return renderToStaticMarkup(React.createElement(I18nContext.Provider, { value: { language, t, setLanguage() {} } }, React.createElement(ModelDownloadStagingCard, { inventory, error, onRefresh() {} })));
+  return renderToStaticMarkup(React.createElement(I18nContext.Provider, { value: { language, t, setLanguage() {} } }, React.createElement(ModelDownloadStagingCard, { inventory, error, onRefresh() {}, onRemove() {}, removingIds })));
 }
 for (const language of ['en', 'ko']) {
   test(`staging distinguishes loading, failure, empty and partial scans (${language})`, () => {
@@ -42,7 +42,28 @@ for (const language of ['en', 'ko']) {
       assert.ok(html.includes(translations[language][`modelhub.staging.${key}`]));
     }
     assert.ok(html.includes('symlink refused') && html.includes('1970-01-01T00:00:01.000Z'));
-    assert.ok(!/delete|삭제하기|orphan/i.test(html));
+    assert.ok(!/orphan/i.test(html));
+  });
+  test(`remove is offered only for non-active entries; removal_incomplete is labelled (${language})`, () => {
+    const dict = translations[language];
+    const remove = `>${dict['modelhub.staging.remove']}</button>`;
+    const only = (entry, removing) => render({ ...empty, entries: [entry] }, null, language, removing);
+    const active = only({ id: 'live', state: 'active', reason: 'registered_attempt', size_bytes: 1, marker: null, errors: [] });
+    assert.ok(!active.includes(remove), 'an active attempt has no Remove button');
+    const unknown = only({ id: 'kept', state: 'unknown', reason: 'no_durable_liveness_evidence', size_bytes: 1, marker: null, errors: [] });
+    assert.ok(unknown.includes(remove));
+    const pending = only({ id: 'kept', state: 'unknown', reason: 'no_durable_liveness_evidence', size_bytes: 1, marker: null, errors: [] }, new Set(['kept']));
+    assert.ok(pending.includes(dict['modelhub.staging.removing']) && pending.includes('disabled') && !pending.includes(remove));
+    const half = only({ id: 'removing-1-2-3', state: 'unknown', reason: 'removal_incomplete', size_bytes: null, marker: null, errors: [] });
+    assert.ok(dict['modelhub.staging.removal_incomplete']);
+    assert.ok(half.includes(dict['modelhub.staging.removal_incomplete']) && half.includes(remove));
+  });
+  test(`confirm text names the no-proof case and the title is no longer read-only (${language})`, () => {
+    const dict = translations[language];
+    for (const key of ['removeConfirm', 'removeConfirmUnproven', 'removeTitle', 'removed']) assert.ok(dict[`modelhub.staging.${key}`], key);
+    for (const param of ['{id}', '{size}', '{repo}']) assert.ok(dict['modelhub.staging.removeConfirm'].includes(param), param);
+    assert.ok(/KubeMetal/.test(dict['modelhub.staging.removeConfirmUnproven']) && /curl/.test(dict['modelhub.staging.removeConfirmUnproven']));
+    assert.ok(!/read only|읽기 전용/i.test(dict['modelhub.staging.title']));
   });
 }
 

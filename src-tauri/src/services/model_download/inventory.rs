@@ -48,6 +48,16 @@ pub struct StagingInventory {
     pub truncated: bool,
 }
 
+/// Bounded size of one opened attempt directory; `None` when the walk was incomplete
+/// (an error or a cap), never a partial total presented as complete (D22).
+pub(super) fn measure_attempt(file: File) -> Option<u64> {
+    let mut remaining = MAX_ENTRIES;
+    let mut truncated = false;
+    measure(file, &mut remaining, 0, &mut truncated)
+        .ok()
+        .filter(|_| !truncated)
+}
+
 fn measure(
     file: File,
     remaining: &mut usize,
@@ -86,7 +96,7 @@ fn measure(
     Ok(total)
 }
 
-fn entry_id(name: &OsStr) -> String {
+pub(super) fn entry_id(name: &OsStr) -> String {
     name.as_bytes()
         .iter()
         .map(|&byte| {
@@ -199,11 +209,21 @@ fn scan_with(
             metadata.is_dir()
                 && active.get(&root.join(&name)) == Some(&(metadata.dev(), metadata.ino()))
         });
+        // D61: a removal that stopped after its rename. Never registered or adopted.
+        let removing = name
+            .as_bytes()
+            .starts_with(super::REMOVING_PREFIX.as_bytes());
         let mut entry = StagingEntry {
             id: entry_id(&name),
             size_bytes: None,
-            state: if registered { "active" } else { "unknown" },
-            reason: if registered {
+            state: if registered && !removing {
+                "active"
+            } else {
+                "unknown"
+            },
+            reason: if removing {
+                "removal_incomplete"
+            } else if registered {
                 "registered_attempt"
             } else {
                 "no_durable_liveness_evidence"

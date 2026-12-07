@@ -783,13 +783,21 @@ export interface ModelDownloadStaging {
     id: string;
     size_bytes: number | null;
     state: 'active' | 'unknown';
-    reason: 'registered_attempt' | 'no_durable_liveness_evidence';
+    /** D61: `removal_incomplete` = a removal stopped part-way; it is never resumed and can be removed again. */
+    reason: 'registered_attempt' | 'no_durable_liveness_evidence' | 'removal_incomplete';
     /** D56: the attempt's own record (repo/commit/state) — not liveness or deletion-safety evidence. */
     marker: { repo_id: string; revision: string; state: 'in_progress' | 'interrupted' } | null;
     errors: string[];
   }[];
   errors: string[];
   truncated: boolean;
+}
+
+// D61: `remove_model_download_staging` result. `observed_bytes` is the size measured just
+// before removal (null when the bounded walk was incomplete) — not a "bytes freed" claim.
+export interface RemovedStagingAttempt {
+  id: string;
+  observed_bytes: number | null;
 }
 
 export interface RagIndexResult {
