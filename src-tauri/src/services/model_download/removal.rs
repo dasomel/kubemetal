@@ -19,8 +19,8 @@ use serde::Serialize;
 
 use super::inventory::{entry_id, measure_attempt};
 use super::{
-    lock_staging_root, real_dir, rename_exclusive, staging_root, DirLock, ACTIVE_ATTEMPTS,
-    MARKER_FILE, NEXT_ATTEMPT, REMOVING_PREFIX,
+    real_dir, rename_exclusive, staging_root, DirLock, ACTIVE_ATTEMPTS, MARKER_FILE, NEXT_ATTEMPT,
+    REMOVING_PREFIX,
 };
 
 const MAX_ID_BYTES: usize = 255;
@@ -77,10 +77,22 @@ fn decode_id(id: &str) -> Result<OsString, String> {
     Ok(name)
 }
 
+/// Every refusal starts with a reason code. A symlink or non-directory swapped in
+/// after the `lstat` (O_NOFOLLOW → ELOOP, O_DIRECTORY → ENOTDIR) is `not_a_directory`;
+/// any other OS failure is `io_error`.
+fn open_error(what: &str, e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(libc::ELOOP) | Some(libc::ENOTDIR) => {
+            format!("not_a_directory: {what} is not a real directory ({e})")
+        }
+        _ => format!("io_error: cannot lock {what}: {e}"),
+    }
+}
+
 fn tombstone_path(root: &Path) -> Result<PathBuf, String> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|e| format!("Cannot timestamp staging removal: {e}"))?
+        .map_err(|e| format!("io_error: cannot timestamp staging removal: {e}"))?
         .as_nanos();
     Ok(root.join(format!(
         "{REMOVING_PREFIX}{}-{stamp}-{}",
@@ -120,13 +132,21 @@ fn remove_with(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Err("not_found: the download staging root does not exist".into())
         }
-        Err(e) => return Err(format!("Cannot inspect download staging root: {e}")),
+        Err(e) => {
+            return Err(format!(
+                "io_error: cannot inspect download staging root: {e}"
+            ))
+        }
     };
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err("not_a_directory: the download staging root is not a real directory".into());
     }
     // Same lock as create/adopt: no attempt is mid-creation or mid-adoption while we look.
-    let root_lock = lock_staging_root(&root)?;
+    let root_lock = match DirLock::acquire(&root, true) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return Err("io_error: download staging root lock unavailable".into()),
+        Err(e) => return Err(open_error("the download staging root", &e)),
+    };
     if root_lock.identity().ok() != Some((root_metadata.dev(), root_metadata.ino())) {
         return Err("identity_changed: the download staging root was replaced".into());
     }
@@ -136,7 +156,11 @@ fn remove_with(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Err(format!("not_found: staging attempt {id} no longer exists"))
         }
-        Err(e) => return Err(format!("Cannot inspect staging attempt {id}: {e}")),
+        Err(e) => {
+            return Err(format!(
+                "io_error: cannot inspect staging attempt {id}: {e}"
+            ))
+        }
     };
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(format!(
@@ -147,7 +171,7 @@ fn remove_with(
     // D53: path *and* identity — a bare path or inode can be stale.
     if ACTIVE_ATTEMPTS
         .lock()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("io_error: {e}"))?
         .get(&candidate)
         == Some(&observed)
     {
@@ -162,7 +186,7 @@ fn remove_with(
                 "in_use: staging attempt {id} is locked by another KubeMetal download"
             ))
         }
-        Err(e) => return Err(format!("Cannot lock staging attempt {id}: {e}")),
+        Err(e) => return Err(open_error(&format!("staging attempt {id}"), &e)),
     };
     if lock.identity().ok() != Some(observed) {
         return Err(format!(
@@ -176,7 +200,7 @@ fn remove_with(
     } else {
         let tombstone = tombstone_path(&root)?;
         rename_exclusive(&candidate, &tombstone)
-            .map_err(|e| format!("Cannot move staging attempt {id} aside: {e}"))?;
+            .map_err(|e| format!("io_error: cannot move staging attempt {id} aside: {e}"))?;
         // The lock follows the directory, so its identity proves what moved.
         if real_dir(&tombstone).map(|m| (m.dev(), m.ino())) != Some(observed) {
             let _ = rename_exclusive(&tombstone, &candidate);
@@ -194,7 +218,7 @@ fn remove_with(
     unlink_marker(&lock).map_err(|e| {
         format!(
             "partially_removed: {tombstone_id}; attempt marker could not be removed ({e}); \
-             it will not resume"
+             this build will not resume it"
         )
     })?;
     remove_tree(&tombstone).map_err(|e| {
@@ -229,7 +253,7 @@ pub(crate) async fn remove_attempt(
 ) -> Result<RemovedStagingAttempt, String> {
     tokio::task::spawn_blocking(move || remove(&models, &id))
         .await
-        .map_err(|e| format!("Staging removal worker failed: {e}"))?
+        .map_err(|e| format!("io_error: staging removal worker failed: {e}"))?
 }
 
 #[cfg(test)]

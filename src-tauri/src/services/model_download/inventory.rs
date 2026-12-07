@@ -209,7 +209,8 @@ fn scan_with(
             metadata.is_dir()
                 && active.get(&root.join(&name)) == Some(&(metadata.dev(), metadata.ino()))
         });
-        // D61: a removal that stopped after its rename. Never registered or adopted.
+        // D61: a removal still running (this scan takes no root lock) or one that
+        // stopped after its rename. Never registered or adopted.
         let removing = name
             .as_bytes()
             .starts_with(super::REMOVING_PREFIX.as_bytes());

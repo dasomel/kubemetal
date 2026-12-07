@@ -676,7 +676,8 @@ pub async fn list_model_download_staging(
 
 /// D61 (#221): removes ONE staging attempt by its inventory id. Accepts no path; refuses
 /// with an explicit reason (`invalid_id`, `not_found`, `not_a_directory`, `active`,
-/// `in_use`, `identity_changed`, `partially_removed`) instead of guessing.
+/// `in_use`, `identity_changed`, `partially_removed`, `io_error`) instead of guessing.
+/// A `removing-*` id resumes an earlier removal.
 #[tauri::command]
 pub async fn remove_model_download_staging(
     id: String,

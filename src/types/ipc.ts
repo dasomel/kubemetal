@@ -783,7 +783,7 @@ export interface ModelDownloadStaging {
     id: string;
     size_bytes: number | null;
     state: 'active' | 'unknown';
-    /** D61: `removal_incomplete` = a removal stopped part-way; it is never resumed and can be removed again. */
+    /** D61: `removal_incomplete` = a removal in progress or stopped part-way; never resumed, can be removed again. */
     reason: 'registered_attempt' | 'no_durable_liveness_evidence' | 'removal_incomplete';
     /** D56: the attempt's own record (repo/commit/state) — not liveness or deletion-safety evidence. */
     marker: { repo_id: string; revision: string; state: 'in_progress' | 'interrupted' } | null;
