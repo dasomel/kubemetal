@@ -88,11 +88,17 @@ class QueryClassifierTests(unittest.TestCase):
             ("어떻게 D10 설정", "hybrid", "natural_language"),
             ("D26이뭐야?", "hybrid", "natural_language"),
             ("D10브릿지가뭔가요", "hybrid", "natural_language"),
+            ("D26 뭐?", "hybrid", "natural_language"),
+            ("D26 어디서", "hybrid", "natural_language"),
+            # Same as the English "where app.config.json": the question word outranks the casing rule.
+            ("app.config.json 어디", "hybrid", "natural_language"),
             # A bare id or an id with a Korean particle but no question tail stays identifier-like.
             ("D26이", "lexical", "short_token_with_digit_or_symbol"),
             ("D26 설정", "lexical", "short_token_with_digit_or_symbol"),
             # A single-syllable tail is never matched glued: "D26왜" is not read as a question.
             ("D26왜", "lexical", "short_token_with_digit_or_symbol"),
+            # A glued tail counts only on the last token.
+            ("D26뭐야 설정", "lexical", "short_token_with_digit_or_symbol"),
             # Path and K8s rules keep priority over Korean question words.
             ("scripts/rag 뭐야", "lexical", "path_separator"),
             ("pod 뭐야", "lexical", "k8s_resource"),

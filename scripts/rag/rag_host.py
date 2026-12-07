@@ -68,14 +68,14 @@ _QUESTION_LEADS = {
     "what", "why", "how", "when", "where", "which", "who", "whom", "whose",
     "is", "are", "does", "do", "did", "can", "should", "explain", "describe",
     # Korean interrogatives also open questions ("왜 D26?", "어떻게 D10 설정"), not only close them.
-    "왜", "어떻게", "무엇", "뭐", "뭔가", "어디", "어디서", "언제", "누가", "어느", "어떤",
+    "왜", "어떻게", "무엇", "뭐", "어디", "어디서", "언제", "누가", "누구", "어느", "어떤",
 }
 # Korean is head-final: the interrogative closes the query ("D26이 뭐야?"), so it is matched
 # as a trailing token. Closed set of whole tokens (not substrings) to keep routing explainable.
 _KOREAN_QUESTION_TAILS = {
-    "뭐야", "뭐지", "뭐냐", "뭐냐고", "뭐임", "뭐예요", "뭐에요", "뭡니까", "뭔가", "뭔가요", "뭔데", "뭔지",
+    "뭐", "뭐야", "뭐지", "뭐냐", "뭐냐고", "뭐임", "뭐예요", "뭐에요", "뭡니까", "뭔가", "뭔가요", "뭔데", "뭔지",
     "무엇", "무엇인가", "무엇인가요", "무엇이야", "무엇이에요", "무엇입니까", "어떻게", "왜", "어떤가요",
-    "어때", "어때요", "언제", "어디", "어디야", "어디에", "누구",
+    "어때", "어때요", "언제", "어디", "어디서", "어디야", "어디에", "누가", "누구",
     # Request forms ask for an explanation the same way a question does ("D26 알려줘").
     "알려줘", "알려주세요", "알려줄래", "설명해", "설명해줘", "설명해주세요",
 }
