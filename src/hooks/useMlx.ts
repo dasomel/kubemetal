@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { isTrainingActive } from '../lib/trainingStatus';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { confirm, message } from '../lib/dialog';
 import type {
   MlxEnvStatus,
@@ -312,6 +313,30 @@ export function useMlx() {
     const interval = setInterval(fetchStatus, 3000);
     return () => clearInterval(interval);
   }, [shouldPoll, fetchStatus]);
+
+  // #13: the backend emits `mlx-lifecycle-wake` after a detected sleep and marks occupied
+  // slots unverified; only a get_mlx_status call actually re-checks them. Fetch on the event,
+  // then keep fetching while a flag is still set so the check runs and the notice clears once
+  // the process is confirmed. 10s: each check probes the pid/cmdline and serving's /v1/models,
+  // and a still-unverified slot after wake is not something a faster cadence would fix.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen('mlx-lifecycle-wake', () => {
+      if (!disposed) void fetchStatus();
+    }).then((stop) => { if (disposed) stop(); else unlisten = stop; })
+      .catch((err: unknown) => console.error('mlx-lifecycle-wake listen failed', err));
+    return () => { disposed = true; unlisten?.(); };
+  }, [fetchStatus]);
+
+  const needsReverification =
+    !!mlxStatus?.training_needs_reverification || !!mlxStatus?.serving_needs_reverification;
+
+  useEffect(() => {
+    if (!needsReverification) return;
+    const interval = setInterval(fetchStatus, 10000);
+    return () => clearInterval(interval);
+  }, [needsReverification, fetchStatus]);
 
   useEffect(() => {
     const state = mlxStatus?.env_setup?.state;

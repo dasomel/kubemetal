@@ -234,6 +234,10 @@ export interface MlxStatus {
   training?: MlxTrainingState;
   serving?: MlxServingState;
   last_serving_error?: string;
+  /** Sleep/wake detected while training existed; the process identity check has not passed yet. */
+  training_needs_reverification: boolean;
+  /** Sleep/wake detected while serving existed; pid + `/v1/models` 200 has not been confirmed yet. */
+  serving_needs_reverification: boolean;
 }
 
 export interface HfModel {

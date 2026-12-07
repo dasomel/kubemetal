@@ -11,6 +11,7 @@ import { GpuBenchmarkCard } from './GpuBenchmarkCard';
 import { MlxServingCard } from './MlxServingCard';
 import { MlxOrphanedProcessesCard } from './MlxOrphanedProcessesCard';
 import { AdapterStagingCard } from './AdapterStagingCard';
+import { MlxWakeReverificationNotice } from './MlxWakeReverificationNotice';
 import { CumetalCard } from './CumetalCard';
 import { CumetalSmokeCard } from './CumetalSmokeCard';
 import { LocalInferenceRuntimeCard } from './LocalInferenceRuntimeCard';
@@ -167,6 +168,7 @@ export const MlxStudio: React.FC = () => {
         className={activeTab === 'training' ? 'space-y-4 focus-visible:outline-none' : 'hidden'}
         tabIndex={0}
       >
+        <MlxWakeReverificationNotice slot="training" pending={!!mlxStatus?.training_needs_reverification} />
         {envReady ? (
           <>
             {oldPythonNote}
@@ -191,6 +193,7 @@ export const MlxStudio: React.FC = () => {
         className={activeTab === 'serving' ? 'space-y-4 focus-visible:outline-none' : 'hidden'}
         tabIndex={0}
       >
+        <MlxWakeReverificationNotice slot="serving" pending={!!mlxStatus?.serving_needs_reverification} />
         {envReady ? (
           <>
             {oldPythonNote}
