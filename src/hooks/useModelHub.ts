@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { message } from '../lib/dialog';
-import type { HfModel, DownloadStatus, LocalModel, ModelDownloadStaging } from '../types/ipc';
+import { confirm, message } from '../lib/dialog';
+import type { HfModel, DownloadStatus, LocalModel, ModelDownloadStaging, RemovedStagingAttempt } from '../types/ipc';
 import { createStagingReader } from '../lib/modelDownloadStaging';
 import type { StagingSnapshot } from '../lib/modelDownloadStaging';
 import { useTranslation } from '../i18n/i18nContext';
@@ -32,6 +32,45 @@ export function useModelHub() {
     const timer = setInterval(() => { void reader.refresh(); }, 3000);
     return () => { clearInterval(timer); reader.dispose(); stagingReader.current = null; };
   }, []);
+
+  // D61: one attempt at a time per id; the backend re-checks every guard after confirmation.
+  const [removingStagingIds, setRemovingStagingIds] = useState<Set<string>>(new Set());
+  const stagingEntries = stagingSnapshot.inventory?.entries;
+  const removeStagingAttempt = useCallback(async (id: string) => {
+    const entry = stagingEntries?.find((e) => e.id === id);
+    const size = entry?.size_bytes == null
+      ? t('modelhub.staging.sizeUnknown')
+      : t('modelhub.staging.bytes', { size: entry.size_bytes });
+    const repo = entry?.marker?.repo_id ?? t('modelhub.staging.repoUnknown');
+    // Only an `interrupted` marker says every curl child was awaited; anything else
+    // (no marker, `in_progress`, a leftover removal) has no proof that nothing writes to it.
+    const unproven = entry?.marker?.state !== 'interrupted';
+    const text = t('modelhub.staging.removeConfirm', { id, size, repo })
+      + (unproven ? `
+
+${t('modelhub.staging.removeConfirmUnproven')}` : '');
+    const approved = await confirm(text, {
+      title: t('modelhub.staging.removeTitle'), kind: 'warning', okLabel: t('modelhub.staging.remove'), cancelLabel: t('common.cancel'),
+    });
+    if (!approved) return;
+    setRemovingStagingIds((prev) => new Set(prev).add(id));
+    try {
+      const removed = await invoke<RemovedStagingAttempt>('remove_model_download_staging', { id });
+      const observed = removed.observed_bytes === null
+        ? t('modelhub.staging.sizeUnknown')
+        : t('modelhub.staging.bytes', { size: removed.observed_bytes });
+      await message(t('modelhub.staging.removed', { id: removed.id, size: observed }), { title: 'KubeMetal', kind: 'info' });
+    } catch (err) {
+      await message(String(err), { title: 'KubeMetal', kind: 'error' });
+    } finally {
+      setRemovingStagingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      refreshStaging();
+    }
+  }, [stagingEntries, refreshStaging, t]);
 
   const prevDownloadsRef = useRef<DownloadStatus[]>([]);
 
@@ -165,6 +204,8 @@ export function useModelHub() {
     staging: stagingSnapshot.inventory,
     stagingError: stagingSnapshot.error,
     refreshStaging,
+    removeStagingAttempt,
+    removingStagingIds,
     searchResults,
     searching,
     search,

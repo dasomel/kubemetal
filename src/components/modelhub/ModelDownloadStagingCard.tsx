@@ -6,9 +6,12 @@ interface Props {
   inventory: ModelDownloadStaging | null;
   error: string | null;
   onRefresh: () => void;
+  /** D61: removes one attempt after the user confirms; the backend re-checks every guard. */
+  onRemove: (id: string) => void;
+  removingIds: ReadonlySet<string>;
 }
 
-export const ModelDownloadStagingCard: React.FC<Props> = ({ inventory, error, onRefresh }) => {
+export const ModelDownloadStagingCard: React.FC<Props> = ({ inventory, error, onRefresh, onRemove, removingIds }) => {
   const { t } = useTranslation();
   const partial = inventory && (inventory.errors.length > 0 || inventory.entries.some(entry => entry.errors.length > 0));
   return (
@@ -42,6 +45,16 @@ export const ModelDownloadStagingCard: React.FC<Props> = ({ inventory, error, on
               </p>
             )}
             {entry.errors.map((detail, index) => <p key={index} className="text-caption text-danger break-all">{detail}</p>)}
+            {entry.state !== 'active' && (
+              <button
+                type="button"
+                onClick={() => onRemove(entry.id)}
+                disabled={removingIds.has(entry.id)}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-caption text-danger hover:bg-danger/10 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                {removingIds.has(entry.id) ? t('modelhub.staging.removing') : t('modelhub.staging.remove')}
+              </button>
+            )}
           </div>
         ))}
       </>}

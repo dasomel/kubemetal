@@ -12,6 +12,8 @@ export const ModelHub: React.FC = () => {
     staging,
     stagingError,
     refreshStaging,
+    removeStagingAttempt,
+    removingStagingIds,
     searchResults,
     searching,
     search,
@@ -79,7 +81,13 @@ export const ModelHub: React.FC = () => {
 
       <DownloadStatusCard downloads={downloads} />
 
-      <ModelDownloadStagingCard inventory={staging} error={stagingError} onRefresh={refreshStaging} />
+      <ModelDownloadStagingCard
+        inventory={staging}
+        error={stagingError}
+        onRefresh={refreshStaging}
+        onRemove={removeStagingAttempt}
+        removingIds={removingStagingIds}
+      />
 
       <LocalModelsCard
         models={localModels}
