@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-08-support-bundle-tier-label",
+  "task": "#17 criterion 10 (agent-only vs full-stack reflected in the capability model): make the support bundle's tier/bridge labels testable and derive the tier from the one D30 resolver",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/services/support_bundle.rs",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-08-support-bundle-tier-label.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Read-only audit of #17's 11 criteria against origin/main: 1 met (redaction), 8 partial, 2 unmet. Picked the one self-contained item needing no owner decision: the L1/L2 tier string in capability_matrix.json was computed inline in an async function with no test. Out of scope: making the health verdict tier-aware (changes what healthy means; owner decision). Agent Teams feature not available; roles ran as separate subagents (research audit, independent review); implementation by the lead as single writer."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Code reading: the only capability-matrix test fed a hard-coded colima tier string, so a regression mapping an unset external level to L2 would pass every test; the inline code also restated the D30 default instead of using DeployTarget::effective_integration_level.",
+      "evidence": [
+        "policy:docs/03 D30 external clusters default to agent-only (L1); full-stack L2 is opt-in"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Extracted bridge_label and deploy_tier_label(&DeployTarget); the tier now comes from is_colima() then effective_integration_level(), the single D30 resolver. Output strings unchanged for every input. Unit test covers colima with each stored level, external unset/AgentOnly/FullStack, and all three bridge variants; the existing fixture now calls the label function instead of a literal."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Rust unit tests, clippy with -D warnings, and the full verify gate.",
+      "status": "passed",
+      "scope": "macOS host, worktree branch test/17-deploy-tier-labels; unit level only, no running app and no real external cluster",
+      "evidence": [
+        "test:cargo test --locked --lib support_bundle: 52 passed, 0 failed",
+        "test:cargo clippy --locked --lib --tests -- -D warnings: clean",
+        "test:PATH=/opt/homebrew/bin:$PATH make verify: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Independent review agent compared old vs new behavior for every input and checked D30 against deploy_target.rs and docs/02: APPROVE; should-fix (tier restated the D30 default instead of using effective_integration_level) applied; nit (fixture literal) applied.",
+      "status": "passed",
+      "scope": "Independent read-only review of the diff; unit-level gates only",
+      "evidence": [
+        "test:reviewer cargo test --lib support_bundle: 52 passed",
+        "test:reviewer cargo clippy --lib --tests -D warnings: clean"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Tier/bridge labels in the support bundle are now unit-tested and derived from the single D30 resolver. Not verified: a support bundle generated in the running app against a real external cluster. #17 criterion 10 stays PARTIAL: the health verdict still ignores L1/L2.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "PR opened on test/17-deploy-tier-labels; #17 stays open.",
+      "state": "A"
+    }
+  ]
+}

@@ -566,25 +566,8 @@ pub async fn create_support_bundle_impl(
         .await
         .ok()
         .map(|target| {
-            let bridge_desc = match &target.bridge {
-                crate::services::deploy_target::BridgeState::KeepBase => "keep-base".to_string(),
-                crate::services::deploy_target::BridgeState::Verified { host } => {
-                    format!("verified({host})")
-                }
-                crate::services::deploy_target::BridgeState::Unverified { reason_code, .. } => {
-                    format!("unverified({reason_code})")
-                }
-            };
-            let tier = if target.is_colima() {
-                "local (full-stack)".to_string()
-            } else if matches!(
-                target.integration_level,
-                Some(crate::services::deploy_target::IntegrationLevel::FullStack)
-            ) {
-                "external (full-stack L2)".to_string()
-            } else {
-                "external (agent-only L1)".to_string()
-            };
+            let bridge_desc = bridge_label(&target.bridge);
+            let tier = deploy_tier_label(&target).to_string();
             DeployTargetCapability {
                 context: target.context.clone(),
                 namespace: target.namespace.clone(),
@@ -1125,6 +1108,30 @@ pub fn verify_support_bundle_dir(
     })
 }
 
+/// Bridge state as recorded in `capability_matrix.json`.
+fn bridge_label(bridge: &crate::services::deploy_target::BridgeState) -> String {
+    use crate::services::deploy_target::BridgeState;
+    match bridge {
+        BridgeState::KeepBase => "keep-base".to_string(),
+        BridgeState::Verified { host } => format!("verified({host})"),
+        BridgeState::Unverified { reason_code, .. } => format!("unverified({reason_code})"),
+    }
+}
+
+/// Integration tier as recorded in `capability_matrix.json` (D30). The app's own colima is
+/// full-stack; an external cluster's tier comes from `effective_integration_level`, the one
+/// place that resolves an unset level (external default: agent-only L1).
+fn deploy_tier_label(target: &crate::services::deploy_target::DeployTarget) -> &'static str {
+    use crate::services::deploy_target::IntegrationLevel;
+    if target.is_colima() {
+        return "local (full-stack)";
+    }
+    match target.effective_integration_level() {
+        IntegrationLevel::FullStack => "external (full-stack L2)",
+        IntegrationLevel::AgentOnly => "external (agent-only L1)",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1132,6 +1139,54 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn deploy_tier_and_bridge_labels() {
+        use crate::services::deploy_target::{BridgeState, DeployTarget, IntegrationLevel};
+        let colima = DeployTarget::for_context(crate::services::deploy_target::colima_context());
+        let external = DeployTarget::for_context("lab-cluster");
+        let with = |base: &DeployTarget, level: Option<IntegrationLevel>| DeployTarget {
+            integration_level: level,
+            ..base.clone()
+        };
+        // colima is full-stack whatever the stored level says.
+        for level in [
+            None,
+            Some(IntegrationLevel::AgentOnly),
+            Some(IntegrationLevel::FullStack),
+        ] {
+            assert_eq!(
+                deploy_tier_label(&with(&colima, level)),
+                "local (full-stack)"
+            );
+        }
+        // External: unset is the D30 default (L1), never an assumed L2.
+        assert_eq!(deploy_tier_label(&external), "external (agent-only L1)");
+        assert_eq!(
+            deploy_tier_label(&with(&external, Some(IntegrationLevel::AgentOnly))),
+            "external (agent-only L1)"
+        );
+        assert_eq!(
+            deploy_tier_label(&with(&external, Some(IntegrationLevel::FullStack))),
+            "external (full-stack L2)"
+        );
+
+        assert_eq!(bridge_label(&BridgeState::KeepBase), "keep-base");
+        assert_eq!(
+            bridge_label(&BridgeState::Verified {
+                host: "10.0.0.5".into()
+            }),
+            "verified(10.0.0.5)"
+        );
+        assert_eq!(
+            bridge_label(&BridgeState::Unverified {
+                candidates: vec!["10.0.0.9".into()],
+                reason_code: "unreachable".into(),
+                detail: Some("timeout".into()),
+            }),
+            "unverified(unreachable)"
+        );
+    }
 
     fn create_test_temp_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -1511,7 +1566,12 @@ mod tests {
                 context: "colima".into(),
                 namespace: "default".into(),
                 is_colima: true,
-                tier: "local (full-stack)".into(),
+                tier: deploy_tier_label(
+                    &crate::services::deploy_target::DeployTarget::for_context(
+                        crate::services::deploy_target::colima_context(),
+                    ),
+                )
+                .into(),
                 storage_class: Some("standard".into()),
                 bridge: "keep-base".into(),
             }),
