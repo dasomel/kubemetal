@@ -95,7 +95,10 @@ pub async fn get_hardware_spec() -> Result<HardwareSpec, String> {
 ///
 /// `None` unless exactly one `Total Number of Cores:` line carries a positive integer:
 /// a missing or non-numeric value, `0`, or two reporting GPUs is "unknown", never a
-/// fact (D22) — the same rules as `scripts/cumetal/matrix/host_manifest.py`.
+/// fact (D22). Same 0/ambiguity rules as `scripts/cumetal/matrix/host_manifest.py`, with
+/// one deliberate difference: that script requires exactly one display *device*, this
+/// requires exactly one *core-count line*, so a second device that reports no cores
+/// (e.g. a display adapter without the field) does not hide the one GPU that does.
 fn parse_gpu_core_count(stdout: &str) -> Option<u32> {
     let mut counts = stdout.lines().filter_map(|line| {
         let (key, value) = line.split_once(':')?;
@@ -478,6 +481,12 @@ mod tests {
             None
         );
         assert_eq!(parse_gpu_core_count(""), None);
+    }
+
+    #[test]
+    fn gpu_core_count_ignores_a_second_device_without_a_core_line() {
+        let other = format!("{SP_ONE_GPU}\n    Display Adapter:\n      Type: Display\n");
+        assert_eq!(parse_gpu_core_count(&other), Some(20));
     }
 
     #[test]
