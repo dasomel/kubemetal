@@ -92,6 +92,11 @@ export const GuardrailEventHistoryView: React.FC<{ state: HistoryState; onRefres
     thermal: t('mlx.causeThermal'),
     wake: t('mlx.guardrail.history.wake'),
     wake_error: t('mlx.guardrail.history.wakeError'),
+    orphan_terminated: t('mlx.guardrail.history.orphanTerminated'),
+    orphan_termination_failed: t('mlx.guardrail.history.orphanTerminationFailed'),
+    mlflow_run_killed: t('mlx.guardrail.history.mlflowRunKilled'),
+    mlflow_reconcile_failed: t('mlx.guardrail.history.mlflowReconcileFailed'),
+    unexpected_exit: t('mlx.guardrail.history.unexpectedExit'),
   };
 
   return (

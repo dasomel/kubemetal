@@ -979,8 +979,9 @@ async fn run_training_reader(
     if let Ok(home) = home_dir() {
         crate::services::mlx_lifecycle::remove_pid_marker(&home, "training", pid).await;
     }
+    let finalize_app = app.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let state = app.state::<MlxState>();
+        let state = finalize_app.state::<MlxState>();
         training_staging::finalize(
             &state,
             &mut attempt,
@@ -995,12 +996,7 @@ async fn run_training_reader(
         )
     })
     .await;
-    match result {
-        Ok(Ok(Some(r))) => crate::services::mlx_lifecycle::reconcile_mlflow_run(r).await,
-        Ok(Ok(None)) => {}
-        Ok(Err(e)) => eprintln!("[mlx] Failed to finalize staging attempt: {e}"),
-        Err(e) => eprintln!("[mlx] Staging finalization task failed: {e}"),
-    }
+    training_staging::settle(&app, pid, result).await;
 }
 
 /// 현재 메모리 압력, 발열 상태, 발열 일시정지 설정을 조회하여 프로세스 스폰 허용 여부를 검사한다(D40).

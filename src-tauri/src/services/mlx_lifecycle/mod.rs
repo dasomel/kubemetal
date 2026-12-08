@@ -3,6 +3,7 @@
 pub mod admission;
 pub mod marker;
 pub mod reconcile;
+pub mod recovery_events;
 mod session;
 pub mod wake;
 
@@ -24,6 +25,7 @@ pub use reconcile::{
     evaluate_reconciliation_result, mlflow_reconciliation_decision, parse_curl_http_response,
     reconcile_mlflow_run, MlflowRunReconciliation,
 };
+pub use recovery_events::RecoveryEvent;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -92,6 +94,7 @@ pub(crate) fn orphan_termination_candidate(
 /// 여기서 marker, 생존 여부, 명령줄, 현재 세션 소유권을 다시 스캔해 PID 재사용을 막는다.
 #[tauri::command]
 pub async fn terminate_orphaned_mlx_process(
+    app: tauri::AppHandle,
     state: State<'_, MlxState>,
     pid: u32,
 ) -> Result<OrphanScan, String> {
@@ -114,6 +117,23 @@ pub async fn terminate_orphaned_mlx_process(
     let start_time = orphan.start_time.ok_or_else(|| {
         format!("Process {pid} has a legacy PID-only marker; its start time cannot be verified, so it was not terminated.")
     })?;
+    // #13 AC11: once a signal may have been sent, success and failure both get a
+    // correlation ID. Refusals above changed nothing and stay plain errors.
+    let outcome = terminate_and_wait(pid, use_process_group, start_time).await;
+    recovery_events::orphan_termination_event(pid, &orphan.kind, start_time, &outcome).record(&app);
+    outcome?;
+
+    remove_pid_marker(&home, &orphan.kind, pid).await;
+
+    let fresh_tracked_pids = session::tracked_mlx_pids(&state)?;
+    scan_orphaned_mlx_processes(&dir, &fresh_tracked_pids).await
+}
+
+async fn terminate_and_wait(
+    pid: u32,
+    use_process_group: bool,
+    start_time: u64,
+) -> Result<(), String> {
     crate::commands::mlx::terminate_pid(pid, use_process_group, Some(start_time)).await?;
 
     let exited = tokio::task::spawn_blocking(move || {
@@ -133,9 +153,5 @@ pub async fn terminate_orphaned_mlx_process(
                 * ORPHAN_EXIT_POLL_INTERVAL.as_secs_f64()
         ));
     }
-
-    remove_pid_marker(&home, &orphan.kind, pid).await;
-
-    let fresh_tracked_pids = session::tracked_mlx_pids(&state)?;
-    scan_orphaned_mlx_processes(&dir, &fresh_tracked_pids).await
+    Ok(())
 }

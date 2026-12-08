@@ -152,3 +152,24 @@ test('renders newest first, all fields, optional details, absent PID and unknown
     }
   }
 });
+
+test('#13 AC11 recovery reasons render translated labels, never the raw code, with their evidence', () => {
+  const recovery = {
+    orphan_terminated: 'orphanTerminated', orphan_termination_failed: 'orphanTerminationFailed',
+    mlflow_run_killed: 'mlflowRunKilled', mlflow_reconcile_failed: 'mlflowReconcileFailed',
+    unexpected_exit: 'unexpectedExit',
+  };
+  for (const lang of ['en', 'ko']) {
+    const labels = new Set();
+    for (const [reason, key] of Object.entries(recovery)) {
+      const label = translations[lang][`mlx.guardrail.history.${key}`];
+      assert.ok(label, `${lang} label for ${reason}`);
+      labels.add(label);
+      const html = render({ ...empty, events: [event(1, { action: 'reconcile', reason, details: 'signal=9, run_id=r1' })] }, lang);
+      assert.ok(html.includes(label));
+      assert.ok(!html.includes(reason), `raw ${reason} leaked in ${lang}`);
+      assert.ok(html.includes('signal=9, run_id=r1'));
+    }
+    assert.equal(labels.size, Object.keys(recovery).length, 'success and failure labels must differ');
+  }
+});
