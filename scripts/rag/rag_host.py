@@ -533,10 +533,40 @@ def exact_search(chunks, query, top_k):
              "score": 1.0, "mode": "exact"}
             for item in ranked[:max(0, top_k)]]
 
-def lexical_search(chunks, query, top_k, connection_factory=sqlite3.connect):
+# Every Hangul block: syllables, Jamo, Compatibility Jamo, Jamo Extended-A/B and halfwidth
+# Hangul. Defined once: the lexical index and the lexical query must split on exactly the
+# same boundary.
+_HANGUL_RANGES = (
+    (0xAC00, 0xD7A3), (0x1100, 0x11FF), (0x3130, 0x318F),
+    (0xA960, 0xA97F), (0xD7B0, 0xD7FF), (0xFFA0, 0xFFDC),
+)
+_HANGUL = "".join(f"{chr(low)}-{chr(high)}" for low, high in _HANGUL_RANGES)
+# `[^\W_]` is exactly str.isalnum(). A Hangul char next to a non-Hangul alnum char is a
+# boundary; a space beside a non-alnum Hangul-range code point cannot change any token.
+_SCRIPT_BOUNDARY = re.compile(
+    rf"(?<=[{_HANGUL}])(?=[^\W_{_HANGUL}])|(?<=[^\W_{_HANGUL}])(?=[{_HANGUL}])"
+)
+
+
+def split_script_boundaries(text):
+    """Insert a space where a Hangul char touches a non-Hangul alnum char.
+
+    Korean attaches particles to identifiers without a space ("D26은", "MLflow의",
+    "5001번"); unicode61 and an alnum splitter both read those as one token, so "D26"
+    never matched "D26은". Applied to both indexed text and the query. None passes through.
+    """
+    if text is None:
+        return None
+    return _SCRIPT_BOUNDARY.sub(" ", text)
+
+
+def lexical_query_tokens(query):
+    """Alnum runs of the script-split query; each is later quoted as an FTS5 string."""
+    # Lone particle tokens ("이란", "은") are kept: they are OR terms whose low IDF
+    # already discounts them in BM25, and no stopword list here is backed by evidence.
     tokens = []
     token = []
-    for char in query:
+    for char in split_script_boundaries(query):
         if char.isalnum():
             token.append(char)
         elif token:
@@ -544,6 +574,11 @@ def lexical_search(chunks, query, top_k, connection_factory=sqlite3.connect):
             token = []
     if token:
         tokens.append("".join(token))
+    return tokens
+
+
+def lexical_search(chunks, query, top_k, connection_factory=sqlite3.connect):
+    tokens = lexical_query_tokens(query)
     if not tokens:
         return []
 
@@ -552,8 +587,10 @@ def lexical_search(chunks, query, top_k, connection_factory=sqlite3.connect):
         # Rebuild from the available first slice; persistent indexing is intentionally deferred.
         connection = connection_factory(str(Path(temp_dir) / "chunks.sqlite3"))
         connection.execute("CREATE VIRTUAL TABLE chunks USING fts5(text, filename, source, tokenize='unicode61')")
+        # Only the indexed copy is script-split; results below come from the original chunk.
         connection.executemany("INSERT INTO chunks(text, filename, source) VALUES (?, ?, ?)",
-                               [(item.get("text"), item.get("filename"), item.get("source")) for item in chunks])
+                               [tuple(split_script_boundaries(item.get(field))
+                                      for field in ("text", "filename", "source")) for item in chunks])
         # Quote each token so user input cannot introduce FTS operators or column filters.
         match_query = " OR ".join('"' + value.replace('"', '""') + '"' for value in tokens)
         rows = connection.execute(
