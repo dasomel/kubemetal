@@ -8,8 +8,10 @@
 use serde::Serialize;
 
 use crate::commands::colima::{get_cluster_status, ClusterStatus};
+use crate::commands::deploy_target::load_deploy_target;
 use crate::commands::guardrails::{get_guardrail_status, GuardrailStatus};
 use crate::commands::kagent::{get_kagent_diagnostics, KagentDiagnosticReport};
+use crate::services::deploy_target::IntegrationLevel;
 
 #[derive(Debug, Serialize)]
 pub struct SystemHealthSummary {
@@ -21,26 +23,109 @@ pub struct SystemHealthSummary {
     pub guardrails_error: Option<String>,
     pub kagent: Option<KagentDiagnosticReport>,
     pub kagent_error: Option<String>,
-    /// "healthy" | "degraded" | "unknown" — `derive_overall_status`가 매기는 최소 판정.
+    /// 저장된 배포 대상이 **외부** 클러스터일 때만 채워진다(colima 대상이면 `None`).
+    /// 위의 `colima`/`kagent` 필드는 그대로 colima 컨텍스트를 본다 — 이 필드는 추가분이다.
+    pub deploy_target: Option<DeployTargetHealth>,
+    /// 저장된 배포 대상(`load_deploy_target`) 자체를 읽지 못했을 때의 에러. 이때는 무엇을
+    /// 검사해야 할지 모르므로 `overall`은 최소 `degraded`다(D22).
+    pub deploy_target_error: Option<String>,
+    /// "healthy" | "degraded" | "unknown" — `derive_overall_status_with_target`가 매기는 최소 판정.
     pub overall: String,
+}
+
+/// 외부 배포 대상의 헬스(#17). D30: 외부 클러스터 기본은 L1 에이전트 온리이고, L2
+/// 풀스택은 옵트인이다 — 그래서 판정 규칙이 `integration_level`에 따라 갈린다
+/// (`external_target_unhealthy` 참고, 2026-12-08 오너 결정).
+#[derive(Debug, Serialize)]
+pub struct DeployTargetHealth {
+    /// 저장된 대상의 kubeconfig 컨텍스트.
+    pub context: String,
+    /// `DeployTarget::effective_integration_level()` — `"agent-only"` | `"full-stack"`.
+    pub integration_level: IntegrationLevel,
+    /// 그 컨텍스트로 돌린 `get_kagent_diagnostics` 결과. 실패하면 `None` + `kagent_error`.
+    pub kagent: Option<KagentDiagnosticReport>,
+    pub kagent_error: Option<String>,
 }
 
 #[tauri::command]
 pub async fn get_system_health_summary(
     app: tauri::AppHandle,
 ) -> Result<SystemHealthSummary, String> {
-    // 세 조회는 서로 무관하므로 동시에 실행한다(kagent.rs의 기존 tokio::join! 패턴과 동일).
-    let (colima_result, guardrails_result, kagent_result) = tokio::join!(
+    // 저장된 배포 대상을 먼저 읽는다 — 외부 대상일 때만 추가 프로브가 필요하므로 아래
+    // join에 앞선다(로컬 파일 하나를 읽는 비용). 기존 커맨드를 그대로 써서 대상 해석이
+    // 두 곳으로 갈라지지 않게 한다.
+    // `get_deploy_target`가 아니라 부작용 없는 `load_deploy_target`을 쓴다 — 헬스 읽기가
+    // 활성 대상 전역(`set_active`)을 덮어쓰면 동시 저장과 경쟁한다.
+    let target_result = load_deploy_target(&app);
+    let external = match &target_result {
+        Ok(target) if !target.is_colima() => {
+            Some((target.context.clone(), target.effective_integration_level()))
+        }
+        _ => None,
+    };
+    let external_context = external.as_ref().map(|(context, _)| context.clone());
+
+    // 네 조회는 서로 무관하므로 동시에 실행한다(kagent.rs의 기존 tokio::join! 패턴과 동일).
+    //
+    // 지연 비용: 외부 kubectl 조회는 `kubectl_json`의 `--request-timeout=30s`를 따른다.
+    // 동시에 돌기 때문에 합산되지는 않지만, 도달 불가능한 외부 클러스터는 요약 전체를
+    // 최대 ~30초 늦출 수 있다. 헬스 요약 전용의 더 짧은 타임아웃 경로는 따로 만들지
+    // 않기로 했다 — 같은 클러스터를 두 타임아웃으로 다르게 판정하는 갈래가 생기고,
+    // 느린 외부 API를 "실패"로 잘라 degraded를 지어내는 것보다 실제 결과를 기다리는
+    // 편이 D22에 맞다.
+    let (colima_result, guardrails_result, kagent_result, target_kagent_result) = tokio::join!(
         get_cluster_status(),
         get_guardrail_status(app.clone()),
         get_kagent_diagnostics(None),
+        async move {
+            match external_context {
+                Some(context) => Some(get_kagent_diagnostics(Some(context)).await),
+                None => None,
+            }
+        },
     );
 
     let (colima, colima_error) = split_result(colima_result);
     let (guardrails, guardrails_error) = split_result(guardrails_result);
     let (kagent, kagent_error) = split_result(kagent_result);
 
-    let overall = derive_overall_status(colima.as_ref(), guardrails.as_ref(), kagent.as_ref());
+    let (deploy_target, deploy_target_error) = match (target_result, external, target_kagent_result)
+    {
+        (Err(e), _, _) => (None, Some(e)),
+        (Ok(_), Some((context, integration_level)), Some(result)) => {
+            let (kagent, kagent_error) = split_result(result);
+            (
+                Some(DeployTargetHealth {
+                    context,
+                    integration_level,
+                    kagent,
+                    kagent_error,
+                }),
+                None,
+            )
+        }
+        // colima 대상 — 추가 프로브 없음.
+        (Ok(_), None, None) => (None, None),
+        // 외부 대상인데 프로브 결과가 없거나(또는 그 반대) — 위 join 구성상 일어날 수 없다.
+        // 커맨드에서 panic하지 않고, colima로 조용히 떨어뜨리지도 않는다: 무엇을 봤는지
+        // 모르므로 로드 실패와 같게 취급해 degraded로 남긴다(D22).
+        (Ok(_), _, _) => (
+            None,
+            Some("internal: deploy target probe result did not match the loaded target".into()),
+        ),
+    };
+
+    let target_check = match (&deploy_target, &deploy_target_error) {
+        (_, Some(_)) => TargetCheck::LoadFailed,
+        (Some(target), None) => TargetCheck::External(target),
+        (None, None) => TargetCheck::Colima,
+    };
+    let overall = derive_overall_status_with_target(
+        colima.as_ref(),
+        guardrails.as_ref(),
+        kagent.as_ref(),
+        target_check,
+    );
 
     let snapshot = crate::services::support_bundle::health_snapshot::HealthSnapshot::new()?;
     let summary = SystemHealthSummary {
@@ -52,6 +137,8 @@ pub async fn get_system_health_summary(
         guardrails_error,
         kagent,
         kagent_error,
+        deploy_target,
+        deploy_target_error,
         overall,
     };
     crate::services::support_bundle::health_snapshot::retain_summary(&summary)?;
@@ -66,7 +153,8 @@ fn split_result<T>(result: Result<T, String>) -> (Option<T>, Option<String>) {
     }
 }
 
-/// 파생 판정 — 새 정책을 만들지 않고 각 하위 구조체가 이미 갖고 있는 필드만 본다.
+/// colima 측 파생 판정(배포 대상은 `derive_overall_status_with_target`이 합친다) —
+/// 새 정책을 만들지 않고 각 하위 구조체가 이미 갖고 있는 필드만 본다.
 /// - 셋 다 조회 자체가 실패하면 아무것도 판정할 수 없으므로 "unknown".
 /// - 하나라도 조회 실패했거나, 조회에 성공했지만 이상 신호가 있으면 "degraded":
 ///   - colima: **클러스터가 떠 있을 때만** `kubernetes_active`/`mlflow_ready`/
@@ -114,6 +202,69 @@ fn derive_overall_status(
         kagent.is_some_and(|k| k.pod_issues_count > 0 || (k.kagent_installed && !k.kagent_ready));
 
     if any_lookup_failed || colima_unhealthy || guardrails_unhealthy || kagent_unhealthy {
+        "degraded".to_string()
+    } else {
+        "healthy".to_string()
+    }
+}
+
+/// 저장된 배포 대상이 판정에 무엇을 보태는가.
+#[derive(Debug, Clone, Copy)]
+enum TargetCheck<'a> {
+    /// colima가 대상 — colima 측 판정이 곧 전체 판정이다(기존 동작 그대로).
+    Colima,
+    /// 대상 자체를 읽지 못했다 — 무엇을 검사할지 모르므로 healthy일 수 없다(D22).
+    LoadFailed,
+    /// 외부 대상 — `external_target_unhealthy`의 L1/L2 규칙을 따른다.
+    External(&'a DeployTargetHealth),
+}
+
+/// 외부 대상의 이상 신호(D30, 2026-12-08 오너 결정).
+/// - 어느 수준이든 kagent 조회 실패 → 이상(판정 근거가 없다).
+/// - L1 에이전트 온리: 에이전트가 곧 통합이므로 kagent가 **설치되고 준비돼야** 정상이다.
+///   스택이 없는 게 정상인 수준이라 `pod_issues_count`는 보지 않는다(MLflow/SeaweedFS
+///   부재는 degraded가 아니다).
+/// - L2 풀스택: colima와 같은 규칙 — `pod_issues_count > 0` 또는 설치됐는데 미준비면
+///   이상, kagent 미설치는 옵트인이라 정상.
+fn external_target_unhealthy(target: &DeployTargetHealth) -> bool {
+    let Some(k) = target.kagent.as_ref() else {
+        return true;
+    };
+    match target.integration_level {
+        IntegrationLevel::AgentOnly => !(k.kagent_installed && k.kagent_ready),
+        IntegrationLevel::FullStack => {
+            k.pod_issues_count > 0 || (k.kagent_installed && !k.kagent_ready)
+        }
+    }
+}
+
+/// colima 측 판정(`derive_overall_status`, 변경 없음)에 배포 대상을 합친다.
+/// - `unknown`은 "아무것도 관측하지 못함"일 때만 유지한다: colima 측 세 조회가 모두
+///   실패했고 외부 kagent 조회도 결과가 없을 때(대상 로드 실패 포함). 외부 kagent만
+///   성공했다면 관측은 있지만 나머지가 실패한 것이므로 `degraded`다 — 외부 조회 하나의
+///   실패/성공이 `healthy`로 새는 경로는 없다.
+/// - 그 외에는 colima 측이 degraded이거나 대상이 이상이면 `degraded`.
+fn derive_overall_status_with_target(
+    colima: Option<&ClusterStatus>,
+    guardrails: Option<&GuardrailStatus>,
+    kagent: Option<&KagentDiagnosticReport>,
+    target: TargetCheck<'_>,
+) -> String {
+    let base = derive_overall_status(colima, guardrails, kagent);
+    let (target_observed, target_unhealthy) = match target {
+        TargetCheck::Colima => (false, false),
+        TargetCheck::LoadFailed => (false, true),
+        TargetCheck::External(t) => (t.kagent.is_some(), external_target_unhealthy(t)),
+    };
+    if base == "unknown" {
+        return if target_observed {
+            "degraded"
+        } else {
+            "unknown"
+        }
+        .to_string();
+    }
+    if base == "degraded" || target_unhealthy {
         "degraded".to_string()
     } else {
         "healthy".to_string()
@@ -290,5 +441,173 @@ mod tests {
                 "installed={installed}, ready={ready}, issues={issues}"
             );
         }
+    }
+
+    fn external(
+        level: IntegrationLevel,
+        kagent: Option<KagentDiagnosticReport>,
+    ) -> DeployTargetHealth {
+        let kagent_error = kagent.is_none().then(|| "kubectl timed out".to_string());
+        DeployTargetHealth {
+            context: "narwhal".to_string(),
+            integration_level: level,
+            kagent: kagent.map(|mut k| {
+                k.target_context = "narwhal".to_string();
+                k
+            }),
+            kagent_error,
+        }
+    }
+
+    fn kagent_state(installed: bool, ready: bool, issues: usize) -> KagentDiagnosticReport {
+        let mut k = healthy_kagent();
+        k.kagent_installed = installed;
+        k.kagent_ready = ready;
+        k.pod_issues_count = issues;
+        k
+    }
+
+    fn verdict_with(target: TargetCheck<'_>) -> String {
+        let colima = healthy_colima();
+        let guardrails = healthy_guardrails();
+        let kagent = healthy_kagent();
+        derive_overall_status_with_target(Some(&colima), Some(&guardrails), Some(&kagent), target)
+    }
+
+    /// colima 대상이면 추가 판정이 없다 — 기존 `derive_overall_status`와 같은 값.
+    #[test]
+    fn colima_target_matches_colima_side_verdict() {
+        let colima = healthy_colima();
+        let guardrails = healthy_guardrails();
+        let mut bad_kagent = healthy_kagent();
+        bad_kagent.pod_issues_count = 2;
+        for (c, g, k) in [
+            (Some(&colima), Some(&guardrails), Some(&bad_kagent)),
+            (Some(&colima), Some(&guardrails), None),
+            (None, None, None),
+        ] {
+            assert_eq!(
+                derive_overall_status_with_target(c, g, k, TargetCheck::Colima),
+                derive_overall_status(c, g, k)
+            );
+        }
+        assert_eq!(verdict_with(TargetCheck::Colima), "healthy");
+    }
+
+    /// 대상을 못 읽으면 무엇을 검사할지 모른다 — healthy로 새면 D22 위반.
+    #[test]
+    fn target_load_failure_is_degraded() {
+        assert_eq!(verdict_with(TargetCheck::LoadFailed), "degraded");
+    }
+
+    #[test]
+    fn l1_agent_only_requires_installed_and_ready_kagent() {
+        for (installed, ready, issues, expected) in [
+            (true, true, 0, "healthy"),
+            // 스택 파드 문제는 L1에서 보지 않는다(스택이 없는 게 정상인 수준).
+            (true, true, 3, "healthy"),
+            (false, false, 0, "degraded"),
+            (true, false, 0, "degraded"),
+        ] {
+            let target = external(
+                IntegrationLevel::AgentOnly,
+                Some(kagent_state(installed, ready, issues)),
+            );
+            assert_eq!(
+                verdict_with(TargetCheck::External(&target)),
+                expected,
+                "L1 installed={installed}, ready={ready}, issues={issues}"
+            );
+        }
+    }
+
+    #[test]
+    fn l1_kagent_lookup_failure_is_degraded() {
+        let target = external(IntegrationLevel::AgentOnly, None);
+        assert_eq!(verdict_with(TargetCheck::External(&target)), "degraded");
+    }
+
+    #[test]
+    fn l2_full_stack_follows_colima_rules() {
+        for (installed, ready, issues, expected) in [
+            (true, true, 0, "healthy"),
+            // 옵트인 kagent 미설치는 L2에서도 정상.
+            (false, false, 0, "healthy"),
+            (true, false, 0, "degraded"),
+            (true, true, 1, "degraded"),
+            (false, false, 1, "degraded"),
+        ] {
+            let target = external(
+                IntegrationLevel::FullStack,
+                Some(kagent_state(installed, ready, issues)),
+            );
+            assert_eq!(
+                verdict_with(TargetCheck::External(&target)),
+                expected,
+                "L2 installed={installed}, ready={ready}, issues={issues}"
+            );
+        }
+    }
+
+    #[test]
+    fn l2_kagent_lookup_failure_is_degraded() {
+        let target = external(IntegrationLevel::FullStack, None);
+        assert_eq!(verdict_with(TargetCheck::External(&target)), "degraded");
+    }
+
+    /// 건강한 외부 대상이 colima 측 이상을 가리지 않는다.
+    #[test]
+    fn healthy_external_target_does_not_mask_colima_side_degradation() {
+        let mut colima = healthy_colima();
+        colima.mlflow_ready = false;
+        let guardrails = healthy_guardrails();
+        let kagent = healthy_kagent();
+        let target = external(
+            IntegrationLevel::AgentOnly,
+            Some(kagent_state(true, true, 0)),
+        );
+        assert_eq!(
+            derive_overall_status_with_target(
+                Some(&colima),
+                Some(&guardrails),
+                Some(&kagent),
+                TargetCheck::External(&target),
+            ),
+            "degraded"
+        );
+    }
+
+    /// `unknown`은 아무것도 관측하지 못했을 때만이다. 외부 kagent만 관측됐다면 degraded.
+    #[test]
+    fn unknown_only_when_nothing_was_observed() {
+        let failed = external(IntegrationLevel::AgentOnly, None);
+        let observed = external(
+            IntegrationLevel::AgentOnly,
+            Some(kagent_state(true, true, 0)),
+        );
+        for (target, expected) in [
+            (TargetCheck::Colima, "unknown"),
+            (TargetCheck::LoadFailed, "unknown"),
+            (TargetCheck::External(&failed), "unknown"),
+            (TargetCheck::External(&observed), "degraded"),
+        ] {
+            assert_eq!(
+                derive_overall_status_with_target(None, None, None, target),
+                expected,
+                "{target:?}"
+            );
+        }
+    }
+
+    /// IPC 직렬화 형태 — 프런트(`src/types/ipc.ts`)가 kebab-case 문자열을 기대한다.
+    #[test]
+    fn deploy_target_health_serializes_integration_level_kebab_case() {
+        let json = serde_json::to_value(external(IntegrationLevel::AgentOnly, None)).unwrap();
+        assert_eq!(json["integration_level"], "agent-only");
+        assert_eq!(json["context"], "narwhal");
+        assert!(json["kagent"].is_null());
+        assert_eq!(json["kagent_error"], "kubectl timed out");
+        let json = serde_json::to_value(external(IntegrationLevel::FullStack, None)).unwrap();
+        assert_eq!(json["integration_level"], "full-stack");
     }
 }

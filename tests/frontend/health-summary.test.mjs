@@ -394,3 +394,70 @@ test('refresh hides prior bundle result until a current snapshot is available', 
     assert.ok(!html.includes('prior-bundle-result'));
   }
 });
+
+test('external deploy target section renders L1/L2 details and its errors in both languages', () => {
+  const externalKagent = {
+    target_context: 'narwhal',
+    kagent_ready: false,
+    kagent_installed: true,
+    pod_issues_count: 4,
+    recent_diagnosis: 'pending',
+    recommended_action: 'wait',
+    active_agents: [],
+    available_agents: [],
+  };
+  const podIssues = count => lang => translations[lang]['health.kagent.podIssues'].replace('{count}', String(count));
+  for (const lang of ['ko', 'en']) {
+    const tr = translations[lang];
+    const section = tr['health.component.deployTarget'];
+    assert.ok(section, `missing health.component.deployTarget for ${lang}`);
+
+    // colima target: no external section at all.
+    const colimaOnly = render({ ...initialHealthSummaryState,
+      summary: makeSummary({ deploy_target: null, deploy_target_error: null }) }, lang);
+    assert.ok(!colimaOnly.includes(section));
+
+    // L1: context, level label, installed/ready, no pod-issue count (stack absence is normal).
+    const l1 = render({ ...initialHealthSummaryState, summary: makeSummary({
+      deploy_target: { context: 'narwhal', integration_level: 'agent-only', kagent: externalKagent, kagent_error: null },
+      deploy_target_error: null,
+      overall: 'degraded',
+    }) }, lang);
+    assert.ok(l1.includes(section));
+    assert.ok(l1.includes('narwhal'));
+    assert.ok(l1.includes(tr['health.deployTarget.level.agent-only']));
+    assert.ok(l1.includes(tr['health.deployTarget.agentOnlyNote']));
+    assert.ok(!l1.includes(podIssues(4)(lang)));
+
+    // L2: pod issues are shown.
+    const l2 = render({ ...initialHealthSummaryState, summary: makeSummary({
+      deploy_target: { context: 'narwhal', integration_level: 'full-stack', kagent: externalKagent, kagent_error: null },
+      deploy_target_error: null,
+    }) }, lang);
+    assert.ok(l2.includes(tr['health.deployTarget.level.full-stack']));
+    assert.ok(l2.includes(podIssues(4)(lang)));
+    assert.ok(!l2.includes(tr['health.deployTarget.agentOnlyNote']));
+
+    // External kagent lookup failure surfaces the real error, not a fabricated status.
+    const failed = render({ ...initialHealthSummaryState, summary: makeSummary({
+      deploy_target: { context: 'narwhal', integration_level: 'agent-only', kagent: null, kagent_error: 'narwhal api unreachable' },
+      deploy_target_error: null,
+      overall: 'degraded',
+    }) }, lang);
+    assert.ok(failed.includes(section));
+    assert.ok(failed.includes('narwhal api unreachable'));
+    assert.ok(failed.includes(tr['health.probeFailed']));
+
+    // Saved target could not be loaded.
+    const loadFailed = render({ ...initialHealthSummaryState, summary: makeSummary({
+      deploy_target: null,
+      deploy_target_error: 'failed to parse deploy-target.json',
+      overall: 'degraded',
+    }) }, lang);
+    // We do not know the target is external when loading failed — neutral title only.
+    assert.ok(!loadFailed.includes(section));
+    assert.ok(loadFailed.includes(tr['health.component.deployTargetUnknown']));
+    assert.ok(loadFailed.includes('failed to parse deploy-target.json'));
+    assert.ok(loadFailed.includes(tr['health.probeFailed']));
+  }
+});

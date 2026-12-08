@@ -35,16 +35,32 @@ pub fn get_managed_colima_context() -> String {
 
 #[tauri::command]
 pub async fn get_deploy_target(app: tauri::AppHandle) -> Result<DeployTarget, String> {
-    let path = target_path(&app)?;
-    let target: DeployTarget = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| {
-            format!("failed to parse {TARGET_FILE}: {e}. Please re-select the deploy target.")
-        })?,
-        // 저장된 선택이 없으면 colima가 기본값 — 기존 사용자의 동작이 바뀌지 않는다.
-        Err(_) => DeployTarget::for_context(colima_context()),
-    };
+    let target = load_deploy_target(&app)?;
     set_active(&target);
     Ok(target)
+}
+
+/// 저장된 배포 대상을 읽기만 한다 — `set_active`를 부르지 않는다. 헬스 요약 같은 읽기
+/// 경로는 이것을 써야 한다: 읽기가 ACTIVE/ACTIVE_BRIDGE 전역(바인드 호스트 허용 검사가
+/// 본다)을 덮어쓰면, 동시에 진행된 `save_deploy_target` 뒤에 옛 값으로 되돌리는 경쟁이
+/// 생긴다(#17 리뷰).
+pub(crate) fn load_deploy_target(app: &tauri::AppHandle) -> Result<DeployTarget, String> {
+    read_deploy_target_file(&target_path(app)?)
+}
+
+/// 파일 하나를 해석하는 유일한 파서. 파일이 **없을 때만** colima 기본값이다 — 저장된
+/// 선택이 없으면 기존 사용자의 동작이 바뀌지 않는다. 권한 거부·디렉터리·I/O 오류는
+/// "선택 없음"이 아니라 읽기 실패이므로 에러로 올린다(D22).
+fn read_deploy_target_file(path: &std::path::Path) -> Result<DeployTarget, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| {
+            format!("failed to parse {TARGET_FILE}: {e}. Please re-select the deploy target.")
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(DeployTarget::for_context(colima_context()))
+        }
+        Err(e) => Err(format!("failed to read {TARGET_FILE}: {e}")),
+    }
 }
 
 #[tauri::command]
@@ -410,4 +426,60 @@ async fn probe_candidate(context: &str, namespace: &str, candidate: &str) -> Res
         ));
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "kubemetal-deploy-target-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn missing_file_means_colima_default() {
+        let dir = scratch("missing");
+        let target = read_deploy_target_file(&dir.join(TARGET_FILE)).unwrap();
+        assert!(target.is_colima());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// NotFound 외의 읽기 실패(여기선 경로가 디렉터리)는 colima 기본값으로 지어내지 않는다.
+    #[test]
+    fn other_read_errors_are_errors_not_colima_default() {
+        let dir = scratch("isdir");
+        let path = dir.join(TARGET_FILE);
+        std::fs::create_dir_all(&path).unwrap();
+        let err = read_deploy_target_file(&path).unwrap_err();
+        assert!(err.contains("failed to read"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unparseable_file_is_an_error() {
+        let dir = scratch("garbage");
+        let path = dir.join(TARGET_FILE);
+        std::fs::write(&path, "{not json").unwrap();
+        let err = read_deploy_target_file(&path).unwrap_err();
+        assert!(err.contains("failed to parse"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_external_target_round_trips() {
+        let dir = scratch("external");
+        let path = dir.join(TARGET_FILE);
+        let saved = DeployTarget::for_context("narwhal");
+        std::fs::write(&path, serde_json::to_string(&saved).unwrap()).unwrap();
+        let loaded = read_deploy_target_file(&path).unwrap();
+        assert_eq!(loaded.context, "narwhal");
+        assert!(!loaded.is_colima());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
