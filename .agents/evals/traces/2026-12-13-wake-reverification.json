@@ -1,0 +1,83 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-13-wake-reverification",
+  "task": "Close #13 acceptance criterion 5: after macOS sleep/wake, surface running-job reverification state in the UI with a safe recovery path, and keep the backend flags honest for ended runs",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/services/mlx_lifecycle/wake.rs",
+      "src/components/mlx/MlxStudio.tsx",
+      "src/components/mlx/MlxWakeReverificationNotice.tsx",
+      "src/hooks/useMlx.ts",
+      "src/i18n/translations.ts",
+      "src/lib/wakeReverification.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/wake-reverification.test.mjs",
+      "docs/02-requirements.md",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-13-wake-reverification.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Research on origin/main found the backend wake path (heartbeat, *_needs_reverification flags, mlx-lifecycle-wake event, re-check inside get_mlx_status) had no frontend consumer. Scope: types, one shared wake listener/poll, a warning notice on the training/serving tabs, ko/en strings, tests, docs; Rust only where review proved the flag logic wrong. No new IPC command, no Tauri capability change. Agent Teams feature not enabled; roles ran as separate subagents (research, single-writer implementation in an isolated worktree, independent review)."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Code reading: MlxStatus in src/types/ipc.ts lacked both flags and nothing in src/ listened to mlx-lifecycle-wake, so the re-check ran only on unrelated user actions. Independent review then found wake.rs flagged any occupied training slot while done/error/killed runs stay in the slot with a dead pid, and get_mlx_status cleared only on a live MLX pid, so an ended job would stay 'not confirmed' forever.",
+      "evidence": [
+        "policy:docs/02-requirements.md get_mlx_status row documents the flags and the mlx-lifecycle-wake event",
+        "test:mutation - restoring the old dead-pid rule makes wake_check_settles_ended_runs_even_with_a_dead_pid and get_mlx_status_clears_flag_for_ended_run_and_keeps_it_for_lost_live_run fail (2 failed)"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Commits bba4484 and 82ee131. Rust: wake marking and the get_mlx_status clear both use training_needs_wake_check (is_non_terminal_training_status, the single terminal-status definition); decision isolated in pure training_wake_check (Settled / Unverified / ProbeCmdline). Serving slot is set to None on every exit path, so it needs no filter. Frontend: MlxStatus fields, module-level ref-counted controller (src/lib/wakeReverification.ts) with one listener and one 10s poll that runs until a post-wake fetch succeeds and both flags are false; MlxWakeReverificationNotice (warning token) on training and serving tabs, ko/en strings saying unverified with stop-and-restart as recovery; docs/02 sentence and mistakes-log row."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Rust unit tests for the wake decision and the get_mlx_status clear, frontend SSR and controller behavior tests, full lint and verify gates.",
+      "status": "passed",
+      "scope": "macOS host (this Mac), worktree at 82ee131; unit tests with in-memory MlxState and fake timers; no running Tauri app and no real sleep/wake cycle",
+      "evidence": [
+        "test:cargo test --lib -- wake get_mlx_status: 8 passed, 0 failed",
+        "test:make lint (rustfmt, clippy -D warnings, tsc, DESIGN.md lint, IPC type check): exit 0",
+        "test:make test-frontend: 108 passed, 0 failed",
+        "test:PATH=/opt/homebrew/bin:$PATH make verify: exit 0 (Rust lib 691 passed, 13 ignored)"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Independent review of bba4484 returned REQUEST_CHANGES (ended-run flag blocker, per-instance listeners, no retry after a failed post-wake fetch, source-regex hook tests); all four addressed in 82ee131.",
+      "status": "passed",
+      "scope": "Independent read-only review of branch fix/13-wake-reverification-ui; unit-level gates only",
+      "evidence": [
+        "policy:review findings mapped one-to-one to the 82ee131 commit message"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Post-wake reverification is surfaced honestly and clears for ended runs; covered by unit and SSR tests. Not verified: the notice in the running app, a real macOS sleep/wake cycle, and event delivery through the Tauri runtime.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Commits on fix/13-wake-reverification-ui, not pushed; re-review and in-app observation pending.",
+      "state": "A"
+    }
+  ]
+}
