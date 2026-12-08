@@ -1260,6 +1260,59 @@ pub async fn run_mlx_finetune(
     }
 }
 
+/// #13: what a pending post-wake training flag needs before it can clear.
+#[derive(Debug, PartialEq, Eq)]
+enum TrainingWakeCheck {
+    /// Empty slot, or the run has ended (done/error/killed) — nothing is left to confirm.
+    /// Without this an ended run's dead pid kept the flag (and the UI notice and its poll)
+    /// set forever.
+    Settled,
+    /// The run is still non-terminal but its pid is gone — stays unverified (D22).
+    Unverified,
+    /// The pid is alive; its command line must still be confirmed as MLX.
+    ProbeCmdline(u32),
+}
+
+fn training_wake_check(
+    training: Option<&TrainingStatus>,
+    pid_alive: impl Fn(u32) -> bool,
+) -> TrainingWakeCheck {
+    match training {
+        Some(t) if services::mlx_lifecycle::wake::training_needs_wake_check(Some(&t.status)) => {
+            if pid_alive(t.pid) {
+                TrainingWakeCheck::ProbeCmdline(t.pid)
+            } else {
+                TrainingWakeCheck::Unverified
+            }
+        }
+        _ => TrainingWakeCheck::Settled,
+    }
+}
+
+/// Runs the pending post-wake training check (if any) and returns whether the flag is still set.
+async fn training_reverification_after_check(
+    state: &MlxState,
+    training: Option<&TrainingStatus>,
+) -> bool {
+    if !state.training_needs_reverification.load(Ordering::SeqCst) {
+        return false;
+    }
+    let verified = match training_wake_check(training, services::process::pid_is_alive) {
+        TrainingWakeCheck::Settled => true,
+        TrainingWakeCheck::Unverified => false,
+        TrainingWakeCheck::ProbeCmdline(pid) => matches!(
+            services::mlx_lifecycle::inspect_mlx_process(pid).await,
+            services::mlx_lifecycle::CmdlineVerification::Mlx(_)
+        ),
+    };
+    if verified {
+        state
+            .training_needs_reverification
+            .store(false, Ordering::SeqCst);
+    }
+    !verified
+}
+
 #[tauri::command]
 pub async fn get_mlx_status(state: State<'_, MlxState>) -> Result<MlxStatus, String> {
     let mut env = check_mlx_env_inner().await;
@@ -1274,26 +1327,7 @@ pub async fn get_mlx_status(state: State<'_, MlxState>) -> Result<MlxStatus, Str
         .clone();
 
     let training_needs_reverification =
-        if state.training_needs_reverification.load(Ordering::SeqCst) {
-            let verified = match training.as_ref() {
-                None => true,
-                Some(training) if services::process::pid_is_alive(training.pid) => {
-                    matches!(
-                        services::mlx_lifecycle::inspect_mlx_process(training.pid).await,
-                        services::mlx_lifecycle::CmdlineVerification::Mlx(_)
-                    )
-                }
-                Some(_) => false,
-            };
-            if verified {
-                state
-                    .training_needs_reverification
-                    .store(false, Ordering::SeqCst);
-            }
-            !verified
-        } else {
-            false
-        };
+        training_reverification_after_check(&state, training.as_ref()).await;
     let serving_needs_reverification = if state.serving_needs_reverification.load(Ordering::SeqCst)
     {
         let verified = match serving.as_ref() {
@@ -2626,6 +2660,65 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stdout)
         );
+    }
+
+    #[test]
+    fn wake_check_settles_ended_runs_even_with_a_dead_pid() {
+        for status in ["done", "error", "killed"] {
+            assert_eq!(
+                training_wake_check(Some(&training_in(status)), |_| false),
+                TrainingWakeCheck::Settled,
+                "{status}"
+            );
+        }
+        assert_eq!(
+            training_wake_check(None, |_| true),
+            TrainingWakeCheck::Settled
+        );
+    }
+
+    #[test]
+    fn wake_check_keeps_a_live_run_unverified_until_its_process_is_confirmed() {
+        for status in ["running", "paused", "paused_thermal"] {
+            assert_eq!(
+                training_wake_check(Some(&training_in(status)), |_| false),
+                TrainingWakeCheck::Unverified,
+                "{status}: dead pid must not clear the flag"
+            );
+            assert_eq!(
+                training_wake_check(Some(&training_in(status)), |pid| pid == 4242),
+                TrainingWakeCheck::ProbeCmdline(4242),
+                "{status}: alive pid still needs the cmdline probe"
+            );
+        }
+    }
+
+    /// The command itself: an ended run left in the slot clears a pending flag on the next
+    /// status read; a running run whose pid is gone keeps it.
+    #[tokio::test]
+    async fn get_mlx_status_clears_flag_for_ended_run_and_keeps_it_for_lost_live_run() {
+        let ended = MlxState::default();
+        *ended.training.lock().unwrap() = Some(TrainingStatus {
+            pid: u32::MAX - 1,
+            ..training_in("done")
+        });
+        ended
+            .training_needs_reverification
+            .store(true, Ordering::SeqCst);
+        let slot = ended.training.lock().unwrap().clone();
+        assert!(!training_reverification_after_check(&ended, slot.as_ref()).await);
+        assert!(!ended.training_needs_reverification.load(Ordering::SeqCst));
+
+        let lost = MlxState::default();
+        *lost.training.lock().unwrap() = Some(TrainingStatus {
+            pid: u32::MAX - 1,
+            ..training_in("running")
+        });
+        lost.training_needs_reverification
+            .store(true, Ordering::SeqCst);
+        let slot = lost.training.lock().unwrap().clone();
+        assert!(training_reverification_after_check(&lost, slot.as_ref()).await);
+        assert!(lost.training_needs_reverification.load(Ordering::SeqCst));
     }
 
     fn training_in(status: &str) -> TrainingStatus {
