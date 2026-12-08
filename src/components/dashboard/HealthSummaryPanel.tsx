@@ -132,6 +132,36 @@ export const HealthSummaryView: React.FC<{
               )}
             </HealthComponent>
           </div>
+
+          {state.summary.deploy_target_error != null && (
+            <div className="mt-3">
+              <HealthComponent title={t('health.component.deployTargetUnknown')} error={state.summary.deploy_target_error} stale={state.stale}>
+                {null}
+              </HealthComponent>
+            </div>
+          )}
+
+          {state.summary.deploy_target && (
+            <div className="mt-3">
+              <HealthComponent title={t('health.component.deployTarget')} error={state.summary.deploy_target.kagent_error} stale={state.stale}>
+                <div className="space-y-1 text-caption text-inkMuted">
+                  <p>{t('health.kagent.context', { context: state.summary.deploy_target.context })}</p>
+                  <p>{t('health.deployTarget.level', { level: t(`health.deployTarget.level.${state.summary.deploy_target.integration_level}`) })}</p>
+                  {state.summary.deploy_target.kagent && (
+                    <>
+                      <p>{t('health.kagent.installed')}: {valueLabel(state.summary.deploy_target.kagent.kagent_installed)}</p>
+                      <p>{t('health.kagent.ready')}: {valueLabel(state.summary.deploy_target.kagent.kagent_ready)}</p>
+                      {state.summary.deploy_target.integration_level === 'full-stack' ? (
+                        <p>{t('health.kagent.podIssues', { count: state.summary.deploy_target.kagent.pod_issues_count })}</p>
+                      ) : (
+                        <p className="text-inkFaint">{t('health.deployTarget.agentOnlyNote')}</p>
+                      )}
+                    </>
+                  )}
+                </div>
+              </HealthComponent>
+            </div>
+          )}
         </>
       )}
 

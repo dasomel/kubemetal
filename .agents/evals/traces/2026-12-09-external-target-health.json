@@ -1,0 +1,80 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-09-external-target-health",
+  "task": "Reflect an external saved deploy target in get_system_health_summary and its overall verdict, with L1 agent-only requiring only kagent (#17, D30, owner decision 2026-12-08)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/health.rs",
+      "src-tauri/src/commands/deploy_target.rs",
+      "src/types/ipc.ts",
+      "src/components/dashboard/HealthSummaryPanel.tsx",
+      "src/i18n/translations.ts",
+      "tests/frontend/health-summary.test.mjs",
+      "docs/02-requirements.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-09-external-target-health.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Re-reading health.rs showed the #17 audit premise was wrong: the summary probes only colima, so an external L1 cluster was never judged at all (correction posted on #17). Scope: add an external-target probe and verdict; colima-side rules unchanged; IPC fields additive only. Agent Teams feature not available; a separate implementation subagent was the single writer, the lead integrated and fixed one stale doc sentence, a separate review subagent reviewed."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Code reading: get_cluster_status() and get_kagent_diagnostics(None) both resolve to the colima context; DeployTarget is never consulted by get_system_health_summary.",
+      "evidence": [
+        "file:src-tauri/src/commands/health.rs at dc8b7c2"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "SystemHealthSummary gains deploy_target {context, integration_level, kagent, kagent_error} and deploy_target_error (both null for colima). External targets get a concurrent get_kagent_diagnostics(Some(ctx)). Pure derive_overall_status_with_target: target load failure degraded; L1 requires kagent installed+ready, ignores stack pods; L2 degrades on lookup failure, pod issues, installed-not-ready. derive_overall_status untouched. Dashboard renders the target section in ko/en; docs/02 row updated. After review: a side-effect-free load_deploy_target (single path-based parser read_deploy_target_file) is used by health; get_deploy_target = load + set_active. Only NotFound defaults to colima; other read errors surface (D22)."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Unit, frontend, lint and full verify gate.",
+      "status": "passed",
+      "scope": "macOS host (Apple Silicon), worktree branch feat/17-external-target-health; unit level, no running app and no real external cluster",
+      "evidence": [
+        "test:cargo test --locked --lib: 725 passed, 0 failed (10 verdict tests + 4 deploy-target file tests)",
+        "test:pnpm test:frontend: 112 passed (external section and error, ko and en)",
+        "test:cargo clippy --locked --lib --tests -- -D warnings and cargo fmt --check: clean",
+        "test:PATH=/opt/homebrew/bin:$PATH make verify: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Independent review subagent (opus): APPROVE with should-fix. Applied: (1) the health read no longer calls set_active, which wrote the ACTIVE/ACTIVE_BRIDGE globals (ACTIVE_BRIDGE gates allowed_private_bind_host) and could race save_deploy_target; (2) only NotFound means 'no saved target', other read errors are errors (pre-existing D22 gap in get_deploy_target, now fixed). Nits applied: explicit arm for the impossible external-without-probe case (degraded, no panic), neutral title on target load failure, docs note that the probe lists pods in the stack namespace so a pod-list RBAC denial reads as lookup failure on L1. Verified: no polling interval in the dashboard (mount + disabled-while-loading refresh), IntegrationLevel kebab-case matches ipc.ts, support bundle verifiers check only correlation_id/observed_at.",
+      "status": "passed",
+      "scope": "Independent read-only review; unit-level gates only",
+      "evidence": [
+        "test:reviewer cargo test --locked --lib health: 23 passed",
+        "test:reviewer pnpm test:frontend: 112 passed",
+        "test:lead rerun after fixes: cargo test --locked --lib 725 passed, clippy clean, fmt clean, pnpm test:frontend 112 passed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The summary now judges an external saved target per D30 L1/L2. Not verified: the running app against a real external cluster, and the dashboard latency when that cluster is unreachable (bounded by kubectl --request-timeout=30s).",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "PR opened on feat/17-external-target-health.",
+      "state": "A"
+    }
+  ]
+}

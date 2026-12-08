@@ -323,7 +323,20 @@ export interface SystemHealthSummary {
   guardrails_error: string | null;
   kagent: KagentDiagnosticReport | null;
   kagent_error: string | null;
+  /** 저장된 배포 대상이 외부 클러스터일 때만 채워진다(colima면 null). 위 `kagent`는 계속 colima를 본다. */
+  deploy_target: DeployTargetHealth | null;
+  /** 저장된 배포 대상 자체를 읽지 못한 에러 — 이때 overall은 healthy가 될 수 없다(D22). */
+  deploy_target_error: string | null;
   overall: 'healthy' | 'degraded' | 'unknown';
+}
+
+/** 외부 배포 대상의 헬스(#17). D30: L1(agent-only)은 kagent 설치+준비만 요구하고 스택 파드 문제는
+ * 보지 않는다. L2(full-stack)는 colima와 같은 규칙(파드 문제·설치됐는데 미준비 → degraded). */
+export interface DeployTargetHealth {
+  context: string;
+  integration_level: 'agent-only' | 'full-stack';
+  kagent: KagentDiagnosticReport | null;
+  kagent_error: string | null;
 }
 
 export interface FlowRunInfo {
