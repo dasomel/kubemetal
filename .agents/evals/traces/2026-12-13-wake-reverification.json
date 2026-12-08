@@ -58,12 +58,13 @@
     {
       "id": "e5",
       "type": "verification",
-      "summary": "First independent review of bba4484: REQUEST_CHANGES (1 blocker - ended runs kept the flag forever; 2 should-fix - per-instance listeners/polls, no retry after a failed post-wake fetch; nits - source-regex hook tests), addressed in 82ee131. Re-review of 82ee131: APPROVE with 2 should-fix (lost-wake race in wakeReverification.ts; this trace overstating review status), both fixed in a292f5f and this trace update. a292f5f itself has not been re-reviewed.",
+      "summary": "First independent review of bba4484: REQUEST_CHANGES (1 blocker - ended runs kept the flag forever; 2 should-fix - per-instance listeners/polls, no retry after a failed post-wake fetch; nits - source-regex hook tests), addressed in 82ee131. Re-review of 82ee131: APPROVE with 2 should-fix (lost-wake race in wakeReverification.ts; this trace overstating review status), both fixed in a292f5f and this trace update. Third review of a292f5f/8bc821c: APPROVE, no findings (lost-wake race closed incl. report() path; bounded re-check, no leak).",
       "status": "passed",
-      "scope": "Independent read-only reviews of branch fix/13-wake-reverification-ui at bba4484 and 82ee131; unit-level gates only",
+      "scope": "Independent read-only reviews of branch fix/13-wake-reverification-ui at bba4484, 82ee131 and 8bc821c; unit-level gates only",
       "evidence": [
         "test:reviewer make test-frontend 108 passed",
-        "test:reviewer cargo test --lib wake 7 passed"
+        "test:reviewer cargo test --lib wake 7 passed",
+        "test:reviewer make test-frontend 110 passed (third review)"
       ]
     },
     {
