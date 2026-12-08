@@ -1232,6 +1232,9 @@ pub async fn run_mlx_finetune(
                 // Missing process identity cannot grant group-signal authority. A known
                 // marker identity is rechecked by terminate_pid; otherwise keep tracking
                 // the child until exit and refuse promotion, rather than guessing a PID.
+                // The reader is spawned below, so nothing reaps the leader during this
+                // stop: its zombie keeps the group "alive" and the wait runs the full
+                // SIGTERM_GRACE (pre-existing; was the full 1 s before the grace).
                 if let Some(start_time) = attempt.record().start_time {
                     let _ = terminate_pid(pid, true, Some(start_time)).await;
                 }
@@ -1382,7 +1385,7 @@ fn marker_start_time_matches(expected: Option<u64>, actual: Option<u64>) -> bool
     expected.is_some() && expected == actual
 }
 
-/// SIGTERM 전송 후 대상이 끝날 때까지 최대 `SIGTERM_GRACE`(3초)를 폴링하며 기다리고, 남아 있는 대상은
+/// SIGTERM 전송 후 대상이 끝날 때까지 최대 `SIGTERM_GRACE`를 폴링하며 기다리고, 남아 있는 대상은
 /// 명령줄을 다시 검증한 뒤 SIGKILL 한다.
 /// `use_process_group`이면 시그널을 `-pid`(프로세스 그룹)로 보낸다 — 학습 래퍼는
 /// `.process_group(0)`으로 기동되어 자신이 그룹 리더이므로, 그룹으로 보내야 내부에서

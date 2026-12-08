@@ -48,11 +48,12 @@
     {
       "id": "e5",
       "type": "verification",
-      "summary": "Independent review agent reviewed the diff for semantics of the polled wait (zombie leaders, group targets, SIGKILL path reachability, callers' latency) and doc accuracy.",
+      "summary": "Independent review agent (opus, high-risk lane): APPROVE. Root cause plausible and broader than first stated: a zombie leader not yet reaped also reads as alive (macOS kill(-pgid,0) returns EPERM for a zombie-only group, which signal_target_is_alive treats as alive); polling covers both. Callers checked: no mutex held across the wait, it runs in spawn_blocking, app exit does not call terminate_pid, request_stop precedes the signal so the killed-vs-error race is unchanged. Should-fix (this event had been pre-filled before the review) corrected; nits applied: setup-error path comment, constant named instead of repeating 3 s, zombie fact and slower SIGTERM-ignoring tests documented.",
       "status": "passed",
       "scope": "Independent read-only review; unit-level gates only",
       "evidence": [
-        "test:reviewer cargo test --lib terminate_pid and mlx tests"
+        "test:reviewer cargo test --locked --lib mlx: 196 passed",
+        "test:reviewer terminate_pid tests: 3 passed in 0.06s"
       ]
     },
     {
