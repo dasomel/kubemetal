@@ -114,6 +114,26 @@ class HeadingChunker(unittest.TestCase):
         for chunk in chunks:
             self.assertLessEqual(len(chunk), 120)
 
+    def test_header_kept_when_every_row_is_over_budget(self):
+        header = "| ColumnAlpha | ColumnBeta |\n|---|---|"
+        big = "| D99 | " + "word " * 100 + "|"
+        chunks = chunk_markdown_headings(f"# R\n\n{header}\n{big}\n", chunk_size=200)
+        self.assertTrue(any("ColumnAlpha" in c for c in chunks))
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 200)
+
+    def test_long_row_continuations_keep_row_label(self):
+        header = "| ID | Decision |\n|----|----------|"
+        big = "| D26 | " + " ".join(f"w{i}" for i in range(300)) + " |"
+        chunks = chunk_markdown_headings(f"# R\n\n{header}\n{big}\n", chunk_size=200)
+        row_chunks = [c for c in chunks if "w1" in c or "w2" in c]
+        self.assertGreater(len(row_chunks), 2)
+        for chunk in row_chunks:
+            self.assertIn("| D26 |", chunk)
+            self.assertLessEqual(len(chunk), 200)
+        words = {w for c in chunks for w in c.split() if w.startswith("w")}
+        self.assertTrue({f"w{i}" for i in range(300)} <= {w.strip("|") for w in words})
+
     def test_single_oversized_row_split_like_plain_text(self):
         header = "| ID | Decision |\n|----|----------|"
         big = "| D99 | " + "word " * 200 + "|"

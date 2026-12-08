@@ -16,8 +16,11 @@ Decisions
   each piece repeats the table's header + delimiter rows so it is still a readable table.
   A whole-table chunk could be ~100k chars (the docs/03 decision registry), which BM25's
   length normalisation buries and every embedding window truncates. A single row that
-  alone exceeds the budget is split like a plain paragraph (header not repeated). A table
-  that fits the budget is still kept whole.
+  alone exceeds the budget is split like a plain paragraph; the header is not repeated
+  there, but each continuation piece is prefixed with the row's first cell (`| D26 |`,
+  up to 40 chars) so it still names its row. If no row fits, the header is emitted once
+  as its own piece rather than dropped. A header longer than half the budget is not
+  repeated (it stays a plain first row). A table that fits the budget is kept whole.
 - D-H3: the heading path is stored in the chunk text as a `[A > B]` first line (not a
   new field), so the LanceDB / FTS5 schema is unchanged and the path is searchable.
   The prefix counts against `chunk_size`.
@@ -137,6 +140,28 @@ def _is_delimiter_row(line):
     return "-" in cells and cells <= set("|:- \t")
 
 
+_ROW_LABEL = re.compile(r"^\s*\|[^|\n]{1,40}\|")
+
+
+def _split_long_row(row, budget, overlap):
+    """Split one over-budget row like plain text; later pieces keep the row's first cell.
+
+    Without it, the second piece of the `| D26 | ... |` registry row would no longer
+    say which decision it belongs to.
+    """
+    m = _ROW_LABEL.match(row)
+    label = m.group(0).strip() if m else ""
+    if not label or len(label) + 1 > budget // 4:
+        return _split_plain(row, budget, overlap)
+    first = _split_plain(row, budget, overlap)[0]
+    # Continue where the plain splitter's second window would start (keeps the overlap);
+    # labelled pieces get a budget reduced by the label so none exceeds the cap.
+    step = max(budget - min(overlap, budget // 2), 1)
+    rest = row[step:]
+    tail = _split_plain(rest, budget - len(label) - 1, overlap) if rest.strip() else []
+    return [first] + [f"{label} {piece}" for piece in tail]
+
+
 def _split_table(block, budget, overlap):
     """D-H2a: split an over-budget pipe table between rows, repeating its header."""
     lines = block.split("\n")
@@ -149,10 +174,13 @@ def _split_table(block, budget, overlap):
         header, rows = "", lines
     head = len(header) + 1 if header else 0
     pieces, current = [], []
+    header_emitted = False
 
     def flush():
+        nonlocal header_emitted
         if current:
             pieces.append("\n".join(([header] if header else []) + current))
+            header_emitted = True
             current.clear()
 
     for row in rows:
@@ -161,7 +189,11 @@ def _split_table(block, budget, overlap):
             flush()
         if head + len(row) > budget:
             flush()
-            pieces.extend(_split_plain(row, budget, overlap))
+            if header and not header_emitted:
+                # Every row so far was over budget: the header would otherwise be lost.
+                pieces.append(header)
+                header_emitted = True
+            pieces.extend(_split_long_row(row, budget, overlap))
             continue
         current.append(row)
     flush()
