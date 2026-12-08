@@ -8,7 +8,9 @@ use serde_json::Value;
 
 use super::{MlxState, TrainingStatus};
 use crate::services::adapter_staging::{self, Attempt, AttemptState, AttemptSummary};
-use crate::services::mlx_lifecycle::{self, MlflowRunReconciliation};
+use crate::services::mlx_lifecycle::{
+    self, recovery_events, MlflowRunReconciliation, RecoveryEvent,
+};
 
 #[derive(Default)]
 pub(super) struct CompletionReport {
@@ -181,13 +183,55 @@ pub(super) struct TrainingExit {
     pub setup_error: Option<String>,
 }
 
+/// What finalize decided must still happen outside the blocking task: the MLflow KILLED
+/// update (network) and the #13 AC11 recovery events (need the app handle).
+#[derive(Debug, Default)]
+pub(super) struct FinalizeOutcome {
+    pub reconciliation: Option<MlflowRunReconciliation>,
+    pub exit_event: Option<RecoveryEvent>,
+}
+
 pub(super) fn finalize(
     state: &MlxState,
     attempt: &mut Attempt,
     stopped: &AtomicBool,
     outcome: TrainingExit,
-) -> Result<Option<MlflowRunReconciliation>, String> {
+) -> Result<FinalizeOutcome, String> {
     finalize_with(state, attempt, stopped, outcome, &|| {})
+}
+
+/// Records the unexpected-exit event first so the MLflow event can cite it as its cause,
+/// then applies the KILLED update and records its real outcome — a failed update is
+/// recorded as failed, never as converged (D22).
+pub(super) async fn settle(
+    app: &tauri::AppHandle,
+    pid: u32,
+    finalized: Result<Result<FinalizeOutcome, String>, tokio::task::JoinError>,
+) {
+    let outcome = match finalized {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(e)) => return eprintln!("[mlx] Failed to finalize staging attempt: {e}"),
+        Err(e) => return eprintln!("[mlx] Staging finalization task failed: {e}"),
+    };
+    let cause = outcome
+        .exit_event
+        .map(|event| event.record(app).correlation_id);
+    if let Some(reconciliation) = outcome.reconciliation {
+        let result = mlx_lifecycle::reconcile_mlflow_run(&reconciliation).await;
+        if let Err(e) = &result {
+            eprintln!(
+                "[mlx] MLflow run reconciliation for {} failed: {e}",
+                reconciliation.run_id
+            );
+        }
+        recovery_events::mlflow_reconciliation_event(
+            pid,
+            &reconciliation,
+            cause.as_deref(),
+            &result,
+        )
+        .record(app);
+    }
 }
 
 fn finalize_with(
@@ -196,14 +240,14 @@ fn finalize_with(
     stopped: &AtomicBool,
     outcome: TrainingExit,
     before_hashing: &dyn Fn(),
-) -> Result<Option<MlflowRunReconciliation>, String> {
+) -> Result<FinalizeOutcome, String> {
     // D45 lock order everywhere: adapter_admission, then training, then training_stop;
     // never admission while holding training. Admission alone serializes promotion against
     // deletion, so it is held across hash/verify/promote. The training slot is read by
     // async commands (status, kill, guardrails), so it is NOT held while hashing: it is
     // taken once to snapshot ownership and once to publish the outcome.
     let admission = state.adapter_admission.lock().map_err(|e| e.to_string())?;
-    let (reconciliation, killed, precheck) = {
+    let (finalized, killed, precheck) = {
         let mut slot = state.training.lock().map_err(|e| e.to_string())?;
         let training = owned_slot(state, &mut slot, stopped, outcome.pid)?;
         let reconciliation = training.as_ref().and_then(|t| {
@@ -218,6 +262,15 @@ fn finalize_with(
         });
         let killed = stopped.load(Ordering::SeqCst)
             || training.as_ref().is_some_and(|t| t.status == "killed");
+        // #13 AC11: same `killed` as the slot outcome, so a user stop never reads as a crash.
+        let exit_event = recovery_events::unexpected_exit_event(
+            outcome.pid,
+            killed,
+            outcome.exit.as_ref().ok(),
+            training.as_ref().and_then(|t| t.mlflow_run_id.as_deref()),
+            outcome.setup_error.as_deref(),
+            outcome.report.error.as_deref(),
+        );
         let precheck = if killed {
             Err("Training was stopped; staged output kept".to_string())
         } else if training
@@ -233,7 +286,14 @@ fn finalize_with(
         } else {
             Ok(())
         };
-        (reconciliation, killed, precheck)
+        (
+            FinalizeOutcome {
+                reconciliation,
+                exit_event,
+            },
+            killed,
+            precheck,
+        )
     };
     let result = precheck.and_then(|()| {
         if let Some(error) = &outcome.setup_error {
@@ -326,7 +386,7 @@ fn finalize_with(
             // Publication failure is failed too; all staging bytes stay protected.
         }
     }
-    Ok(reconciliation)
+    Ok(finalized)
 }
 
 /// The slot, only if it still belongs to this exact attempt. The per-attempt stop object

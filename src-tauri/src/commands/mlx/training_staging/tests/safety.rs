@@ -288,3 +288,89 @@ fn wrapper_error_is_capped_before_reaching_the_slot() {
     let error = slot.as_ref().unwrap().error.as_deref().unwrap();
     assert_eq!(error.len(), 3999);
 }
+
+// #13 AC11: finalize hands back an unexpected-exit event only when the user did not stop
+// the run, using the same `killed` decision as the slot outcome.
+#[test]
+fn unrequested_signal_death_yields_exit_event_and_mlflow_reconciliation() {
+    let home = TempHome::new();
+    let (state, mut attempt) = ready(&home);
+    state
+        .training
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .mlflow_run_id = Some("run-1".into());
+    let mut outcome = done(&attempt, 0);
+    outcome.report = CompletionReport::default();
+    outcome.exit = Ok(ExitStatus::from_raw(9));
+    let finalized = finalize(&state, &mut attempt, &active_stop(&state), outcome).unwrap();
+    let event = finalized.exit_event.expect("crash must be recorded");
+    assert_eq!(
+        (event.action, event.reason, event.pid),
+        ("reconcile", "unexpected_exit", Some(42))
+    );
+    assert_eq!(event.details, "signal=9, run_id=run-1");
+    assert_eq!(finalized.reconciliation.unwrap().run_id, "run-1");
+    assert_failed(&state, &attempt, AttemptState::Failed);
+}
+
+#[test]
+fn nonzero_exit_yields_exit_event_without_reconciliation() {
+    let home = TempHome::new();
+    let (state, mut attempt) = ready(&home);
+    let outcome = done(&attempt, 1);
+    let finalized = finalize(&state, &mut attempt, &active_stop(&state), outcome).unwrap();
+    assert_eq!(finalized.exit_event.unwrap().details, "exit_code=1");
+    assert!(finalized.reconciliation.is_none());
+}
+
+#[test]
+fn user_stop_signal_is_not_a_crash_but_still_reconciles_mlflow() {
+    let home = TempHome::new();
+    let (state, mut attempt) = ready(&home);
+    state
+        .training
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .mlflow_run_id = Some("run-1".into());
+    let stopped = active_stop(&state);
+    request_stop(&state, 42).unwrap();
+    let mut outcome = done(&attempt, 0);
+    outcome.report = CompletionReport::default();
+    outcome.exit = Ok(ExitStatus::from_raw(15));
+    let finalized = finalize(&state, &mut attempt, &stopped, outcome).unwrap();
+    assert!(finalized.exit_event.is_none());
+    assert_eq!(finalized.reconciliation.unwrap().run_id, "run-1");
+    assert_failed(&state, &attempt, AttemptState::Killed);
+}
+
+#[test]
+fn clean_done_exit_yields_no_recovery_event() {
+    let home = TempHome::new();
+    let (state, mut attempt) = ready(&home);
+    let outcome = done(&attempt, 0);
+    let finalized = finalize(&state, &mut attempt, &active_stop(&state), outcome).unwrap();
+    assert!(finalized.exit_event.is_none() && finalized.reconciliation.is_none());
+}
+
+#[test]
+fn setup_failure_stop_by_the_app_is_setup_failed_with_its_cause() {
+    let home = TempHome::new();
+    let (state, mut attempt) = ready(&home);
+    let mut outcome = done(&attempt, 0);
+    outcome.report = CompletionReport::default();
+    outcome.exit = Ok(ExitStatus::from_raw(15));
+    outcome.setup_error = Some("Failed to record running attempt".into());
+    let finalized = finalize(&state, &mut attempt, &active_stop(&state), outcome).unwrap();
+    let event = finalized.exit_event.unwrap();
+    assert_eq!(event.reason, "setup_failed");
+    assert_eq!(
+        event.details,
+        "signal=15, error=Failed to record running attempt"
+    );
+    assert_failed(&state, &attempt, AttemptState::Failed);
+}

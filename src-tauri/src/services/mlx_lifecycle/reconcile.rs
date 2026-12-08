@@ -92,29 +92,21 @@ pub fn evaluate_reconciliation_result(
 
 /// `MlflowRunReconciliation`을 MLflow REST API로 반영한다.
 /// `--connect-timeout 3 --max-time 10`과 HTTP 상태 코드 검증을 수행한다.
-pub async fn reconcile_mlflow_run(reconciliation: MlflowRunReconciliation) {
+/// 실패는 `Err`로 돌려준다 — 호출부가 수렴 실패를 이벤트로 남겨야 하기 때문이다(#13 AC11, D22).
+pub async fn reconcile_mlflow_run(reconciliation: &MlflowRunReconciliation) -> Result<(), String> {
     let body = serde_json::json!({
         "run_id": reconciliation.run_id,
         "status": reconciliation.status,
     })
     .to_string();
 
-    let cmd = match crate::services::process::external_command("curl") {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!(
-                "[mlx] Failed to resolve curl to reconcile MLflow run {}: {e}",
-                reconciliation.run_id
-            );
-            return;
-        }
-    };
-    let mut cmd = cmd;
+    let mut cmd = crate::services::process::external_command("curl")
+        .map_err(|e| format!("Failed to resolve curl: {e}"))?;
     let url = format!(
         "{}/api/2.0/mlflow/runs/update",
         crate::services::ports::local_url("mlflow")
     );
-    let output = cmd
+    let out = cmd
         .args([
             "-s",
             "-S",
@@ -133,24 +125,9 @@ pub async fn reconcile_mlflow_run(reconciliation: MlflowRunReconciliation) {
             &url,
         ])
         .output()
-        .await;
-
-    match output {
-        Ok(out) => {
-            let stdout_str = String::from_utf8_lossy(&out.stdout);
-            let stderr_str = String::from_utf8_lossy(&out.stderr);
-            if let Err(e) =
-                evaluate_reconciliation_result(out.status.success(), &stdout_str, &stderr_str)
-            {
-                eprintln!(
-                    "[mlx] MLflow run reconciliation for {} failed: {e}",
-                    reconciliation.run_id
-                );
-            }
-        }
-        Err(e) => eprintln!(
-            "[mlx] Failed to reach MLflow to reconcile run {}: {e}",
-            reconciliation.run_id
-        ),
-    }
+        .await
+        .map_err(|e| format!("Failed to reach MLflow: {e}"))?;
+    let stdout_str = String::from_utf8_lossy(&out.stdout);
+    let stderr_str = String::from_utf8_lossy(&out.stderr);
+    evaluate_reconciliation_result(out.status.success(), &stdout_str, &stderr_str)
 }
