@@ -1232,6 +1232,9 @@ pub async fn run_mlx_finetune(
                 // Missing process identity cannot grant group-signal authority. A known
                 // marker identity is rechecked by terminate_pid; otherwise keep tracking
                 // the child until exit and refuse promotion, rather than guessing a PID.
+                // The reader is spawned below, so nothing reaps the leader during this
+                // stop: its zombie keeps the group "alive" and the wait runs the full
+                // SIGTERM_GRACE (pre-existing; was the full 1 s before the grace).
                 if let Some(start_time) = attempt.record().start_time {
                     let _ = terminate_pid(pid, true, Some(start_time)).await;
                 }
@@ -1382,7 +1385,8 @@ fn marker_start_time_matches(expected: Option<u64>, actual: Option<u64>) -> bool
     expected.is_some() && expected == actual
 }
 
-/// SIGTERM 전송 후 1초 대기하고, 남아 있는 대상은 명령줄을 다시 검증한 뒤 SIGKILL 한다.
+/// SIGTERM 전송 후 대상이 끝날 때까지 최대 `SIGTERM_GRACE`를 폴링하며 기다리고, 남아 있는 대상은
+/// 명령줄을 다시 검증한 뒤 SIGKILL 한다.
 /// `use_process_group`이면 시그널을 `-pid`(프로세스 그룹)로 보낸다 — 학습 래퍼는
 /// `.process_group(0)`으로 기동되어 자신이 그룹 리더이므로, 그룹으로 보내야 내부에서
 /// `subprocess.Popen`으로 띄운 `mlx_lm` 학습 자식까지 함께 종료된다(D17). 서빙 프로세스는
@@ -1421,6 +1425,11 @@ async fn surviving_training_group_witness(pid: u32, members: &[(u32, u64)]) -> O
     }
     None
 }
+
+/// How long a SIGTERMed MLX target may take to exit before the SIGKILL path (with its
+/// identity re-verification) runs. Polled, so a prompt exit does not wait it out.
+const SIGTERM_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+const SIGTERM_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// SIGTERM 뒤의 대기만 blocking worker에서 수행한다. 학습은 `-pgid`에 signal 0을 보내
 /// 리더가 아닌 남은 자식도 확인한다. SIGKILL 직전에는 PID의 명령줄을 다시 읽어 PID 재사용으로
@@ -1507,12 +1516,23 @@ where
             // action kills a stopped process at once, but a *handled* SIGTERM (the VLM
             // wrapper removes its temp dir first) stays pending until the process runs
             // again — measured on macOS: `T` until SIGCONT. Continue the group so the
-            // stop takes effect inside this 1 s window either way; a no-op when running.
+            // stop takes effect inside the grace window either way; a no-op when running.
             // A failure here only means nothing is left to continue.
             unsafe { libc::kill(target, libc::SIGCONT) };
         }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        Ok(signal_target_is_alive(target))
+        // Poll instead of one fixed sleep: a target that exits at once returns at once,
+        // and a handled SIGTERM (the VLM wrapper's cleanup) gets up to the full grace on
+        // a loaded host — a fixed 1 s was measured too short on a 3-vCPU CI runner.
+        let deadline = std::time::Instant::now() + SIGTERM_GRACE;
+        loop {
+            if !signal_target_is_alive(target) {
+                return Ok(false);
+            }
+            if std::time::Instant::now() >= deadline {
+                return Ok(true);
+            }
+            std::thread::sleep(SIGTERM_POLL_INTERVAL);
+        }
     })
     .await
     .map_err(|e| format!("Failed to wait for process termination: {e}"))??;
@@ -1641,7 +1661,7 @@ pub async fn kill_mlx_process(state: State<'_, MlxState>, pid: u32) -> Result<bo
 
     // **시그널을 보내기 전에** 의도를 기록한다. 이 블록이 terminate_pid 뒤에 있었을 때는
     // 사용자가 중지를 눌러도 화면에 "Training process exited abnormally" 오류가 떴다:
-    // terminate_pid는 SIGTERM 후 1초를 자는데, 그 사이 run_training_reader가 자식의 종료를
+    // terminate_pid는 SIGTERM 후 종료를 기다리는데(최대 SIGTERM_GRACE), 그 사이 run_training_reader가 자식의 종료를
     // 관측해 training_staging::finalize을 부르고, 그때 status는 아직 "running"이라 exit code
     // 비정상을 이유로 "error"가 먼저 쓰인다. 그다음 여기 도달해도 `!= "error"` 가드에
     // 걸려 "killed" 갱신이 통째로 스킵됐다.
@@ -2536,7 +2556,7 @@ mod tests {
     /// 1. `paused_*`에서 밖으로 죽은 학습은 기록돼야 한다. 예전 기준(`status == "running"`)은
     ///    이걸 막아 화면이 영원히 "일시정지 중"에 머물렀다.
     /// 2. `killed`는 보호돼야 한다. `kill_mlx_process`가 시그널 전에 의도를 기록하는데,
-    ///    terminate_pid가 SIGTERM 후 1초를 자는 동안 reader가 비정상 종료 코드를 관측한다 —
+    ///    terminate_pid가 SIGTERM 후 종료를 기다리는 동안 reader가 비정상 종료 코드를 관측한다 —
     ///    그때 덮어쓰면 사용자가 누른 "중지"가 "오류"로 보고된다.
     #[test]
     fn should_record_exit_protects_terminal_states_but_not_paused() {
@@ -3573,7 +3593,7 @@ mod tests {
 
     /// A paused (SIGSTOPped) training group whose leader *handles* SIGTERM, as the VLM
     /// wrapper does to remove its temp dir. Without the SIGCONT the handler cannot run
-    /// inside the 1 s window and the stop falls through to the SIGKILL re-verification.
+    /// inside the SIGTERM grace and the stop falls through to the SIGKILL re-verification.
     #[tokio::test]
     async fn terminate_pid_lets_a_paused_group_run_its_sigterm_handler() {
         use std::os::unix::process::CommandExt;

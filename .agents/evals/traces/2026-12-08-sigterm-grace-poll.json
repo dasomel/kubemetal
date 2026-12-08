@@ -1,0 +1,75 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-08-sigterm-grace-poll",
+  "task": "Fix the main-CI flake in terminate_pid_lets_a_paused_group_run_its_sigterm_handler by replacing terminate_pid's fixed 1 s post-SIGTERM sleep with polling up to a bounded grace (#13 MLX process recovery)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/mlx.rs",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-08-sigterm-grace-poll.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "main CI at 5d151c7 (#320 merge, metrics.rs only) failed once in an unrelated mlx test; rerun of the failed job passed. Scope: terminate_pid's post-SIGTERM wait only; SIGCONT, identity re-verification and the SIGKILL path unchanged. Agent Teams feature not available; implementation by the lead as single writer, review by a separate subagent."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "CI log: Refusing to SIGKILL process: could not re-verify MLX argv identity (test double is plain python) after the fixed 1 s sleep on a macos-15 3-vCPU runner with the full lib suite in parallel. Local reproduction under CPU stress failed (0/8); the cause is the fixed window on a slow host, inferred from the log and the code.",
+      "evidence": [
+        "ci:main CI run for 5d151c7 attempt 1 failed, attempt 2 passed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Fixed 1 s sleep replaced by 20 ms polling of signal_target_is_alive up to SIGTERM_GRACE = 3 s: prompt exits return immediately, handled SIGTERMs get up to 3 s. D17 amendment and three code comments that said '1 s' updated; mistakes-log row added."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Full lib test suite, clippy, stress loop, and the full verify gate.",
+      "status": "passed",
+      "scope": "macOS host (Apple Silicon), worktree branch fix/13-paused-stop-test-flake; unit level, no running app or real MLX training stop",
+      "evidence": [
+        "test:cargo test --locked --lib: 707 passed, 0 failed",
+        "test:cargo test --lib terminate_pid_lets_a_paused 10x under 2x-ncpu yes(1) CPU load: 10/10 passed (old code locally 8/8 too; no local repro)",
+        "test:cargo clippy --locked --lib --tests -- -D warnings: clean",
+        "test:PATH=/opt/homebrew/bin:$PATH make verify: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Independent review agent (opus, high-risk lane): APPROVE. Root cause plausible and broader than first stated: a zombie leader not yet reaped also reads as alive (macOS kill(-pgid,0) returns EPERM for a zombie-only group, which signal_target_is_alive treats as alive); polling covers both. Callers checked: no mutex held across the wait, it runs in spawn_blocking, app exit does not call terminate_pid, request_stop precedes the signal so the killed-vs-error race is unchanged. Should-fix (this event had been pre-filled before the review) corrected; nits applied: setup-error path comment, constant named instead of repeating 3 s, zombie fact and slower SIGTERM-ignoring tests documented.",
+      "status": "passed",
+      "scope": "Independent read-only review; unit-level gates only",
+      "evidence": [
+        "test:reviewer cargo test --locked --lib mlx: 196 passed",
+        "test:reviewer terminate_pid tests: 3 passed in 0.06s"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The post-SIGTERM wait no longer assumes a fixed 1 s; the flake's cause is addressed but the CI failure was not reproduced locally, so the fix is evidenced by reasoning plus green CI, not by a before/after repro. Not verified: a real paused VLM training stop in the running app.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "PR opened on fix/13-paused-stop-test-flake.",
+      "state": "A"
+    }
+  ]
+}
