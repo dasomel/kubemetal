@@ -567,8 +567,7 @@ pub async fn create_support_bundle_impl(
         .ok()
         .map(|target| {
             let bridge_desc = bridge_label(&target.bridge);
-            let tier = deploy_tier_label(target.is_colima(), target.integration_level.as_ref())
-                .to_string();
+            let tier = deploy_tier_label(&target).to_string();
             DeployTargetCapability {
                 context: target.context.clone(),
                 namespace: target.namespace.clone(),
@@ -1119,20 +1118,17 @@ fn bridge_label(bridge: &crate::services::deploy_target::BridgeState) -> String 
     }
 }
 
-/// Integration tier as recorded in `capability_matrix.json` (D30): the app's own colima
-/// is full-stack; an external cluster is agent-only (L1) unless explicitly FullStack (L2).
-/// An unset level on an external target is L1 — the D30 default, never assumed L2.
-fn deploy_tier_label(
-    is_colima: bool,
-    level: Option<&crate::services::deploy_target::IntegrationLevel>,
-) -> &'static str {
+/// Integration tier as recorded in `capability_matrix.json` (D30). The app's own colima is
+/// full-stack; an external cluster's tier comes from `effective_integration_level`, the one
+/// place that resolves an unset level (external default: agent-only L1).
+fn deploy_tier_label(target: &crate::services::deploy_target::DeployTarget) -> &'static str {
     use crate::services::deploy_target::IntegrationLevel;
-    if is_colima {
-        "local (full-stack)"
-    } else if matches!(level, Some(IntegrationLevel::FullStack)) {
-        "external (full-stack L2)"
-    } else {
-        "external (agent-only L1)"
+    if target.is_colima() {
+        return "local (full-stack)";
+    }
+    match target.effective_integration_level() {
+        IntegrationLevel::FullStack => "external (full-stack L2)",
+        IntegrationLevel::AgentOnly => "external (agent-only L1)",
     }
 }
 
@@ -1146,7 +1142,13 @@ mod tests {
 
     #[test]
     fn deploy_tier_and_bridge_labels() {
-        use crate::services::deploy_target::{BridgeState, IntegrationLevel};
+        use crate::services::deploy_target::{BridgeState, DeployTarget, IntegrationLevel};
+        let colima = DeployTarget::for_context(crate::services::deploy_target::colima_context());
+        let external = DeployTarget::for_context("lab-cluster");
+        let with = |base: &DeployTarget, level: Option<IntegrationLevel>| DeployTarget {
+            integration_level: level,
+            ..base.clone()
+        };
         // colima is full-stack whatever the stored level says.
         for level in [
             None,
@@ -1154,18 +1156,18 @@ mod tests {
             Some(IntegrationLevel::FullStack),
         ] {
             assert_eq!(
-                deploy_tier_label(true, level.as_ref()),
+                deploy_tier_label(&with(&colima, level)),
                 "local (full-stack)"
             );
         }
         // External: unset is the D30 default (L1), never an assumed L2.
-        assert_eq!(deploy_tier_label(false, None), "external (agent-only L1)");
+        assert_eq!(deploy_tier_label(&external), "external (agent-only L1)");
         assert_eq!(
-            deploy_tier_label(false, Some(&IntegrationLevel::AgentOnly)),
+            deploy_tier_label(&with(&external, Some(IntegrationLevel::AgentOnly))),
             "external (agent-only L1)"
         );
         assert_eq!(
-            deploy_tier_label(false, Some(&IntegrationLevel::FullStack)),
+            deploy_tier_label(&with(&external, Some(IntegrationLevel::FullStack))),
             "external (full-stack L2)"
         );
 
@@ -1564,7 +1566,12 @@ mod tests {
                 context: "colima".into(),
                 namespace: "default".into(),
                 is_colima: true,
-                tier: "local (full-stack)".into(),
+                tier: deploy_tier_label(
+                    &crate::services::deploy_target::DeployTarget::for_context(
+                        crate::services::deploy_target::colima_context(),
+                    ),
+                )
+                .into(),
                 storage_class: Some("standard".into()),
                 bridge: "keep-base".into(),
             }),
