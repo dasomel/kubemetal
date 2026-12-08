@@ -8,10 +8,16 @@ Decisions
   Setext headings (`Title` + `===`/`---`) are NOT recognised: the `---` underline is
   indistinguishable from a horizontal rule or a table delimiter without lookahead
   heuristics, and a wrong guess silently mis-splits. Setext titles stay body text.
-- D-H2: fenced code blocks and pipe tables are atomic. A single one larger than the
-  size budget is emitted whole (over budget) rather than split; embedding models
-  truncate, a half code block is worse than an oversized chunk. Every other oversized
-  section is split to the same max size as the fixed chunker.
+- D-H2: fenced code blocks are atomic. A single one larger than the size budget is
+  emitted whole (over budget) rather than split; embedding models truncate, a half code
+  block is worse than an oversized chunk. Every other oversized section is split to the
+  same max size as the fixed chunker.
+- D-H2a (amends D-H2 for tables): an over-budget pipe table is split between rows, and
+  each piece repeats the table's header + delimiter rows so it is still a readable table.
+  A whole-table chunk could be ~100k chars (the docs/03 decision registry), which BM25's
+  length normalisation buries and every embedding window truncates. A single row that
+  alone exceeds the budget is split like a plain paragraph (header not repeated). A table
+  that fits the budget is still kept whole.
 - D-H3: the heading path is stored in the chunk text as a `[A > B]` first line (not a
   new field), so the LanceDB / FTS5 schema is unchanged and the path is searchable.
   The prefix counts against `chunk_size`.
@@ -118,16 +124,60 @@ def _split_plain(block, budget, overlap, *, strip=True):
     return pieces
 
 
-def _is_atomic(block):
-    return _FENCE.match(block.split("\n", 1)[0]) is not None or block.lstrip().startswith("|")
+def _is_fence(block):
+    return _FENCE.match(block.split("\n", 1)[0]) is not None
+
+
+def _is_table(block):
+    return block.lstrip().startswith("|")
+
+
+def _is_delimiter_row(line):
+    cells = set(line.strip())
+    return "-" in cells and cells <= set("|:- \t")
+
+
+def _split_table(block, budget, overlap):
+    """D-H2a: split an over-budget pipe table between rows, repeating its header."""
+    lines = block.split("\n")
+    if len(lines) >= 2 and _is_delimiter_row(lines[1]):
+        header, rows = "\n".join(lines[:2]), lines[2:]
+    else:
+        header, rows = "", lines
+    # A header that leaves no room for rows is not repeated.
+    if len(header) + 1 > budget // 2:
+        header, rows = "", lines
+    head = len(header) + 1 if header else 0
+    pieces, current = [], []
+
+    def flush():
+        if current:
+            pieces.append("\n".join(([header] if header else []) + current))
+            current.clear()
+
+    for row in rows:
+        size = head + sum(len(r) + 1 for r in current) + len(row)
+        if current and size > budget:
+            flush()
+        if head + len(row) > budget:
+            flush()
+            pieces.extend(_split_plain(row, budget, overlap))
+            continue
+        current.append(row)
+    flush()
+    return pieces
 
 
 def _pack(blocks, budget, overlap):
-    """Greedy-pack blocks into texts of at most `budget` chars (atomic blocks may exceed)."""
+    """Greedy-pack blocks into texts of at most `budget` chars (fences may exceed)."""
     out, current = [], ""
     for block in blocks:
-        pieces = [block] if len(block) <= budget or _is_atomic(block) \
-            else _split_plain(block, budget, overlap)
+        if len(block) <= budget or _is_fence(block):
+            pieces = [block]
+        elif _is_table(block):
+            pieces = _split_table(block, budget, overlap)
+        else:
+            pieces = _split_plain(block, budget, overlap)
         for piece in pieces:
             if current and len(current) + 2 + len(piece) > budget:
                 out.append(current)
