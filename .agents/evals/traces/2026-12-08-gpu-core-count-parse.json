@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-08-gpu-core-count-parse",
+  "task": "#11 criterion 1 (GPU capability inventory): stop reporting an unknown GPU core count as fact; make the system_profiler parser testable",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/metrics.rs",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-08-gpu-core-count-parse.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Read-only audit of #11's 8 criteria on origin/main: 1 met (docs), 5 partial, 2 unmet. The rest (core/Narwhal contract, multi-host reproducibility, GPU benchmark metadata in the strict schema) are owner decisions per docs/04. Picked the one self-contained defect: the untested GPU core-count parser. Agent Teams feature not available; research audit and review ran as separate subagents, implementation by the lead as single writer."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Code reading: get_hardware_spec took the first system_profiler line containing 'Total Number of Cores' as fact, so 0 was a core count and with two GPUs the first was chosen silently; scripts/cumetal/matrix/host_manifest.py already rejected both. The parser was a closure in an async fn with no test.",
+      "evidence": [
+        "policy:AGENTS.md D22 never fabricate state; no hardcoded device specs"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "parse_gpu_core_count: Some only for exactly one line whose key is exactly 'Total Number of Cores' with a positive integer; missing, non-numeric, 0 or two core lines are None. A second device without a core line does not hide the one GPU that reports (deliberate difference from host_manifest.py's one-device rule, pinned by a test). IPC shape gpu_cores: Option<u32> unchanged; consumers already handle None. mistakes-log row added."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Rust unit tests, clippy -D warnings, full verify gate, and the parser checked against this Mac's real system_profiler output by the reviewer.",
+      "status": "passed",
+      "scope": "macOS host (Apple Silicon), worktree branch fix/11-gpu-core-parse; unit level plus one real system_profiler read; no running app",
+      "evidence": [
+        "test:cargo test --locked --lib gpu_core_count: 4 passed, 0 failed",
+        "test:cargo clippy --locked --lib --tests -- -D warnings: clean",
+        "test:PATH=/opt/homebrew/bin:$PATH make verify: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Independent review agent ran system_profiler on this Mac (one GPU, 'Total Number of Cores: 12' -> Some(12), same as before), checked None consumers (Sidebar hides it, support bundle passes Option, evidence_export nullable, D4 sizing uses RAM only): APPROVE. Should-fix (doc overstated 'same rules as host_manifest.py') and nit (pin the second-device-without-cores case) applied.",
+      "status": "passed",
+      "scope": "Independent read-only review; unit gates plus one real system_profiler read",
+      "evidence": [
+        "test:reviewer cargo test --lib metrics: 35 passed, 1 ignored",
+        "test:reviewer cargo clippy --all-targets -D warnings: clean"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "An unknown or ambiguous GPU core count is now reported as unknown, not as a number. Not verified: a Mac with two GPUs or a fully localized (non-English keys) system_profiler; the running app's sidebar display.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "PR opened on fix/11-gpu-core-parse; #11 stays open.",
+      "state": "A"
+    }
+  ]
+}

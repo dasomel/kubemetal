@@ -76,13 +76,7 @@ pub async fn get_hardware_spec() -> Result<HardwareSpec, String> {
             .await
             .ok()
             .filter(|out| out.status.success())
-            .and_then(|out| {
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .find(|l| l.contains("Total Number of Cores"))
-                    .and_then(|l| l.split(':').nth(1))
-                    .and_then(|s| s.trim().parse::<u32>().ok())
-            }),
+            .and_then(|out| parse_gpu_core_count(&String::from_utf8_lossy(&out.stdout))),
         Err(_) => None,
     };
 
@@ -95,6 +89,26 @@ pub async fn get_hardware_spec() -> Result<HardwareSpec, String> {
 
     *HARDWARE_SPEC_CACHE.lock().map_err(|e| e.to_string())? = Some(spec.clone());
     Ok(spec)
+}
+
+/// GPU core count from `system_profiler SPDisplaysDataType` text output.
+///
+/// `None` unless exactly one `Total Number of Cores:` line carries a positive integer:
+/// a missing or non-numeric value, `0`, or two reporting GPUs is "unknown", never a
+/// fact (D22). Same 0/ambiguity rules as `scripts/cumetal/matrix/host_manifest.py`, with
+/// one deliberate difference: that script requires exactly one display *device*, this
+/// requires exactly one *core-count line*, so a second device that reports no cores
+/// (e.g. a display adapter without the field) does not hide the one GPU that does.
+fn parse_gpu_core_count(stdout: &str) -> Option<u32> {
+    let mut counts = stdout.lines().filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        (key.trim() == "Total Number of Cores").then(|| value.trim())
+    });
+    let first = counts.next()?;
+    if counts.next().is_some() {
+        return None;
+    }
+    first.parse::<u32>().ok().filter(|&n| n > 0)
 }
 
 #[derive(Serialize)]
@@ -441,6 +455,45 @@ mod admission_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Hand-built from the shape of `system_profiler SPDisplaysDataType` on an Apple
+    // Silicon Mac (indentation and key spelling as printed); values are illustrative.
+    const SP_ONE_GPU: &str = "Graphics/Displays:\n\n    Apple M4 Pro:\n\n      Chipset Model: Apple M4 Pro\n      Type: GPU\n      Bus: Built-In\n      Total Number of Cores: 20\n      Vendor: Apple (0x106b)\n      Metal Support: Metal 3\n";
+
+    #[test]
+    fn gpu_core_count_parses_single_gpu() {
+        assert_eq!(parse_gpu_core_count(SP_ONE_GPU), Some(20));
+    }
+
+    #[test]
+    fn gpu_core_count_unknown_is_none_never_a_guess() {
+        // Missing line, non-numeric, zero, and empty output are unknown (D22).
+        assert_eq!(
+            parse_gpu_core_count("Graphics/Displays:\n      Type: GPU\n"),
+            None
+        );
+        assert_eq!(
+            parse_gpu_core_count(&SP_ONE_GPU.replace(": 20", ": N/A")),
+            None
+        );
+        assert_eq!(
+            parse_gpu_core_count(&SP_ONE_GPU.replace(": 20", ": 0")),
+            None
+        );
+        assert_eq!(parse_gpu_core_count(""), None);
+    }
+
+    #[test]
+    fn gpu_core_count_ignores_a_second_device_without_a_core_line() {
+        let other = format!("{SP_ONE_GPU}\n    Display Adapter:\n      Type: Display\n");
+        assert_eq!(parse_gpu_core_count(&other), Some(20));
+    }
+
+    #[test]
+    fn gpu_core_count_ambiguous_with_two_gpus() {
+        let two = format!("{SP_ONE_GPU}\n    Other GPU:\n      Total Number of Cores: 8\n");
+        assert_eq!(parse_gpu_core_count(&two), None);
+    }
 
     /// 테스트 cwd는 `src-tauri/` — 저장소 루트는 그 상위다(colima.rs의 `repo_k8s_dir`과
     /// 같은 관례).
