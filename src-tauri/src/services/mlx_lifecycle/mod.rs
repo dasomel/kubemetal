@@ -4,6 +4,7 @@ pub mod admission;
 pub mod marker;
 pub mod reconcile;
 pub mod recovery_events;
+pub mod scan_report;
 mod session;
 pub mod wake;
 

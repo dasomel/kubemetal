@@ -1,0 +1,82 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-08-startup-orphan-scan",
+  "task": "Add a display-only orphaned-MLX-process scan at app startup and share the scan+event code with the wake path (#13 AC6/AC10, owner decision 2026-12-08)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/services/mlx_lifecycle/mod.rs",
+      "src-tauri/src/services/mlx_lifecycle/scan_report.rs",
+      "src-tauri/src/services/mlx_lifecycle/wake.rs",
+      "src/components/mlx/GuardrailEventHistory.tsx",
+      "src/i18n/translations.ts",
+      "tests/frontend/guardrail-history.test.mjs",
+      "docs/02-requirements.md",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-08-startup-orphan-scan.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner decision on #13 (2026-12-08, recorded as an issue comment): startup recovery is display only, never auto-terminate. Scope: one background orphan scan at startup recorded as a reconcile guardrail event; no process signals, no MLflow run updates (markers carry no run_id), no adapter_staging::reconcile call (D46 keeps it out of startup). Agent Teams feature not available; the lead implemented as single writer and a separate subagent reviewed."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Gap confirmed in code: check_for_orphaned_mlx_processes ran only when MlxOrphanedProcessesCard mounted and on wake. While extracting the wake code, found its tracked_mlx_pids failure branch skipped both the scan and the event silently (if let Ok), unlike its HOME and scan-failure siblings.",
+      "evidence": [
+        "file:src-tauri/src/services/mlx_lifecycle/wake.rs at 28240bd"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "New services::mlx_lifecycle::scan_report: ScanOutcome (Scanned/NoHome/TrackedPidsUnavailable/ScanFailed), pure scan_event mapping to per-trigger reasons (startup/startup_error, wake/wake_error), scan_and_record used by both wake and spawn_startup_scan (lib.rs setup). Tracked-pid failure is now recorded. History labels in ko/en; docs/02 event table and a mistakes-log row updated."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Unit tests, frontend tests, lint and the full verify gate.",
+      "status": "passed",
+      "scope": "macOS host (Apple Silicon), worktree branch feat/13-startup-recovery; unit level, no running app or real crash-recovery run",
+      "evidence": [
+        "test:cargo test --locked --lib scan_report: 5 new tests passed (trigger reasons, three failures are not orphans=0, missing dir empty, tracked-pid failure leaves a dead marker untouched while a real scan removes it, unreadable dir is ScanFailed)",
+        "test:cargo test --locked --lib mlx_lifecycle: passed",
+        "test:pnpm test:frontend: passed (startup/startup_error labels distinct, raw code not leaked)",
+        "test:cargo clippy --locked --lib --tests -- -D warnings: clean",
+        "test:PATH=/opt/homebrew/bin:$PATH make verify: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Independent review agent (opus): APPROVE, no blockers. Wake path unchanged except the intended tracked-pid error event. Startup scan signals nothing; it only deletes markers of dead or pid-reused non-MLX processes, the same as the card and wake scans already do. State is managed before setup(), and an event emitted before the webview listens stays in get_guardrail_events. Nits applied: the skip test now proves the scan did not run (dead-pid marker survives; control scan removes it), and test temp dirs are cleaned up.",
+      "status": "passed",
+      "scope": "Independent read-only review; unit-level gates only",
+      "evidence": [
+        "test:reviewer cargo test --locked --lib mlx_lifecycle: 57 passed",
+        "test:reviewer pnpm test:frontend: 111 passed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Startup now records an orphan-scan result (or its failure) in the guardrail history without touching any process. Not verified: a real crash/force-quit followed by relaunch in the running app.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "PR opened on feat/13-startup-recovery.",
+      "state": "A"
+    }
+  ]
+}
