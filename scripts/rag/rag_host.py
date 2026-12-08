@@ -18,6 +18,7 @@ import subprocess
 import sqlite3
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -91,10 +92,10 @@ def classify_query(query: str) -> tuple[str, str]:
     Maps identifier-like queries to 'lexical' and natural-language / semantic
     queries to 'hybrid'. Returns (resolved_mode, rule_name).
     """
-    if not query or not query.strip():
+    # Fullwidth "Ｄ２６？" and decomposed (NFD) Hangul must route like their plain forms.
+    trimmed = unicodedata.normalize("NFKC", query or "").strip()
+    if not trimmed:
         return ("lexical", "empty_query")
-
-    trimmed = query.strip()
 
     # 1. Quoted phrases -> exact lexical match
     if _QUOTED_RE.fullmatch(trimmed) or ('"' in trimmed and _QUOTED_RE.search(trimmed)):
@@ -514,12 +515,19 @@ def ensure_fts5(connection_factory=sqlite3.connect):
     except sqlite3.Error as exc:
         raise RuntimeError(f"SQLite FTS5 is unavailable: {exc}") from exc
 
+def _canonical(text):
+    return None if text is None else unicodedata.normalize("NFC", text)
+
+
 def exact_search(chunks, query, top_k):
     """Match stored filename/source literally; ties never depend on table row order."""
     # D22: no fuzzy fallback or embedding on a miss. A full metadata scan costs O(n);
     # a future metadata index can replace it while preserving this literal contract.
+    # Canonical equivalence only (NFC): macOS can hand back decomposed (NFD) Hangul names,
+    # and APFS treats both forms as the same path. NFKC would fold distinct names ("①"/"1").
+    wanted = _canonical(query)
     matches = [item for item in chunks
-               if item.get("filename") == query or item.get("source") == query]
+               if _canonical(item.get("filename")) == wanted or _canonical(item.get("source")) == wanted]
     ranked = sorted(matches, key=lambda item: (
         item.get("source") or "",
         item.get("chunk_index") if item.get("chunk_index") is not None else 0,
@@ -560,13 +568,26 @@ def split_script_boundaries(text):
     return _SCRIPT_BOUNDARY.sub(" ", text)
 
 
+def lexical_form(text):
+    """The one form both the lexical index and the lexical query are tokenized from.
+
+    NFKC first: unicode61 neither composes decomposed (NFD) Hangul, which macOS-sourced
+    text and filenames carry, nor folds fullwidth "ＭＬｆｌｏｗ" — either made an NFC query
+    miss a document that plainly contains the word. Then the Hangul/alnum split.
+    None passes through.
+    """
+    if text is None:
+        return None
+    return split_script_boundaries(unicodedata.normalize("NFKC", text))
+
+
 def lexical_query_tokens(query):
     """Alnum runs of the script-split query; each is later quoted as an FTS5 string."""
     # Lone particle tokens ("이란", "은") are kept: they are OR terms whose low IDF
     # already discounts them in BM25, and no stopword list here is backed by evidence.
     tokens = []
     token = []
-    for char in split_script_boundaries(query):
+    for char in lexical_form(query):
         if char.isalnum():
             token.append(char)
         elif token:
@@ -587,9 +608,9 @@ def lexical_search(chunks, query, top_k, connection_factory=sqlite3.connect):
         # Rebuild from the available first slice; persistent indexing is intentionally deferred.
         connection = connection_factory(str(Path(temp_dir) / "chunks.sqlite3"))
         connection.execute("CREATE VIRTUAL TABLE chunks USING fts5(text, filename, source, tokenize='unicode61')")
-        # Only the indexed copy is script-split; results below come from the original chunk.
+        # Only the indexed copy is normalized; results below come from the original chunk.
         connection.executemany("INSERT INTO chunks(text, filename, source) VALUES (?, ?, ?)",
-                               [tuple(split_script_boundaries(item.get(field))
+                               [tuple(lexical_form(item.get(field))
                                       for field in ("text", "filename", "source")) for item in chunks])
         # Quote each token so user input cannot introduce FTS operators or column filters.
         match_query = " OR ".join('"' + value.replace('"', '""') + '"' for value in tokens)
