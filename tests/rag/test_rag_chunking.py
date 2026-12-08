@@ -85,10 +85,66 @@ class HeadingChunker(unittest.TestCase):
         self.assertEqual(len(chunks), 1)
         self.assertIn("```\n# code\nmore", chunks[0])
 
-    def test_table_not_split_even_when_over_budget(self):
-        table = "\n".join(f"| k{i} | v{i} |" for i in range(40))
+    def test_over_budget_table_split_between_rows_with_header(self):
+        # D-H2a: every piece is a valid table (header + delimiter repeated), no row is cut,
+        # every row appears exactly once, and no piece exceeds the size cap.
+        header = "| key | value |\n|-----|-------|"
+        rows = [f"| k{i} | v{i} |" for i in range(40)]
+        table = header + "\n" + "\n".join(rows)
         chunks = chunk_markdown_headings(f"# T\n\nlead\n\n{table}\n\ntail\n", chunk_size=120)
-        self.assertTrue(any(table in c for c in chunks))  # atomic, over budget by design (D-H2)
+        table_chunks = [c for c in chunks if "| k0 |" in c or any(r in c for r in rows)]
+        self.assertGreater(len(table_chunks), 1)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 120)
+        for chunk in table_chunks:
+            self.assertIn(header, chunk)
+        seen = [line for c in table_chunks for line in c.split("\n") if line in rows]
+        self.assertEqual(seen, rows)
+
+    def test_table_within_budget_stays_whole(self):
+        table = "| a | b |\n|---|---|\n| 1 | 2 |"
+        chunks = chunk_markdown_headings(f"# T\n\n{table}\n", chunk_size=500)
+        self.assertTrue(any(table in c for c in chunks))
+
+    def test_headerless_table_split_without_inventing_header(self):
+        rows = [f"| k{i} | v{i} |" for i in range(40)]
+        chunks = chunk_markdown_headings("# T\n\n" + "\n".join(rows) + "\n", chunk_size=120)
+        seen = [line for c in chunks for line in c.split("\n") if line.startswith("|")]
+        self.assertEqual(seen, rows)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 120)
+
+    def test_header_kept_when_every_row_is_over_budget(self):
+        header = "| ColumnAlpha | ColumnBeta |\n|---|---|"
+        big = "| D99 | " + "word " * 100 + "|"
+        chunks = chunk_markdown_headings(f"# R\n\n{header}\n{big}\n", chunk_size=200)
+        self.assertTrue(any("ColumnAlpha" in c for c in chunks))
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 200)
+
+    def test_long_row_continuations_keep_row_label(self):
+        header = "| ID | Decision |\n|----|----------|"
+        big = "| D26 | " + " ".join(f"w{i}" for i in range(300)) + " |"
+        chunks = chunk_markdown_headings(f"# R\n\n{header}\n{big}\n", chunk_size=200)
+        row_chunks = [c for c in chunks if "w1" in c or "w2" in c]
+        self.assertGreater(len(row_chunks), 2)
+        for chunk in row_chunks:
+            self.assertIn("| D26 |", chunk)
+            self.assertLessEqual(len(chunk), 200)
+        words = {w for c in chunks for w in c.split() if w.startswith("w")}
+        self.assertTrue({f"w{i}" for i in range(300)} <= {w.strip("|") for w in words})
+
+    def test_single_oversized_row_split_like_plain_text(self):
+        header = "| ID | Decision |\n|----|----------|"
+        big = "| D99 | " + "word " * 200 + "|"
+        small = "| D1 | short |"
+        chunks = chunk_markdown_headings(f"# R\n\n{header}\n{small}\n{big}\n", chunk_size=200)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 200)
+        self.assertTrue(any(header in c and small in c for c in chunks))
+        self.assertTrue(any("D99" in c for c in chunks))
+        joined = " ".join(chunks)
+        self.assertGreaterEqual(joined.count("word"), 200)
 
     def test_setext_headings_are_not_headings(self):
         text = "Title\n=====\n\nbody\n\nSub\n---\n\nmore"
@@ -147,8 +203,8 @@ class HeadingChunker(unittest.TestCase):
         for path in sorted((REPO / "docs").glob("*.md")):
             for chunk in chunk_markdown_headings(path.read_text(encoding="utf-8")):
                 self.assertTrue(chunk.strip())
-                if len(chunk) > 500:  # only fences / tables may exceed (D-H2)
-                    self.assertTrue("```" in chunk or "~~~" in chunk or "|" in chunk, path.name)
+                if len(chunk) > 500:  # only fences may exceed (D-H2; tables split, D-H2a)
+                    self.assertTrue("```" in chunk or "~~~" in chunk, path.name)
 
 
 class HeadingIdentity(unittest.TestCase):
