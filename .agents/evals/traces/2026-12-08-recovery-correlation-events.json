@@ -45,7 +45,7 @@
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "Commits 9e966c6 and 698c54d. New services::mlx_lifecycle::recovery_events with pure decisions: orphan_termination_event (reconcile/orphan_terminated | orphan_termination_failed, details kind, start_time[, error]; only after a signal was attempted), mlflow_reconciliation_event (reconcile/mlflow_run_killed | mlflow_reconcile_failed, details run_id, status[, cause=<exit event id>][, error]; a failed update is never recorded as converged, D22), unexpected_exit_event (reconcile/unexpected_exit, details exit_code or signal[, run_id][, wrapper error]; none for user stop, exit 0 or a failed wait). reconcile_mlflow_run now returns Result; finalize returns FinalizeOutcome using its own killed decision; training_staging::settle records the events. ko/en labels for the five reasons; docs/02 IPC row for get_guardrail_events/guardrail-event, user guide, mistakes-log row. Review follow-up 698c54d: a setup failure (mark_running) where the app itself SIGTERMs the child or refuses its output is recorded as reconcile/setup_failed with the observed setup error, not unexpected_exit; orphan wording matches the code (terminate_pid refusals are recorded as orphan_termination_failed); free-text error= is always the last details field."
+      "summary": "Commits 9e966c6 and 698c54d. New services::mlx_lifecycle::recovery_events with pure decisions: orphan_termination_event (reconcile/orphan_terminated | orphan_termination_failed, details kind, start_time[, error]), mlflow_reconciliation_event (reconcile/mlflow_run_killed | mlflow_reconcile_failed, details run_id, status[, cause=<exit event id>][, error]; a failed update is never recorded as converged, D22), unexpected_exit_event (reconcile/unexpected_exit, details exit_code or signal[, run_id][, wrapper error]; none for user stop, exit 0 or a failed wait). reconcile_mlflow_run now returns Result; finalize returns FinalizeOutcome using its own killed decision; training_staging::settle records the events. ko/en labels for the five reasons; docs/02 IPC row for get_guardrail_events/guardrail-event, user guide, mistakes-log row. Review follow-up 698c54d: a setup failure (mark_running) where the app itself SIGTERMs the child or refuses its output is recorded as reconcile/setup_failed with the observed setup error, not unexpected_exit; orphan wording matches the code (terminate_pid refusals are recorded as orphan_termination_failed); free-text error= is always the last details field."
     },
     {
       "id": "e4",
@@ -64,12 +64,13 @@
       "id": "e5",
       "type": "verification",
       "status": "passed",
-      "summary": "Independent read-only review of 1ffd430: APPROVE, 1 should-fix (setup-failure SIGTERM recorded as unexpected_exit) + 2 nits (orphan-event wording vs terminate_pid refusals; commas in free-text details), fixed in 698c54d.",
+      "summary": "Independent read-only review of 1ffd430: APPROVE, 1 should-fix (setup-failure SIGTERM recorded as unexpected_exit) + 3 nits (orphan-event wording vs terminate_pid refusals; commas in free-text details; trace dated 12-13), fixed in 698c54d and 8c26103. Re-review of 698c54d/8c26103: APPROVE (user stop still yields no event; unexpected_exit and clean-exit paths unchanged).",
       "scope": "Independent read-only review of fix/13-recovery-correlation-events at 1ffd430; unit-level gates only",
       "evidence": [
         "test:reviewer cargo test --lib mlx_lifecycle: 48 passed",
         "test:reviewer cargo test --lib training_staging: 31 passed",
-        "test:reviewer make test-frontend: passed"
+        "test:reviewer make test-frontend: passed",
+        "test:reviewer cargo test --lib training_staging: 32 passed (re-review)"
       ]
     },
     {
