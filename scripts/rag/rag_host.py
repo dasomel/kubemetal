@@ -533,9 +533,13 @@ def exact_search(chunks, query, top_k):
              "score": 1.0, "mode": "exact"}
             for item in ranked[:max(0, top_k)]]
 
-# Hangul syllables, Hangul Jamo, Hangul Compatibility Jamo. Defined once: the lexical
-# index and the lexical query must split on exactly the same boundary.
-_HANGUL_RANGES = ((0xAC00, 0xD7A3), (0x1100, 0x11FF), (0x3130, 0x318F))
+# Every Hangul block: syllables, Jamo, Compatibility Jamo, Jamo Extended-A/B and halfwidth
+# Hangul. Defined once: the lexical index and the lexical query must split on exactly the
+# same boundary.
+_HANGUL_RANGES = (
+    (0xAC00, 0xD7A3), (0x1100, 0x11FF), (0x3130, 0x318F),
+    (0xA960, 0xA97F), (0xD7B0, 0xD7FF), (0xFFA0, 0xFFDC),
+)
 _HANGUL = "".join(f"{chr(low)}-{chr(high)}" for low, high in _HANGUL_RANGES)
 # `[^\W_]` is exactly str.isalnum(). A Hangul char next to a non-Hangul alnum char is a
 # boundary; a space beside a non-alnum Hangul-range code point cannot change any token.

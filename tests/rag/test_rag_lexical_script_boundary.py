@@ -58,6 +58,8 @@ class ScriptBoundaryTests(unittest.TestCase):
             "D26은": "D26 은", "MLflow의": "MLflow 의", "5001번": "5001 번",
             "포트5001": "포트 5001", "D26이란?": "D26 이란?", "kube-router": "kube-router",
             "배포 대상": "배포 대상", "Qwen2-VL": "Qwen2-VL", "D26_은": "D26_은", "": "",
+            # Halfwidth Hangul and Jamo Extended-B are Hangul too.
+            "설정\uFFA1D26": "설정\uFFA1 D26", "D26\uD7B0": "D26 \uD7B0",
         }
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
