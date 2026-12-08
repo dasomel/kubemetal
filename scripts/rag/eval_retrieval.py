@@ -149,16 +149,16 @@ def main():
     counts = ", ".join(f"{mode}: {run['chunks']} chunks" for mode, run in runs.items())
     print(f"corpus: {args.docs_dir} ({counts}), {len(queries)} queries")
     header = ["mode", "type", "n"] + [f"recall@{k}" for k in ks] + ["mrr"] + [f"ndcg@{k}" for k in ks] + ["p50_ms", "p95_ms"]
-    print("  ".join(f"{h:<17}" if i < 2 else f"{h:>9}" for i, h in enumerate(header)))
+    print("  ".join(f"{h:<19}" if i < 2 else f"{h:>9}" for i, h in enumerate(header)))
     for mode, run in runs.items():
         for name, m in run["table"].items():
-            cells = [f"{'lexical/' + mode:<17}", f"{name:<17}", f"{m['n']:>9}"]
+            cells = [f"{'lexical/' + mode:<19}", f"{name:<19}", f"{m['n']:>9}"]
             cells += [f"{m[f'recall@{k}']:>9.3f}" for k in ks] + [f"{m['mrr']:>9.3f}"]
             cells += [f"{m[f'ndcg@{k}']:>9.3f}" for k in ks]
             cells += [f"{m[f'latency_p{p}_ms']:>9.3f}" for p in (50, 95)]
             print("  ".join(cells))
     for mode, reason in NOT_MEASURED.items():
-        print(f"{mode:<17}  not measured ({reason})")
+        print(f"{mode:<19}  not measured ({reason})")
     for mode, run in runs.items():
         for row in run["rows"]:
             print(f"  [{mode}] {row['id']} rr={row['rr']:.3f} top3={row['ranked'][:3]}")
