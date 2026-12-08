@@ -28,6 +28,18 @@ impl Clock for SystemClock {
     }
 }
 
+/// #13: whether a training slot holding `status` (None = empty slot) has a run whose process
+/// a wake could have disturbed. Only a non-terminal run does: a `done`/`error`/`killed` run stays
+/// in the slot with a dead pid, and flagging it would tell the user an already-ended job is
+/// "not yet confirmed" forever (the pid check can never pass). The terminal set has one
+/// definition, `is_non_terminal_training_status` (shared with admission and exit recording).
+///
+/// Used both when marking after wake and when `get_mlx_status` decides whether a pending flag
+/// can clear without a probe (a run that ended since the wake is settled, not unverified).
+pub fn training_needs_wake_check(status: Option<&str>) -> bool {
+    status.is_some_and(crate::services::mlx_lifecycle::is_non_terminal_training_status)
+}
+
 fn detected_sleep(
     clock: &impl Clock,
     previous_wall: &mut Duration,
@@ -53,11 +65,14 @@ pub fn spawn_heartbeat(app: tauri::AppHandle) {
             tokio::time::sleep(HEARTBEAT_INTERVAL).await;
             if detected_sleep(&clock, &mut previous_wall, &mut previous_monotonic) {
                 let state = app.state::<crate::commands::mlx::MlxState>();
+                // A poisoned lock is treated as needing the check — the conservative side.
                 let training_active = state
                     .training
                     .lock()
-                    .map(|slot| slot.is_some())
+                    .map(|slot| training_needs_wake_check(slot.as_ref().map(|t| t.status.as_str())))
                     .unwrap_or(true);
+                // The serving slot needs no status filter: every exit path (run_serving_reader on
+                // process exit, stop_model_serving, kill_mlx_process) sets it back to None.
                 let serving_active = state
                     .serving
                     .lock()
@@ -147,6 +162,39 @@ mod tests {
         }
         fn monotonic_time(&self) -> Duration {
             self.monotonic
+        }
+    }
+
+    #[test]
+    fn ended_training_runs_never_need_a_wake_check() {
+        for status in ["done", "error", "killed"] {
+            assert!(!training_needs_wake_check(Some(status)), "{status}");
+        }
+        assert!(!training_needs_wake_check(None));
+    }
+
+    #[test]
+    fn active_training_runs_need_a_wake_check() {
+        for status in [
+            "running",
+            "paused",
+            "paused_memory_pressure",
+            "paused_battery",
+            "paused_thermal",
+        ] {
+            assert!(training_needs_wake_check(Some(status)), "{status}");
+        }
+    }
+
+    #[test]
+    fn wake_check_covers_exactly_the_non_terminal_statuses() {
+        use crate::services::mlx_lifecycle::admission::{TrainingStatusClass, TRAINING_STATUSES};
+        for (status, class) in TRAINING_STATUSES {
+            assert_eq!(
+                training_needs_wake_check(Some(status)),
+                *class == TrainingStatusClass::NonTerminal,
+                "{status}"
+            );
         }
     }
 

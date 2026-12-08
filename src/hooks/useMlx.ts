@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { isTrainingActive } from '../lib/trainingStatus';
+import { createWakeReverificationController } from '../lib/wakeReverification';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { confirm, message } from '../lib/dialog';
@@ -54,6 +55,18 @@ export function createSampleTrainingDataset(): Promise<string> {
   return invoke<string>('create_sample_training_dataset');
 }
 
+// #13: module-level so the window has one wake listener and one 10s poll, not one per hook
+// instance. 10s: each check probes pid/cmdline and serving's /v1/models, and a slot that is
+// still unconfirmed after wake is not something a faster cadence would fix.
+const wakeReverification = createWakeReverificationController<MlxStatus>({
+  listenWake: (onWake) => listen('mlx-lifecycle-wake', onWake),
+  fetchStatus: () => invoke<MlxStatus>('get_mlx_status'),
+  intervalMs: 10000,
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+  onError: (error) => console.error('mlx wake reverification', error),
+});
+
 // 모듈 레벨 캐시 — 탭을 벗어났다 재진입해도 이미 확인된 MLX 환경 상태를 재사용해
 // 불필요한 재확인 호출을 피한다. 환경 설치가 완료됐을 때만(useMlx 내부에서) 갱신한다.
 let cachedEnvStatus: MlxEnvStatus | null = null;
@@ -95,6 +108,7 @@ export function useMlx() {
     try {
       const res = await invoke<MlxStatus>('get_mlx_status');
       setMlxStatus(res);
+      wakeReverification.report(res);
     } catch (err) {
       console.error(t('mlx.err.statusLoad'), err);
     }
@@ -314,29 +328,8 @@ export function useMlx() {
     return () => clearInterval(interval);
   }, [shouldPoll, fetchStatus]);
 
-  // #13: the backend emits `mlx-lifecycle-wake` after a detected sleep and marks occupied
-  // slots unverified; only a get_mlx_status call actually re-checks them. Fetch on the event,
-  // then keep fetching while a flag is still set so the check runs and the notice clears once
-  // the process is confirmed. 10s: each check probes the pid/cmdline and serving's /v1/models,
-  // and a still-unverified slot after wake is not something a faster cadence would fix.
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    listen('mlx-lifecycle-wake', () => {
-      if (!disposed) void fetchStatus();
-    }).then((stop) => { if (disposed) stop(); else unlisten = stop; })
-      .catch((err: unknown) => console.error('mlx-lifecycle-wake listen failed', err));
-    return () => { disposed = true; unlisten?.(); };
-  }, [fetchStatus]);
-
-  const needsReverification =
-    !!mlxStatus?.training_needs_reverification || !!mlxStatus?.serving_needs_reverification;
-
-  useEffect(() => {
-    if (!needsReverification) return;
-    const interval = setInterval(fetchStatus, 10000);
-    return () => clearInterval(interval);
-  }, [needsReverification, fetchStatus]);
+  // #13: one shared wake listener + reverification poll for all useMlx() instances.
+  useEffect(() => wakeReverification.subscribe(setMlxStatus), []);
 
   useEffect(() => {
     const state = mlxStatus?.env_setup?.state;

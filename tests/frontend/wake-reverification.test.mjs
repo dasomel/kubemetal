@@ -53,13 +53,94 @@ test('MlxStudio feeds each notice from its own backend flag', () => {
   assert.match(studio, /slot="serving" pending=\{!!mlxStatus\?\.serving_needs_reverification\}/);
 });
 
-test('useMlx listens to the event name the backend emits and polls while a flag is set', () => {
+const { createWakeReverificationController } = await import(new URL('lib/wakeReverification.js', output));
+const flags = (training, serving) => ({ training_needs_reverification: training, serving_needs_reverification: serving });
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+// Fake event source, fetcher and timers — the controller never touches Tauri or real time.
+function harness(responses) {
+  const h = { wake: undefined, listens: 0, unlistens: 0, fetches: 0, timers: new Map(), nextTimer: 1, errors: [] };
+  h.controller = createWakeReverificationController({
+    listenWake: async onWake => { h.listens++; h.wake = onWake; return () => { h.unlistens++; h.wake = undefined; }; },
+    fetchStatus: async () => {
+      h.fetches++;
+      const next = responses.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    intervalMs: 10000,
+    setInterval: fn => { const id = h.nextTimer++; h.timers.set(id, fn); return id; },
+    clearInterval: id => { h.timers.delete(id); },
+    onError: error => h.errors.push(error),
+  });
+  h.fire = async () => { for (const fn of [...h.timers.values()]) fn(); await tick(); };
+  return h;
+}
+
+test('many subscribers share one listener; the last unsubscribe removes it', async () => {
+  const h = harness([]);
+  const offs = [1, 2, 3, 4, 5].map(() => h.controller.subscribe(() => {}));
+  await tick();
+  assert.equal(h.listens, 1);
+  offs.slice(0, 4).forEach(off => off());
+  assert.equal(h.unlistens, 0);
+  offs[4]();
+  assert.equal(h.unlistens, 1);
+  assert.deepEqual(h.controller.inspect(), { subscribers: 0, listening: false, polling: false, wakePending: false });
+});
+
+test('a wake fetches once, fans out, polls while a flag is set, and stops when both clear', async () => {
+  const h = harness([flags(true, false), flags(true, true), flags(false, false)]);
+  const seen = [[], []];
+  seen.forEach(list => h.controller.subscribe(status => list.push(status)));
+  await tick();
+  h.wake();
+  await tick();
+  assert.equal(h.fetches, 1);
+  assert.deepEqual(seen[0], [flags(true, false)]);
+  assert.deepEqual(seen[1], seen[0], 'every subscriber gets the result');
+  assert.equal(h.timers.size, 1, 'one shared poll while a flag is set');
+  await h.fire();
+  assert.equal(h.fetches, 2);
+  assert.equal(h.timers.size, 1);
+  await h.fire();
+  assert.equal(h.fetches, 3);
+  assert.equal(h.timers.size, 0, 'poll stops once both flags are false');
+});
+
+test('a failed fetch after wake keeps retrying on the poll until one succeeds', async () => {
+  const h = harness([new Error('ipc down'), new Error('still down'), flags(false, false)]);
+  h.controller.subscribe(() => {});
+  await tick();
+  h.wake();
+  await tick();
+  assert.equal(h.errors.length, 1);
+  assert.equal(h.controller.inspect().wakePending, true);
+  assert.equal(h.timers.size, 1, 'a failure must not look like nothing to re-check');
+  await h.fire();
+  assert.equal(h.timers.size, 1);
+  await h.fire();
+  assert.equal(h.fetches, 3);
+  assert.equal(h.controller.inspect().wakePending, false);
+  assert.equal(h.timers.size, 0);
+});
+
+test('a flag reported by any caller starts the poll; unmounting everything stops it', async () => {
+  const h = harness([]);
+  const off = h.controller.subscribe(() => {});
+  await tick();
+  h.controller.report(flags(false, true));
+  assert.equal(h.timers.size, 1);
+  off();
+  assert.equal(h.timers.size, 0);
+});
+
+test('useMlx wires the shared controller to the event name the backend emits', () => {
   const wake = read('src-tauri/src/services/mlx_lifecycle/wake.rs');
   const emitted = [...wake.matchAll(/emit\("([\w-]+)"/g)].map(m => m[1]);
   assert.deepEqual(emitted, ['mlx-lifecycle-wake']);
   const hook = read('src/hooks/useMlx.ts');
   assert.ok(hook.includes(`listen('${emitted[0]}'`), 'useMlx does not listen to the wake event');
-  assert.match(hook, /if \(!needsReverification\) return;\s*const interval = setInterval\(fetchStatus, \d+\);\s*return \(\) => clearInterval\(interval\);/);
   const rust = read('src-tauri/src/commands/mlx.rs');
   const ipc = read('src/types/ipc.ts');
   for (const field of ['training_needs_reverification', 'serving_needs_reverification']) {
