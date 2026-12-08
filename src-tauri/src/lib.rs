@@ -94,6 +94,7 @@ pub fn run() {
         .manage(services::cumetal::setup::CumetalSetupState::default())
         .setup(|app| {
             crate::services::mlx_lifecycle::wake::spawn_heartbeat(app.handle().clone());
+            crate::services::mlx_lifecycle::scan_report::spawn_startup_scan(app.handle().clone());
             update_menu::setup(app);
             Ok(())
         })

@@ -158,6 +158,7 @@ test('#13 AC11 recovery reasons render translated labels, never the raw code, wi
     orphan_terminated: 'orphanTerminated', orphan_termination_failed: 'orphanTerminationFailed',
     mlflow_run_killed: 'mlflowRunKilled', mlflow_reconcile_failed: 'mlflowReconcileFailed',
     unexpected_exit: 'unexpectedExit', setup_failed: 'setupFailed',
+    startup: 'startup', startup_error: 'startupError',
   };
   for (const lang of ['en', 'ko']) {
     const labels = new Set();
