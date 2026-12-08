@@ -356,3 +356,21 @@ fn clean_done_exit_yields_no_recovery_event() {
     let finalized = finalize(&state, &mut attempt, &active_stop(&state), outcome).unwrap();
     assert!(finalized.exit_event.is_none() && finalized.reconciliation.is_none());
 }
+
+#[test]
+fn setup_failure_stop_by_the_app_is_setup_failed_with_its_cause() {
+    let home = TempHome::new();
+    let (state, mut attempt) = ready(&home);
+    let mut outcome = done(&attempt, 0);
+    outcome.report = CompletionReport::default();
+    outcome.exit = Ok(ExitStatus::from_raw(15));
+    outcome.setup_error = Some("Failed to record running attempt".into());
+    let finalized = finalize(&state, &mut attempt, &active_stop(&state), outcome).unwrap();
+    let event = finalized.exit_event.unwrap();
+    assert_eq!(event.reason, "setup_failed");
+    assert_eq!(
+        event.details,
+        "signal=15, error=Failed to record running attempt"
+    );
+    assert_failed(&state, &attempt, AttemptState::Failed);
+}

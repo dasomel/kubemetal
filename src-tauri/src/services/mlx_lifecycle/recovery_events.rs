@@ -4,6 +4,8 @@
 //! 요청하지 않은 학습 프로세스 종료 — 도 `record_guardrail_event`로 correlation_id를 받는다.
 //! 무엇을 기록할지는 여기의 순수 함수가 정하고, 앱 핸들이 필요한 기록은 호출부가 한다.
 //! `details`에는 관측한 값만 담는다(D22) — 없는 exit code·run id를 지어내지 않는다.
+//! 형식은 `key=value, key=value`이고, 자유 텍스트인 `error=`는 언제나 **마지막** 필드다 —
+//! 오류 문구에 쉼표가 있어도 첫 `error=` 뒤 전체를 오류로 읽으면 된다.
 
 use std::process::ExitStatus;
 
@@ -30,8 +32,9 @@ impl RecoveryEvent {
     }
 }
 
-/// 고아 MLX 프로세스 종료 시도의 결과. 시그널을 보내기 전의 거부(고아가 아님, 레거시
-/// marker)는 프로세스 상태를 바꾸지 않으므로 이벤트가 아니다 — 호출부가 시도한 뒤에만 부른다.
+/// 고아 MLX 프로세스 종료 시도(`terminate_pid` 호출부터)의 결과. `terminate_pid` 자체의
+/// 거부(시작 시각 불일치, 잘못된 pid, 그룹 조회 실패)는 시그널 전이어도 실패로 기록된다.
+/// 그 앞 재스캔 단계의 거부(고아가 아님, 레거시 marker)는 이벤트가 아니다.
 pub fn orphan_termination_event(
     pid: u32,
     kind: &str,
@@ -56,7 +59,7 @@ pub fn orphan_termination_event(
 
 /// MLflow run KILLED 수렴 결과. 실패한 갱신은 실패로 기록한다 — 수렴된 것으로 보이면
 /// MLflow에 RUNNING으로 남은 run을 사용자가 정리할 단서가 사라진다(D22).
-/// `cause`는 같은 종료를 기록한 `unexpected_exit` 이벤트의 correlation_id다.
+/// `cause`는 같은 종료를 기록한 `unexpected_exit`/`setup_failed` 이벤트의 correlation_id다.
 pub fn mlflow_reconciliation_event(
     pid: u32,
     reconciliation: &MlflowRunReconciliation,
@@ -90,37 +93,48 @@ pub fn mlflow_reconciliation_event(
 ///
 /// - `user_stopped`: `kill_mlx_process`가 시그널 전에 남긴 중지 의도(stop flag 또는 슬롯의
 ///   `killed`). 사용자 중지는 충돌처럼 보이면 안 되므로 이벤트를 만들지 않는다.
-/// - exit 0은 정상 종료이고, `wait()` 실패는 종료 증거가 없으므로 둘 다 이벤트가 아니다.
+/// - `setup_error`: spawn 직후 준비(`mark_running`)가 실패하면 `run_mlx_finetune`이 직접
+///   SIGTERM을 보내거나(시작 시각을 알 때) 결과 승격을 거부한다. 앱이 시작한 종료이므로
+///   `unexpected_exit`(signal=15만 남아 원인이 가려진다)가 아니라 `setup_failed`로, 관측한
+///   준비 오류를 함께 남긴다. exit 0이거나 `wait()`가 실패해도 승격 거부는 일어났으므로 기록한다.
+/// - 그 외 exit 0은 정상 종료이고, `wait()` 실패는 종료 증거가 없으므로 둘 다 이벤트가 아니다.
 pub fn unexpected_exit_event(
     pid: u32,
     user_stopped: bool,
     exit: Option<&ExitStatus>,
     run_id: Option<&str>,
+    setup_error: Option<&str>,
     wrapper_error: Option<&str>,
 ) -> Option<RecoveryEvent> {
     if user_stopped {
         return None;
     }
-    let status = exit?;
-    if status.success() {
-        return None;
+    let mut fields = Vec::new();
+    if let Some(status) = exit {
+        if !status.success() || setup_error.is_some() {
+            fields.push(match (status.code(), exit_signal(status)) {
+                (Some(code), _) => format!("exit_code={code}"),
+                (None, Some(signal)) => format!("signal={signal}"),
+                (None, None) => format!("exit={status}"),
+            });
+        }
     }
-    let mut details = match (status.code(), exit_signal(status)) {
-        (Some(code), _) => format!("exit_code={code}"),
-        (None, Some(signal)) => format!("signal={signal}"),
-        (None, None) => format!("exit={status}"),
+    let (reason, error) = match setup_error {
+        Some(error) => ("setup_failed", Some(error)),
+        None if exit.is_some_and(|status| !status.success()) => ("unexpected_exit", wrapper_error),
+        None => return None,
     };
     if let Some(run_id) = run_id {
-        details.push_str(&format!(", run_id={run_id}"));
+        fields.push(format!("run_id={run_id}"));
     }
-    if let Some(error) = wrapper_error {
-        details.push_str(&format!(", error={error}"));
+    if let Some(error) = error {
+        fields.push(format!("error={error}"));
     }
     Some(RecoveryEvent {
         action: "reconcile",
-        reason: "unexpected_exit",
+        reason,
         pid: Some(pid),
-        details,
+        details: fields.join(", "),
     })
 }
 
@@ -185,7 +199,8 @@ mod tests {
     #[test]
     fn signal_death_without_user_stop_is_unexpected_exit() {
         let sigkill = ExitStatus::from_raw(9);
-        let event = unexpected_exit_event(42, false, Some(&sigkill), Some("run-1"), None).unwrap();
+        let event =
+            unexpected_exit_event(42, false, Some(&sigkill), Some("run-1"), None, None).unwrap();
         assert_eq!(event.action, "reconcile");
         assert_eq!(event.reason, "unexpected_exit");
         assert_eq!(event.pid, Some(42));
@@ -195,7 +210,8 @@ mod tests {
     #[test]
     fn nonzero_exit_carries_code_and_wrapper_error() {
         let code1 = ExitStatus::from_raw(1 << 8);
-        let event = unexpected_exit_event(42, false, Some(&code1), None, Some("OOM")).unwrap();
+        let event =
+            unexpected_exit_event(42, false, Some(&code1), None, None, Some("OOM")).unwrap();
         assert_eq!(event.details, "exit_code=1, error=OOM");
     }
 
@@ -203,19 +219,58 @@ mod tests {
     fn user_stop_clean_exit_and_unobserved_exit_produce_no_event() {
         let sigterm = ExitStatus::from_raw(15);
         assert_eq!(
-            unexpected_exit_event(42, true, Some(&sigterm), Some("run-1"), None),
+            unexpected_exit_event(42, true, Some(&sigterm), Some("run-1"), None, None),
             None
         );
         let code1 = ExitStatus::from_raw(1 << 8);
         assert_eq!(
-            unexpected_exit_event(42, true, Some(&code1), None, None),
+            unexpected_exit_event(42, true, Some(&code1), None, None, None),
             None
         );
         let ok = ExitStatus::from_raw(0);
         assert_eq!(
-            unexpected_exit_event(42, false, Some(&ok), None, None),
+            unexpected_exit_event(42, false, Some(&ok), None, None, None),
             None
         );
-        assert_eq!(unexpected_exit_event(42, false, None, None, None), None);
+        assert_eq!(
+            unexpected_exit_event(42, false, None, None, None, None),
+            None
+        );
+    }
+
+    #[test]
+    fn app_initiated_setup_failure_stop_is_setup_failed_not_unexpected_exit() {
+        let sigterm = ExitStatus::from_raw(15);
+        let event = unexpected_exit_event(
+            42,
+            false,
+            Some(&sigterm),
+            Some("run-1"),
+            Some("attempt.json write failed: disk full, retry"),
+            Some("wrapper noise"),
+        )
+        .unwrap();
+        assert_eq!(event.reason, "setup_failed");
+        assert_eq!(
+            event.details,
+            "signal=15, run_id=run-1, error=attempt.json write failed: disk full, retry"
+        );
+        // Unsignalled child (no start time): exit 0 still had its output refused.
+        let ok = ExitStatus::from_raw(0);
+        let event = unexpected_exit_event(42, false, Some(&ok), None, Some("e"), None).unwrap();
+        assert_eq!(
+            (event.reason, event.details.as_str()),
+            ("setup_failed", "exit_code=0, error=e")
+        );
+        let event = unexpected_exit_event(42, false, None, None, Some("e"), None).unwrap();
+        assert_eq!(
+            (event.reason, event.details.as_str()),
+            ("setup_failed", "error=e")
+        );
+        // A user stop still wins: it is never recorded as a failure.
+        assert_eq!(
+            unexpected_exit_event(42, true, Some(&sigterm), None, Some("e"), None),
+            None
+        );
     }
 }

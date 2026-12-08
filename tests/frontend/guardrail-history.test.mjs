@@ -157,7 +157,7 @@ test('#13 AC11 recovery reasons render translated labels, never the raw code, wi
   const recovery = {
     orphan_terminated: 'orphanTerminated', orphan_termination_failed: 'orphanTerminationFailed',
     mlflow_run_killed: 'mlflowRunKilled', mlflow_reconcile_failed: 'mlflowReconcileFailed',
-    unexpected_exit: 'unexpectedExit',
+    unexpected_exit: 'unexpectedExit', setup_failed: 'setupFailed',
   };
   for (const lang of ['en', 'ko']) {
     const labels = new Set();

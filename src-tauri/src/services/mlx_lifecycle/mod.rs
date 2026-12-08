@@ -117,8 +117,10 @@ pub async fn terminate_orphaned_mlx_process(
     let start_time = orphan.start_time.ok_or_else(|| {
         format!("Process {pid} has a legacy PID-only marker; its start time cannot be verified, so it was not terminated.")
     })?;
-    // #13 AC11: once a signal may have been sent, success and failure both get a
-    // correlation ID. Refusals above changed nothing and stay plain errors.
+    // #13 AC11: everything from terminate_pid on gets a correlation ID — success, a
+    // process that did not exit, and terminate_pid's own refusals (start time differs,
+    // invalid pid, group lookup failure), which may come before any signal. The
+    // re-scan refusals above (not an orphan, legacy marker) stay plain errors.
     let outcome = terminate_and_wait(pid, use_process_group, start_time).await;
     recovery_events::orphan_termination_event(pid, &orphan.kind, start_time, &outcome).record(&app);
     outcome?;

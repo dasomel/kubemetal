@@ -268,6 +268,7 @@ fn finalize_with(
             killed,
             outcome.exit.as_ref().ok(),
             training.as_ref().and_then(|t| t.mlflow_run_id.as_deref()),
+            outcome.setup_error.as_deref(),
             outcome.report.error.as_deref(),
         );
         let precheck = if killed {

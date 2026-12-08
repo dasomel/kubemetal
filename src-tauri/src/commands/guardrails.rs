@@ -11,7 +11,7 @@ use crate::services::process::external_command;
 /// 가드레일 제어 및 복구 이벤트 (#13).
 /// `record_guardrail_event`를 거치는 전환만 correlation_id를 받는다. 현재 그 경로는
 /// pause/resume, wake 재확인, 고아 종료, MLflow KILLED 수렴, 사용자가 요청하지 않은 학습
-/// 종료다(`services::mlx_lifecycle::recovery_events`). 새 복구 경로는 여기에 직접 추가해야 한다.
+/// 종료, 준비 실패로 앱이 멈춘 학습이다(`services::mlx_lifecycle::recovery_events`). 새 복구 경로는 여기에 직접 추가해야 한다.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GuardrailEvent {
     pub correlation_id: String,
@@ -19,7 +19,7 @@ pub struct GuardrailEvent {
     pub action: String, // "pause" | "resume" | "reconcile"
     // pause/resume: "memory_pressure" | "battery" | "thermal" | "manual"
     // reconcile: "wake" | "wake_error" | "orphan_terminated" | "orphan_termination_failed"
-    //   | "mlflow_run_killed" | "mlflow_reconcile_failed" | "unexpected_exit"
+    //   | "mlflow_run_killed" | "mlflow_reconcile_failed" | "unexpected_exit" | "setup_failed"
     pub reason: String,
     pub pid: Option<u32>,
     pub details: Option<String>,
