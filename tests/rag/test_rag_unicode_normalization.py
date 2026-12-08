@@ -30,21 +30,28 @@ class LexicalNormalizationTests(unittest.TestCase):
         self.assertNotEqual(DEPLOY_NFD, "배포 대상을 설정한다")
 
     def test_nfc_query_finds_nfd_document(self):
-        self.assertEqual(filenames("배포 대상")[0], nfd("배포.md"))
+        found = filenames("배포 대상")
+        self.assertTrue(found)
+        self.assertEqual(found[0], nfd("배포.md"))
 
     def test_nfd_query_finds_nfc_document(self):
-        self.assertEqual(filenames(nfd("관련 없는"))[0], "other.md")
+        found = filenames(nfd("관련 없는"))
+        self.assertTrue(found)
+        self.assertEqual(found[0], "other.md")
 
-    def test_nfd_query_with_glued_particle_splits(self):
-        self.assertEqual(filenames(nfd("MLflow의"))[:2].count("tracking.md"), 1)
+    def test_fullwidth_identifier_with_glued_particle_splits(self):
+        # Needs NFKC: unfolded, "ＭＬｆｌｏｗ의" is one token and matches nothing.
+        self.assertIn("tracking.md", filenames("ＭＬｆｌｏｗ의"))
 
     def test_fullwidth_both_directions(self):
         self.assertIn("tracking.md", filenames("ＭＬｆｌｏｗ"))
         self.assertIn("wide.md", filenames("MLflow"))
-        self.assertEqual(filenames("server")[0], "wide.md")
+        self.assertEqual(filenames("server")[:1], ["wide.md"])
 
     def test_results_keep_original_text(self):
-        result = lexical_search(CHUNKS, "배포", 1)[0]
+        results = lexical_search(CHUNKS, "배포", 1)
+        self.assertEqual(len(results), 1)
+        result = results[0]
         self.assertEqual(result["text"], DEPLOY_NFD)
         self.assertEqual(result["filename"], nfd("배포.md"))
         self.assertEqual(lexical_search(CHUNKS, "server", 1)[0]["text"], CHUNKS[3]["text"])
@@ -56,10 +63,15 @@ class LexicalNormalizationTests(unittest.TestCase):
         self.assertEqual(lexical_form(""), "")
 
     def test_operator_injection_still_neutralized(self):
-        # Fullwidth quote/star fold to ASCII under NFKC; they must still be inert.
-        for query in ("＂D26＂ OR ＂x＂", "ｔｅｘｔ:D26", "D26＊"):
+        # Fullwidth quote/colon/star fold to ASCII under NFKC; they must still be plain terms.
+        def ids(query):
+            return [r["id"] for r in lexical_search(CHUNKS, query, 4)]
+        cases = {"＂MLflow＂ OR ＂x＂": "MLflow OR x", "ｓｏｕｒｃｅ:MLflow": "source MLflow",
+                 "MLflow＊": "MLflow"}
+        for query, plain in cases.items():
             with self.subTest(query=query):
-                self.assertTrue(all(r["mode"] == "lexical" for r in lexical_search(CHUNKS, query, 3)))
+                self.assertTrue(ids(plain))
+                self.assertEqual(ids(query), ids(plain))
 
 
 class ExactNormalizationTests(unittest.TestCase):
@@ -68,7 +80,7 @@ class ExactNormalizationTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in exact_search(CHUNKS, "/d/배포.md", 3)], ["b"])
 
     def test_exact_returns_stored_form(self):
-        self.assertEqual(exact_search(CHUNKS, "배포.md", 3)[0]["filename"], nfd("배포.md"))
+        self.assertEqual([r["filename"] for r in exact_search(CHUNKS, "배포.md", 3)], [nfd("배포.md")])
 
     def test_exact_does_not_fold_compatibility_forms(self):
         self.assertEqual(exact_search(CHUNKS, "ｔｒａｃｋｉｎｇ.md", 3), [])
