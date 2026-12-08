@@ -1,7 +1,7 @@
 {
   "schemaVersion": "openforge-agent-trace/v1",
   "consistencyMode": "strict",
-  "traceId": "kubemetal-2026-12-13-wake-reverification",
+  "traceId": "kubemetal-2026-12-08-wake-reverification",
   "task": "Close #13 acceptance criterion 5: after macOS sleep/wake, surface running-job reverification state in the UI with a safe recovery path, and keep the backend flags honest for ended runs",
   "changeContext": {
     "paths": [
@@ -18,7 +18,7 @@
       "docs/02-requirements.md",
       "docs/mistakes-log.md",
       ".agents/**",
-      ".agents/evals/traces/2026-12-13-wake-reverification.json"
+      ".agents/evals/traces/2026-12-08-wake-reverification.json"
     ]
   },
   "events": [
