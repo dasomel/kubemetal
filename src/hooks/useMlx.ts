@@ -106,9 +106,10 @@ export function useMlx() {
 
   const fetchStatus = useCallback(async () => {
     try {
+      const token = wakeReverification.beginFetch();
       const res = await invoke<MlxStatus>('get_mlx_status');
       setMlxStatus(res);
-      wakeReverification.report(res);
+      wakeReverification.report(res, token);
     } catch (err) {
       console.error(t('mlx.err.statusLoad'), err);
     }

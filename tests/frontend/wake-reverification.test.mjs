@@ -66,6 +66,7 @@ function harness(responses) {
       h.fetches++;
       const next = responses.shift();
       if (next instanceof Error) throw next;
+      if (typeof next === 'function') return next();
       return next;
     },
     intervalMs: 10000,
@@ -129,10 +130,57 @@ test('a flag reported by any caller starts the poll; unmounting everything stops
   const h = harness([]);
   const off = h.controller.subscribe(() => {});
   await tick();
-  h.controller.report(flags(false, true));
+  h.controller.report(flags(false, true), h.controller.beginFetch());
   assert.equal(h.timers.size, 1);
   off();
   assert.equal(h.timers.size, 0);
+});
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve, fn: () => promise };
+}
+
+test('a wake during an in-flight fetch is not cleared by that older result', async () => {
+  const older = deferred();
+  const newer = deferred();
+  const h = harness([flags(true, false), older.fn, newer.fn]);
+  h.controller.subscribe(() => {});
+  await tick();
+  h.wake();
+  await tick();
+  assert.equal(h.fetches, 1);
+  for (const fn of [...h.timers.values()]) fn(); // poll fetch starts, before the next wake
+  await tick();
+  assert.equal(h.fetches, 2);
+  h.wake(); // arrives while the older fetch is still running
+  await tick();
+  older.resolve(flags(false, false)); // the older fetch's stale "nothing pending"
+  await tick();
+  await tick();
+  assert.equal(h.controller.inspect().wakePending, true, 'stale result must not clear the newer wake');
+  assert.equal(h.fetches, 3, 'the newer wake gets its own check');
+  assert.equal(h.timers.size, 1, 'the poll keeps running');
+  newer.resolve(flags(true, false)); // the post-wake check sees the backend's flag
+  await tick();
+  await tick();
+  assert.equal(h.controller.inspect().wakePending, false, 'a fetch begun after the wake settles it');
+  assert.equal(h.timers.size, 1, 'and the raised flag keeps the poll running');
+});
+
+test('a reported result from a fetch begun before the latest wake cannot clear the flags', async () => {
+  const h = harness([flags(true, false)]);
+  h.controller.subscribe(() => {});
+  await tick();
+  const token = h.controller.beginFetch(); // e.g. the 3s training poll, started pre-wake
+  h.wake();
+  await tick();
+  assert.equal(h.timers.size, 1);
+  h.controller.report(flags(false, false), token);
+  assert.equal(h.timers.size, 1, 'stale report must not stop the poll');
+  h.controller.report(flags(false, false), h.controller.beginFetch());
+  assert.equal(h.timers.size, 0, 'a fresh report can');
 });
 
 test('useMlx wires the shared controller to the event name the backend emits', () => {

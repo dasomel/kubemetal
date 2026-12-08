@@ -22,8 +22,11 @@ export interface WakeReverificationDeps<S extends ReverificationFlags> {
 export interface WakeReverificationController<S extends ReverificationFlags> {
   /** Ref-counted: the first subscriber starts the listener, the last one stops it and the poll. */
   subscribe: (listener: (status: S) => void) => () => void;
-  /** Feed a status fetched elsewhere, so flags seen by any caller start or stop the poll. */
-  report: (status: S) => void;
+  /** Call before fetching elsewhere; pass the token to report(). */
+  beginFetch: () => number;
+  /** Feed a status fetched elsewhere, so flags seen by any caller start or stop the poll. A
+   * result whose fetch began before the latest wake may raise the flags but never clear them. */
+  report: (status: S, token: number) => void;
   /** Test/diagnostic view of the controller's own state. */
   inspect: () => { subscribers: number; listening: boolean; polling: boolean; wakePending: boolean };
 }
@@ -42,6 +45,10 @@ export function createWakeReverificationController<S extends ReverificationFlags
   let wakePending = false;
   let flagsPending = false;
   let inFlight = false;
+  // Counts wakes. A fetch records it at start; a result from before the latest wake may predate
+  // the backend setting the flags, so it cannot clear anything (lost-wake race).
+  let wakeSeq = 0;
+  let recheck = false;
 
   const syncTimer = () => {
     const want = listeners.size > 0 && (wakePending || flagsPending);
@@ -53,23 +60,34 @@ export function createWakeReverificationController<S extends ReverificationFlags
     }
   };
 
-  const apply = (status: S) => {
-    flagsPending = status.training_needs_reverification || status.serving_needs_reverification;
+  const apply = (status: S, startedSeq: number) => {
+    const raised = status.training_needs_reverification || status.serving_needs_reverification;
+    if (startedSeq === wakeSeq) flagsPending = raised;
+    else if (raised) flagsPending = true;
   };
 
   async function check() {
-    if (inFlight || listeners.size === 0) return;
+    if (listeners.size === 0) return;
+    if (inFlight) {
+      recheck = true;
+      return;
+    }
     inFlight = true;
+    const startedSeq = wakeSeq;
     try {
       const status = await deps.fetchStatus();
-      wakePending = false;
-      apply(status);
+      if (startedSeq === wakeSeq) wakePending = false;
+      apply(status, startedSeq);
       for (const listener of listeners) listener(status);
     } catch (error) {
       deps.onError?.(error);
     } finally {
       inFlight = false;
       syncTimer();
+      if (recheck) {
+        recheck = false;
+        void check();
+      }
     }
   }
 
@@ -78,6 +96,7 @@ export function createWakeReverificationController<S extends ReverificationFlags
     listening = true;
     deps.listenWake(() => {
       if (generation !== mine) return;
+      wakeSeq++;
       wakePending = true;
       syncTimer();
       void check();
@@ -108,8 +127,9 @@ export function createWakeReverificationController<S extends ReverificationFlags
         if (listeners.size === 0) stop();
       };
     },
-    report(status) {
-      apply(status);
+    beginFetch: () => wakeSeq,
+    report(status, token) {
+      apply(status, token);
       syncTimer();
     },
     inspect: () => ({ subscribers: listeners.size, listening, polling: timer !== undefined, wakePending }),
