@@ -12,16 +12,36 @@ MLX matmul 처리량 한 가지만 측정한다.
 일어난 시간"이 어긋난다. 그래서 워밍업 단계와 매 반복 모두 `mx.eval()`로 동기화한다.
 
 출력: stdout에 JSON 한 줄
-    {"gflops": ..., "elapsed_seconds": ..., "matrix_dim": ..., "iterations": ...}
+    {"gflops": ..., "elapsed_seconds": ..., "matrix_dim": ..., "iterations": ...,
+     "mlx_version": ..., "device": ...}
+`mlx_version`/`device`는 측정을 실제로 수행한 이 프로세스가 내는 호스트 증거다(이슈 #11
+owner 결정: 단일 호스트 메타데이터). `mlx_version`은 `mx.__version__`, 그 속성이 없으면
+`importlib.metadata.version("mlx")`, 둘 다 실패하면 null — 버전을 추정해 채우지 않는다.
+`device`는 `str(mx.default_device())`로, matmul이 어느 디바이스에서 돌았는지의 증거다.
+칩/GPU 코어 수/macOS 버전은 여기서 내지 않는다 — Rust 쪽 `get_hardware_spec`이 단일 출처다.
 실패(예: mlx import 실패)는 stderr에 메시지를 남기고 0이 아닌 코드로 종료한다 — GFLOPS
 0이나 가짜 값을 stdout에 내지 않는다(D22, 이 저장소는 조작된 메트릭으로 여러 번 데였다).
 """
 import json
 import sys
 import time
+from typing import Optional
 
 MATRIX_DIM = 2048
 ITERATIONS = 20
+
+
+def mlx_version(mx) -> Optional[str]:
+    """설치된 MLX 버전. 알 수 없으면 None(JSON null) — 추정값을 내지 않는다(D22)."""
+    version = getattr(mx, "__version__", None)
+    if isinstance(version, str) and version:
+        return version
+    try:
+        from importlib.metadata import version as dist_version
+
+        return dist_version("mlx")
+    except Exception:  # PackageNotFoundError 등 — 원인과 무관하게 "모름"이다.
+        return None
 
 
 def main() -> int:
@@ -61,6 +81,8 @@ def main() -> int:
                 "elapsed_seconds": elapsed,
                 "matrix_dim": MATRIX_DIM,
                 "iterations": ITERATIONS,
+                "mlx_version": mlx_version(mx),
+                "device": str(mx.default_device()),
             }
         )
     )

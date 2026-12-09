@@ -304,17 +304,143 @@ pub struct GpuBenchmarkResult {
     /// 기동 비용 등 파이썬 자체 시간에 안 잡히는 오버헤드가 섞이므로, 어느 한쪽 시간만
     /// 믿지 않고 둘 다 기록해 대조 가능하게 한다.
     pub rust_elapsed_seconds: f64,
+    /// 이 측정이 어느 호스트에서 나왔는지의 증거(이슈 #11 owner 결정, 단일 호스트 한정).
+    pub host: BenchmarkHostEvidence,
 }
+
+/// 벤치마크 결과에 붙는 단일 호스트 메타데이터(이슈 #11). 다음 슬라이스가 이 필드명
+/// (`chip`, `gpu_cores`, `os_version`, `mlx_version`, `mlx_device`)을 그대로 MLflow
+/// params로 기록하므로 이름을 바꾸지 않는다.
+///
+/// D22: 모르는 값은 `None`과 그 이유(`*_error`)다 — 추정값으로 채우지 않는다. 호스트 사실
+/// 수집 실패는 벤치마크를 실패시키지 않는다; 측정된 GFLOPS는 그대로 반환된다.
+#[derive(Clone, Serialize, Debug, PartialEq)]
+pub struct BenchmarkHostEvidence {
+    /// [`get_hardware_spec`]의 `brand_name`(`sysctl -n machdep.cpu.brand_string`).
+    pub chip: Option<String>,
+    /// [`get_hardware_spec`]의 `gpu_cores`(`system_profiler SPDisplaysDataType`).
+    pub gpu_cores: Option<u32>,
+    /// macOS 제품 버전(sysinfo `System::os_version`, 즉 sysctl `kern.osproductversion`).
+    pub os_version: Option<String>,
+    /// 측정을 수행한 파이썬 프로세스가 보고한 MLX 버전(`mx.__version__` →
+    /// `importlib.metadata.version("mlx")`).
+    pub mlx_version: Option<String>,
+    /// 측정을 수행한 파이썬 프로세스의 `str(mx.default_device())`(예: `Device(gpu, 0)`).
+    pub mlx_device: String,
+    /// [`get_hardware_spec`] 자체가 실패한 경우의 오류 — 이때 `chip`/`gpu_cores`는 `None`.
+    pub hardware_spec_error: Option<String>,
+    /// 스펙은 조회됐지만 칩 이름이 비어 있는 경우의 이유.
+    pub chip_error: Option<String>,
+    /// 스펙은 조회됐지만 GPU 코어 수만 모르는 경우의 이유.
+    pub gpu_cores_error: Option<String>,
+    pub os_version_error: Option<String>,
+    pub mlx_version_error: Option<String>,
+    /// 각 값의 출처. 정적 문자열 — 출처가 바뀌면 여기와 위 필드 문서를 함께 고친다.
+    pub sources: BenchmarkHostSources,
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq)]
+pub struct BenchmarkHostSources {
+    pub chip: &'static str,
+    pub gpu_cores: &'static str,
+    pub os_version: &'static str,
+    pub mlx_version: &'static str,
+    pub mlx_device: &'static str,
+}
+
+const BENCHMARK_HOST_SOURCES: BenchmarkHostSources = BenchmarkHostSources {
+    chip: "sysctl -n machdep.cpu.brand_string",
+    gpu_cores: "system_profiler SPDisplaysDataType",
+    os_version: "sysctl kern.osproductversion (sysinfo System::os_version)",
+    mlx_version: "gpu_benchmark.py: mlx.core.__version__, else importlib.metadata.version(\"mlx\")",
+    mlx_device: "gpu_benchmark.py: str(mlx.core.default_device())",
+};
 
 /// `gpu_benchmark.py`가 stdout에 내는 JSON 한 줄의 스키마. Rust 쪽 결과 구조체와 필드가
 /// 겹치지만 분리해 둔다 — 파이썬 출력 형식이 바뀌어도 이 구조체만 갱신하면 되고, 파싱
 /// 실패가 어떤 필드 때문인지 컴파일러가 알려준다.
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 struct GpuBenchmarkPythonOutput {
     gflops: f64,
     elapsed_seconds: f64,
     matrix_dim: u32,
     iterations: u32,
+    /// 스크립트가 버전을 알아내지 못하면 JSON `null`. 키 자체가 없으면(구버전 스크립트)
+    /// 파싱 오류다 — 조용히 "모름"으로 취급하지 않는다.
+    mlx_version: Option<String>,
+    device: String,
+}
+
+/// 스폰·파싱까지 끝난 측정값. 호스트 증거는 아직 붙지 않았다 — [`assemble_benchmark_result`].
+#[derive(Debug)]
+struct GpuBenchmarkMeasurement {
+    python: GpuBenchmarkPythonOutput,
+    rust_elapsed_seconds: f64,
+}
+
+/// 측정값과 호스트 사실을 결과로 합친다. 순수 함수 — 실패한 호스트 사실은 `None` +
+/// 이유가 될 뿐 결과는 항상 만들어진다(측정 자체는 이미 성공했다).
+fn assemble_benchmark_result(
+    measurement: GpuBenchmarkMeasurement,
+    hardware: Result<HardwareSpec, String>,
+    os_version: Result<String, String>,
+) -> GpuBenchmarkResult {
+    let (brand_name, gpu_cores, hardware_spec_error) = match hardware {
+        Ok(spec) => (Some(spec.brand_name), spec.gpu_cores, None),
+        Err(e) => (None, None, Some(e)),
+    };
+    let (chip, chip_error) = match brand_name {
+        Some(b) if !b.trim().is_empty() => (Some(b.trim().to_string()), None),
+        Some(_) => (
+            None,
+            Some("sysctl machdep.cpu.brand_string returned an empty value".to_string()),
+        ),
+        None => (None, None),
+    };
+    // get_hardware_spec가 None으로 뭉뚱그리는 원인(미해석·스폰 실패·비정상 종료·파싱)을
+    // 구분할 수 없으므로 원인을 단정하지 않는다.
+    let gpu_cores_error = (hardware_spec_error.is_none() && gpu_cores.is_none()).then(|| {
+        "GPU core count unavailable from system_profiler SPDisplaysDataType \
+         (not run, failed, or not exactly one positive count)"
+            .to_string()
+    });
+    let (os_version, os_version_error) = match os_version {
+        Ok(v) if !v.trim().is_empty() => (Some(v.trim().to_string()), None),
+        Ok(_) => (None, Some("macOS product version was empty".to_string())),
+        Err(e) => (None, Some(e)),
+    };
+    let python = measurement.python;
+    let mlx_version_error = python.mlx_version.is_none().then(|| {
+        "gpu_benchmark.py found neither mlx.core.__version__ nor package metadata for mlx"
+            .to_string()
+    });
+    GpuBenchmarkResult {
+        gflops: python.gflops,
+        matrix_dim: python.matrix_dim,
+        iterations: python.iterations,
+        python_elapsed_seconds: python.elapsed_seconds,
+        rust_elapsed_seconds: measurement.rust_elapsed_seconds,
+        host: BenchmarkHostEvidence {
+            chip,
+            gpu_cores,
+            os_version,
+            mlx_version: python.mlx_version,
+            mlx_device: python.device,
+            hardware_spec_error,
+            chip_error,
+            gpu_cores_error,
+            os_version_error,
+            mlx_version_error,
+            sources: BENCHMARK_HOST_SOURCES,
+        },
+    }
+}
+
+/// macOS 제품 버전. sysinfo(이미 의존성)가 `kern.osproductversion` sysctl을 프로세스 안에서
+/// 직접 읽는다 — `sw_vers` 스폰이나 PATH 해석이 없고, 실패하면 sysinfo의 오류가 그대로
+/// 이유가 된다. 단일 sysctl 호출이라 async 런타임을 막을 만큼 블로킹하지 않는다.
+fn macos_product_version() -> Result<String, String> {
+    System::os_version().map_err(|e| format!("Could not read macOS product version: {e}"))
 }
 
 const GPU_BENCHMARK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -327,7 +453,7 @@ const GPU_BENCHMARK_TIMEOUT: Duration = Duration::from_secs(30);
 async fn run_gpu_benchmark_inner(
     venv_py: &std::path::Path,
     script: &std::path::Path,
-) -> Result<GpuBenchmarkResult, String> {
+) -> Result<GpuBenchmarkMeasurement, String> {
     run_gpu_benchmark_inner_with_timeout(venv_py, script, GPU_BENCHMARK_TIMEOUT).await
 }
 
@@ -335,7 +461,7 @@ async fn run_gpu_benchmark_inner_with_timeout(
     venv_py: &std::path::Path,
     script: &std::path::Path,
     timeout: Duration,
-) -> Result<GpuBenchmarkResult, String> {
+) -> Result<GpuBenchmarkMeasurement, String> {
     if !venv_py.is_file() {
         return Err("MLX venv does not exist. Run setup_mlx_env first.".into());
     }
@@ -379,16 +505,17 @@ async fn run_gpu_benchmark_inner_with_timeout(
         .lines()
         .next_back()
         .ok_or_else(|| "GPU benchmark script produced no output".to_string())?;
-    let parsed: GpuBenchmarkPythonOutput = serde_json::from_str(line)
-        .map_err(|e| format!("Failed to parse GPU benchmark output ({line}): {e}"))?;
+    let python = parse_gpu_benchmark_output(line)?;
 
-    Ok(GpuBenchmarkResult {
-        gflops: parsed.gflops,
-        matrix_dim: parsed.matrix_dim,
-        iterations: parsed.iterations,
-        python_elapsed_seconds: parsed.elapsed_seconds,
+    Ok(GpuBenchmarkMeasurement {
+        python,
         rust_elapsed_seconds,
     })
+}
+
+fn parse_gpu_benchmark_output(line: &str) -> Result<GpuBenchmarkPythonOutput, String> {
+    serde_json::from_str(line)
+        .map_err(|e| format!("Failed to parse GPU benchmark output ({line}): {e}"))
 }
 
 fn gpu_benchmark_script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -443,10 +570,22 @@ pub async fn run_gpu_benchmark(
     app: tauri::AppHandle,
     state: State<'_, MlxState>,
 ) -> Result<GpuBenchmarkResult, String> {
-    let _guard = check_gpu_benchmark_admission(&state, &app.state::<GuardrailState>()).await?;
-    let venv_py = crate::commands::mlx::venv_python()?;
-    let script = gpu_benchmark_script_path(&app)?;
-    run_gpu_benchmark_inner(&venv_py, &script).await
+    let measurement = {
+        let _guard = check_gpu_benchmark_admission(&state, &app.state::<GuardrailState>()).await?;
+        let venv_py = crate::commands::mlx::venv_python()?;
+        let script = gpu_benchmark_script_path(&app)?;
+        run_gpu_benchmark_inner(&venv_py, &script).await?
+    };
+    // 호스트 사실은 reservation을 놓은 뒤 수집한다: 칩/OS는 측정 중에 바뀌지 않는 정적
+    // 사실이라 순서가 증거 가치에 영향이 없고, 캐시가 비어 있으면 `system_profiler`가 수 초
+    // 걸려 학습/서빙 시작을 막는 구간을 괜히 늘린다. 측정과 동시에 돌리지도 않는다 —
+    // system_profiler의 CPU 사용이 측정값을 오염시킬 수 있다. MLX 버전/디바이스는 측정한
+    // 그 프로세스가 직접 보고하므로 이미 `measurement` 안에 있다.
+    Ok(assemble_benchmark_result(
+        measurement,
+        get_hardware_spec().await,
+        macos_product_version(),
+    ))
 }
 
 #[cfg(test)]
@@ -514,10 +653,24 @@ mod tests {
         let venv_py = crate::commands::mlx::venv_python().expect("HOME must resolve");
         let script = repo_gpu_benchmark_script();
 
-        let result = run_gpu_benchmark_inner(&venv_py, &script)
+        let measurement = run_gpu_benchmark_inner(&venv_py, &script)
             .await
             .expect("benchmark should succeed on a machine with a working MLX venv");
+        let result = assemble_benchmark_result(
+            measurement,
+            get_hardware_spec().await,
+            macos_product_version(),
+        );
 
+        // 실측(2026-12-09, M-series + mlx 0.32.5): device는 "Device(gpu, 0)"로 찍힌다.
+        assert!(
+            result.host.mlx_device.contains("gpu"),
+            "matmul must run on the GPU device, got {}",
+            result.host.mlx_device
+        );
+        assert!(result.host.mlx_version.is_some(), "{:?}", result.host);
+        assert!(result.host.os_version.is_some(), "{:?}", result.host);
+        assert!(result.host.chip.is_some(), "{:?}", result.host);
         assert_eq!(result.matrix_dim, 2048);
         assert_eq!(result.iterations, 20);
         assert!(
@@ -526,6 +679,146 @@ mod tests {
         );
         assert!(result.python_elapsed_seconds > 0.0);
         assert!(result.rust_elapsed_seconds >= result.python_elapsed_seconds);
+    }
+
+    const PY_LINE: &str = r#"{"gflops": 1840.6, "elapsed_seconds": 0.18, "matrix_dim": 2048, "iterations": 20, "mlx_version": "0.32.5", "device": "Device(gpu, 0)"}"#;
+
+    fn measurement(line: &str) -> GpuBenchmarkMeasurement {
+        GpuBenchmarkMeasurement {
+            python: parse_gpu_benchmark_output(line).expect("valid benchmark line"),
+            rust_elapsed_seconds: 0.5,
+        }
+    }
+
+    fn spec(gpu_cores: Option<u32>) -> HardwareSpec {
+        HardwareSpec {
+            brand_name: "Apple M4 Max".into(),
+            cpu_cores: 16,
+            total_memory_gb: 64,
+            gpu_cores,
+        }
+    }
+
+    #[test]
+    fn parses_python_output_with_mlx_version() {
+        let parsed = parse_gpu_benchmark_output(PY_LINE).unwrap();
+        assert_eq!(parsed.mlx_version.as_deref(), Some("0.32.5"));
+        assert_eq!(parsed.device, "Device(gpu, 0)");
+        assert_eq!(parsed.matrix_dim, 2048);
+    }
+
+    #[test]
+    fn parses_python_output_with_null_mlx_version() {
+        let line = PY_LINE.replace(r#""0.32.5""#, "null");
+        let parsed = parse_gpu_benchmark_output(&line).unwrap();
+        assert_eq!(parsed.mlx_version, None);
+        assert_eq!(parsed.device, "Device(gpu, 0)");
+    }
+
+    /// 구버전 스크립트(device 키 없음)는 파싱 오류다 — 빈 디바이스를 지어내지 않는다.
+    #[test]
+    fn python_output_without_device_is_a_parse_error() {
+        let old =
+            r#"{"gflops": 1.0, "elapsed_seconds": 0.1, "matrix_dim": 2048, "iterations": 20}"#;
+        let err = parse_gpu_benchmark_output(old).unwrap_err();
+        assert!(
+            err.contains("Failed to parse GPU benchmark output"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn assembles_full_host_evidence() {
+        let result =
+            assemble_benchmark_result(measurement(PY_LINE), Ok(spec(Some(40))), Ok("26.2".into()));
+        assert_eq!(result.gflops, 1840.6);
+        assert_eq!(result.rust_elapsed_seconds, 0.5);
+        let host = result.host;
+        assert_eq!(host.chip.as_deref(), Some("Apple M4 Max"));
+        assert_eq!(host.gpu_cores, Some(40));
+        assert_eq!(host.os_version.as_deref(), Some("26.2"));
+        assert_eq!(host.mlx_version.as_deref(), Some("0.32.5"));
+        assert_eq!(host.mlx_device, "Device(gpu, 0)");
+        assert_eq!(host.hardware_spec_error, None);
+        assert_eq!(host.chip_error, None);
+        assert_eq!(host.gpu_cores_error, None);
+        assert_eq!(host.os_version_error, None);
+        assert_eq!(host.mlx_version_error, None);
+        assert_eq!(host.sources, BENCHMARK_HOST_SOURCES);
+    }
+
+    /// get_hardware_spec 실패는 chip/gpu_cores = null + 이유이고, 측정값은 그대로 남는다.
+    #[test]
+    fn failed_hardware_spec_is_null_with_reason_and_keeps_measurement() {
+        let line = PY_LINE.replace(r#""0.32.5""#, "null");
+        let result = assemble_benchmark_result(
+            measurement(&line),
+            Err("sysctl machdep.cpu.brand_string failed: boom".into()),
+            Err("Could not read macOS product version: unsupported".into()),
+        );
+        assert_eq!(result.gflops, 1840.6);
+        assert_eq!(result.iterations, 20);
+        let host = result.host;
+        assert_eq!(host.chip, None);
+        assert_eq!(host.gpu_cores, None);
+        assert_eq!(
+            host.hardware_spec_error.as_deref(),
+            Some("sysctl machdep.cpu.brand_string failed: boom")
+        );
+        // 스펙 전체가 실패했으면 그 이유 하나로 충분하다 — gpu_cores 이유를 따로 꾸미지 않는다.
+        assert_eq!(host.gpu_cores_error, None);
+        assert_eq!(host.os_version, None);
+        assert!(host.os_version_error.unwrap().contains("unsupported"));
+        assert_eq!(host.mlx_version, None);
+        assert!(host.mlx_version_error.is_some());
+        assert_eq!(host.mlx_device, "Device(gpu, 0)");
+    }
+
+    #[test]
+    fn unknown_gpu_cores_with_valid_spec_carries_its_own_reason() {
+        let result =
+            assemble_benchmark_result(measurement(PY_LINE), Ok(spec(None)), Ok(" ".into()));
+        let host = result.host;
+        assert_eq!(host.chip.as_deref(), Some("Apple M4 Max"));
+        assert_eq!(host.gpu_cores, None);
+        assert!(host.gpu_cores_error.unwrap().contains("system_profiler"));
+        assert_eq!(host.chip_error, None);
+        assert_eq!(host.hardware_spec_error, None);
+        assert_eq!(host.os_version, None);
+        assert!(host.os_version_error.is_some());
+    }
+
+    #[test]
+    fn blank_chip_is_null_with_reason() {
+        let mut blank = spec(Some(40));
+        blank.brand_name = "  ".into();
+        let host =
+            assemble_benchmark_result(measurement(PY_LINE), Ok(blank), Ok("26.2".into())).host;
+        assert_eq!(host.chip, None);
+        assert!(host.chip_error.unwrap().contains("empty"));
+        assert_eq!(host.hardware_spec_error, None);
+        assert_eq!(host.gpu_cores, Some(40));
+    }
+
+    /// 다음 슬라이스(MLflow params)가 기대는 직렬화 키를 고정한다.
+    #[test]
+    fn host_evidence_serializes_with_stable_snake_case_keys() {
+        let result =
+            assemble_benchmark_result(measurement(PY_LINE), Ok(spec(Some(40))), Ok("26.2".into()));
+        let json = serde_json::to_value(&result).unwrap();
+        let host = json["host"].as_object().unwrap();
+        for key in [
+            "chip",
+            "gpu_cores",
+            "os_version",
+            "mlx_version",
+            "mlx_device",
+            "sources",
+        ] {
+            assert!(host.contains_key(key), "missing host.{key}");
+        }
+        assert_eq!(json["host"]["gpu_cores"], 40);
+        assert!(json["host"]["hardware_spec_error"].is_null());
     }
 
     /// 존재하지 않는 스크립트 경로는 스폰조차 시도하지 않고 즉시 Err여야 한다 — 가짜

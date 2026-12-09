@@ -24,6 +24,29 @@ export interface GpuBenchmarkResult {
   iterations: number;
   python_elapsed_seconds: number;
   rust_elapsed_seconds: number;
+  host: BenchmarkHostEvidence;
+}
+
+/** 벤치마크를 낸 단일 호스트의 증거(이슈 #11). 모르는 값은 null이고 `*_error`가 이유다 —
+ * 추정값을 채우지 않는다(D22). 필드명은 다음 슬라이스의 MLflow params 이름과 같다. */
+export interface BenchmarkHostEvidence {
+  chip: string | null;
+  gpu_cores: number | null;
+  os_version: string | null;
+  mlx_version: string | null;
+  mlx_device: string;
+  hardware_spec_error: string | null;
+  chip_error: string | null;
+  gpu_cores_error: string | null;
+  os_version_error: string | null;
+  mlx_version_error: string | null;
+  sources: {
+    chip: string;
+    gpu_cores: string;
+    os_version: string;
+    mlx_version: string;
+    mlx_device: string;
+  };
 }
 
 export interface HardwareSpec {
