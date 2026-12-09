@@ -2,11 +2,77 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Gauge, Loader2 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../../i18n/i18nContext';
-import type { GpuBenchmarkResult } from '../../types/ipc';
+import type { BenchmarkHostEvidence, GpuBenchmarkResult } from '../../types/ipc';
 
 // src-tauri/src/services/gpu_benchmark.rs 의 "Cannot run GPU benchmark while ..." 에러
 // 문구를 그대로 미러링한다 — 그쪽 문구가 바뀌면 이 접두사도 같이 바뀌어야 한다.
 const workloadBlockedPrefix = 'Cannot run GPU benchmark while ';
+
+type HostRow = {
+  labelKey: string;
+  value: string | number | null;
+  reason: string | null;
+  source: string;
+};
+
+/** Rust의 BenchmarkHostEvidence 행들. null 값은 `*_error` 이유와 함께 "확인 불가"로 보인다. */
+function hostRows(host: BenchmarkHostEvidence): HostRow[] {
+  return [
+    {
+      labelKey: 'mlx.gpuBenchmarkHostChip',
+      value: host.chip,
+      reason: host.hardware_spec_error ?? host.chip_error,
+      source: host.sources.chip,
+    },
+    {
+      labelKey: 'mlx.gpuBenchmarkHostGpuCores',
+      value: host.gpu_cores,
+      reason: host.hardware_spec_error ?? host.gpu_cores_error,
+      source: host.sources.gpu_cores,
+    },
+    {
+      labelKey: 'mlx.gpuBenchmarkHostOsVersion',
+      value: host.os_version,
+      reason: host.os_version_error,
+      source: host.sources.os_version,
+    },
+    {
+      labelKey: 'mlx.gpuBenchmarkHostMlxVersion',
+      value: host.mlx_version,
+      reason: host.mlx_version_error,
+      source: host.sources.mlx_version,
+    },
+    {
+      labelKey: 'mlx.gpuBenchmarkHostMlxDevice',
+      value: host.mlx_device,
+      reason: null,
+      source: host.sources.mlx_device,
+    },
+  ];
+}
+
+export const BenchmarkHostEvidenceList: React.FC<{ host: BenchmarkHostEvidence }> = ({ host }) => {
+  const { t } = useTranslation();
+  return (
+    <div>
+      <div className="text-label uppercase text-inkFaint mb-1">{t('mlx.gpuBenchmarkHostTitle')}</div>
+      <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+        {hostRows(host).map(row => (
+          <div key={row.labelKey} className="rounded-lg bg-surfaceRaised p-3" title={t('mlx.gpuBenchmarkHostSource', { source: row.source })}>
+            <dt className="text-caption text-inkMuted">{t(row.labelKey)}</dt>
+            {row.value !== null ? (
+              <dd className="text-bodyStrong text-ink mt-1 break-words">{row.value}</dd>
+            ) : (
+              <dd className="text-caption text-warning mt-1 break-words">
+                {t('mlx.gpuBenchmarkHostUnavailable', { reason: row.reason ?? '—' })}
+              </dd>
+            )}
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+};
 
 export const GpuBenchmarkCard: React.FC = () => {
   const { t } = useTranslation();
@@ -109,6 +175,8 @@ export const GpuBenchmarkCard: React.FC = () => {
               <dd className="text-bodyStrong text-ink mt-1">{result.rust_elapsed_seconds.toFixed(2)}</dd>
             </div>
           </dl>
+
+          <BenchmarkHostEvidenceList host={result.host} />
 
           <div className="flex justify-end">
             <button
