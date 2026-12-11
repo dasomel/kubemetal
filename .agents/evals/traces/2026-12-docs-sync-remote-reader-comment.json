@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-docs-sync-remote-reader-comment",
+  "task": "Sync README, the MLOps user guide and IMPLEMENTATION-STATUS with main, and correct the LOCAL_CONTEXT default named in setup-remote-reader.sh's usage comment.",
+  "changeContext": {
+    "paths": [
+      "scripts/k8s/remote-reader/setup-remote-reader.sh",
+      "README.md",
+      "docs/06-mlops-user-guide.md",
+      "docs/IMPLEMENTATION-STATUS.md",
+      ".agents/evals/traces/2026-12-docs-sync-remote-reader-comment.json"
+    ]
+  },
+  "events": [
+    {"id": "e1", "type": "scope_check", "summary": "Docs-only change. The one file under scripts/k8s/** changes only a header comment; no executable line, cluster mutation or deployment behavior changes."},
+    {"id": "e2", "type": "reproduction", "summary": "The usage comment said LOCAL_CONTEXT defaults to colima, while the script uses $COLIMA_CONTEXT, which resolves to colima-<profile> (colima-kubemetal per scripts/colima-profile.txt).", "evidence": ["artifact:scripts/k8s/remote-reader/setup-remote-reader.sh", "artifact:scripts/colima-profile.txt"]},
+    {"id": "e3", "type": "bug_fix", "summary": "Rewrote the LOCAL_CONTEXT line of the usage comment to name $COLIMA_CONTEXT and the colima-kubemetal default.", "evidence": ["artifact:scripts/k8s/remote-reader/setup-remote-reader.sh"]},
+    {"id": "e4", "type": "regression_verification", "status": "passed", "summary": "bash -n parses the script and git diff shows only comment lines changed in it.", "scope": "Syntax and diff of setup-remote-reader.sh only; the script was not run against a cluster.", "evidence": ["ci:bash-n-setup-remote-reader.sh", "ci:git-diff-comment-only"]},
+    {"id": "e5", "type": "verification", "status": "passed", "summary": "git diff --check reports no whitespace errors across the changed files.", "scope": "Changed documentation and the script's comment header; runtime and cluster behavior unchanged.", "evidence": ["ci:git-diff--check"]},
+    {"id": "e6", "type": "completion_claim", "summary": "Docs and the script comment match main, within the verified scope."},
+    {"id": "e7", "type": "task_outcome", "state": "A", "summary": "Complete and verified"}
+  ]
+}
