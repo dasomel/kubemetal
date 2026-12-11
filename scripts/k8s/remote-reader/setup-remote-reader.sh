@@ -6,7 +6,8 @@
 #
 # 사용: ./setup-remote-reader.sh <REMOTE_CONTEXT> [LOCAL_CONTEXT]
 #       REMOTE_CONTEXT  진단 대상 외부 클러스터의 kubeconfig 컨텍스트 (필수)
-#       LOCAL_CONTEXT   kagent이 도는 클러스터 (기본 colima)
+#       LOCAL_CONTEXT   kagent이 도는 클러스터 (기본 $COLIMA_CONTEXT = colima-<프로필>,
+#                       scripts/colima-profile.txt 기준 colima-kubemetal)
 #
 # 원칙(D22): 단계마다 실측으로 확인하고 넘어간다. 실패는 그대로 노출하며, 확인하지 못한 것을
 # 성공으로 출력하지 않는다. 생성한 kubeconfig는 디스크에 남기지 않는다.
