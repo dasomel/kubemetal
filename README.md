@@ -212,14 +212,16 @@ pnpm tauri build   # produces .app / .dmg bundle (unsigned local build)
 ```
 
 Output: `src-tauri/target/release/bundle/macos/KubeMetal.app`,
-`src-tauri/target/release/bundle/dmg/KubeMetal_0.1.0_aarch64.dmg`
+`src-tauri/target/release/bundle/dmg/KubeMetal_<version>_aarch64.dmg` (`<version>` is the
+`version` in `src-tauri/Cargo.toml`)
 
 > In a non-GUI (headless) shell session, the `.dmg` creation step can hang on the
 > AppleScript used for Finder icon placement (there is no GUI session to respond to the
 > Automation permission prompt). Setting `CI=true` makes Tauri skip that Finder step:
 > `CI=true pnpm tauri build --bundles app,dmg` produced the `.dmg` in under a minute
 > (measured 2026-11-29). The release workflow builds the `.dmg` this way and publishes it
-> as the app download, with the license notices and SBOMs as separate release assets.
+> as the app download, renamed `KubeMetal-<tag>-aarch64.dmg`, with the license notices and
+> SBOMs as separate release assets.
 
 ## License & Third-Party Notices
 

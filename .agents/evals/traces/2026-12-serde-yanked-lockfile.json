@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-serde-yanked-lockfile",
+  "task": "Clear the supply-chain cargo-deny failure that main already had: serde, serde_core and serde_derive 1.0.229 are yanked on crates.io.",
+  "changeContext": {
+    "paths": [
+      "src-tauri/Cargo.lock",
+      ".agents/evals/traces/2026-12-serde-yanked-lockfile.json"
+    ]
+  },
+  "events": [
+    {"id": "e1", "type": "scope_check", "summary": "Lockfile-only change: three serde crates move from 1.0.229 to 1.0.230. No Cargo.toml, Rust source, script or workflow changes."},
+    {"id": "e2", "type": "reproduction", "summary": "The supply-chain job's cargo-deny step reports serde, serde_core and serde_derive 1.0.229 in src-tauri/Cargo.lock as yanked.", "evidence": ["artifact:src-tauri/Cargo.lock"]},
+    {"id": "e3", "type": "bug_fix", "summary": "Ran cargo update -p serde -p serde_derive -p serde_core in src-tauri, which moved only those three packages to 1.0.230 (not yanked on crates.io).", "evidence": ["artifact:src-tauri/Cargo.lock"]},
+    {"id": "e4", "type": "regression_verification", "status": "passed", "summary": "cargo metadata --locked resolves with the updated lockfile and cargo tree --locked shows serde 1.0.230 as the only serde version.", "scope": "Dependency resolution of src-tauri only; the Tauri app was not compiled here.", "evidence": ["ci:cargo-metadata-locked", "ci:cargo-tree-locked-serde"]},
+    {"id": "e5", "type": "verification", "status": "passed", "summary": "git diff shows 12 changed lines, all serde, serde_core and serde_derive version and checksum entries.", "scope": "src-tauri/Cargo.lock diff; runtime behavior unchanged.", "evidence": ["ci:git-diff-cargo-lock"]},
+    {"id": "e6", "type": "completion_claim", "summary": "No yanked serde crate remains in the lockfile, within the verified scope."},
+    {"id": "e7", "type": "task_outcome", "state": "A", "summary": "Complete and verified"}
+  ]
+}
