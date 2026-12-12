@@ -1,0 +1,82 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-09-benchmark-host-evidence",
+  "task": "Attach single-host evidence (chip, GPU cores, macOS version, MLX version, MLX device, each null + reason when unknown, with a stated source) to the GPU benchmark result (#11, owner decision 2026-12-08); MLflow logging is the next slice",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/metrics.rs",
+      "scripts/mlx/gpu_benchmark.py",
+      "src/types/ipc.ts",
+      "src/components/mlx/GpuBenchmarkCard.tsx",
+      "src/i18n/translations.ts",
+      "tests/frontend/gpu-benchmark-host.test.mjs",
+      "docs/02-requirements.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-09-benchmark-host-evidence.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner decision on #11: single-host metadata only, no Narwhal or multi-host. This slice adds host evidence to run_gpu_benchmark's result and the card; MLflow logging deferred to the next slice with field names already stable. Agent Teams feature not available; a separate implementation subagent was the single writer, a separate review subagent reviewed, the lead integrated."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Before: GpuBenchmarkResult carried only gflops/matrix_dim/iterations/elapsed times, so a benchmark number could not be tied to the chip, OS, MLX version or the device it ran on.",
+      "evidence": [
+        "file:src-tauri/src/commands/metrics.rs at ce69137"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "gpu_benchmark.py also emits mlx_version (__version__, then importlib.metadata, else null) and device (str(mx.default_device())). GpuBenchmarkResult gains host: BenchmarkHostEvidence {chip, gpu_cores, os_version, mlx_version, mlx_device, hardware_spec_error, chip_error, gpu_cores_error, os_version_error, mlx_version_error, sources}. Chip and GPU cores come only from the cached get_hardware_spec; OS version from sysinfo::System::os_version (one sysctl, no spawn). Host facts are gathered after the benchmark reservation drops so they neither extend the admission window nor skew the measurement; a host-fact failure never fails the benchmark (pure assemble_benchmark_result)."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Unit, frontend, lint, a real MLX run, and the full verify gate.",
+      "status": "passed",
+      "scope": "macOS host (Apple Silicon), worktree branch feat/11-benchmark-host-metadata; script run in ~/.kubemetal/venv; no running app",
+      "evidence": [
+        "test:cargo test --locked --lib: 720 passed, 0 failed (8 new tests)",
+        "test:cargo test --ignored real MLX benchmark: passed, device contains gpu, mlx_version/os_version/chip present",
+        "test:real script output: gflops 1840.66, mlx_version 0.32.5, device Device(gpu, 0)",
+        "test:pnpm test:frontend: 116 passed (values and unavailable case, ko and en; sources read from metrics.rs)",
+        "test:cargo clippy --locked --lib --tests -- -D warnings and cargo fmt --check: clean",
+        "test:PATH=/opt/homebrew/bin:$PATH make verify: exit 0 on rerun; first run failed in the unrelated pre-existing metal_gpu_metrics_read_through_external_command (ioreg 1 s timeout under parallel load)"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Independent review subagent (opus): APPROVE. Confirmed no guessed values, os_version is a single sysctl (no System refresh), the guard drops before host facts, Python never prints fake stdout, chip/gpu_cores have one source. Should-fix applied: gpu_cores_error wording no longer claims a specific cause get_hardware_spec cannot know. Nits applied: blank chip is null + chip_error; the frontend test reads BENCHMARK_HOST_SOURCES from metrics.rs instead of a hand copy. Pre-existing nit left: HARDWARE_SPEC_CACHE keeps a transient gpu_cores None for the process lifetime.",
+      "status": "passed",
+      "scope": "Independent read-only review; unit-level gates only",
+      "evidence": [
+        "test:reviewer cargo test --locked --lib metrics: 43 passed",
+        "test:reviewer pnpm test:frontend: 116 passed",
+        "test:lead rerun after fixes: cargo test 720 passed, clippy and fmt clean, pnpm test:frontend 116 passed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Benchmark results now carry host evidence with explicit unknowns. Not verified: the card in the running app.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "PR opened on feat/11-benchmark-host-metadata.",
+      "state": "A"
+    }
+  ]
+}
