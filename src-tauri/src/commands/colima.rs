@@ -25,6 +25,7 @@ fn parse_profile_status(success: bool, stdout: &[u8]) -> Option<ColimaStatusRaw>
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct ClusterStatus {
     pub is_running: bool,
     pub kubernetes_active: bool,
@@ -214,6 +215,7 @@ pub async fn list_kubeconfig_contexts() -> Result<Vec<String>, String> {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct AirgapAssetItem {
     pub category: String,
     pub name: String,
@@ -234,6 +236,7 @@ pub struct AirgapAssetItem {
 const MIN_VALID_ASSET_BYTES: u64 = 1024;
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct AirgapStatusReport {
     pub airgap_dir: String,
     pub total_assets_count: usize,
@@ -519,6 +522,7 @@ pub async fn trigger_airgap_install(app: tauri::AppHandle) -> Result<String, Str
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct AirgapLatestVersionReport {
     pub name: String,
     pub current_version: String,

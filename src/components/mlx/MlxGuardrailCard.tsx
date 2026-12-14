@@ -7,7 +7,7 @@ import { GuardrailEventHistory } from './GuardrailEventHistory';
 
 interface MlxGuardrailCardProps {
   guardrailStatus: GuardrailStatus | null;
-  training?: MlxTrainingState;
+  training?: MlxTrainingState | null;
   settingBatteryPause: boolean;
   onSetBatteryPause: (enabled: boolean) => void;
   onSetThermalPause?: (enabled: boolean) => void;

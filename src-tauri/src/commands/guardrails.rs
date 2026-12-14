@@ -13,6 +13,7 @@ use crate::services::process::external_command;
 /// pause/resume, wake 재확인, 고아 종료, MLflow KILLED 수렴, 사용자가 요청하지 않은 학습
 /// 종료, 준비 실패로 앱이 멈춘 학습이다(`services::mlx_lifecycle::recovery_events`). 새 복구 경로는 여기에 직접 추가해야 한다.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct GuardrailEvent {
     pub correlation_id: String,
     pub timestamp: String,
@@ -26,6 +27,7 @@ pub struct GuardrailEvent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct GuardrailStatus {
     pub memory_pressure_level: String, // "normal" | "warn" | "critical" | "unknown"
     pub on_battery: bool,

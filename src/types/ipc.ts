@@ -11,10 +11,10 @@ export interface SystemMetrics {
   gpu_usage_percentage?: number;
   gpu_memory_used_gb?: number;
   /** null이면 조회 실패 — "정상"으로 폴백하지 않는다(D22). */
-  thermal_state?: 'nominal' | 'fair' | 'serious' | 'critical' | null;
+  thermal_state: 'nominal' | 'fair' | 'serious' | 'critical' | null;
   /** GPU 지표를 낸 백엔드. 현재는 Apple Silicon 전용이라 항상 "apple_metal"이다 —
    * 원격 클러스터의 NVIDIA 텔레메트리가 붙을 때 다른 값을 구분할 자리다. */
-  gpu_backend?: string;
+  gpu_backend: string;
 }
 
 /** `run_gpu_benchmark`가 돌려주는 실측 MLX matmul 결과. Rust 필드와 1:1 대응한다. */
@@ -176,12 +176,12 @@ export interface MlxEnvStatus {
   build_python_unavailable: string | null;
   venv_exists: boolean;
   mlx_lm_installed: boolean;
-  mlx_lm_version?: string;
+  mlx_lm_version: string | null;
   /** VLM 런타임(D29). mlx-vlm은 mlx-lm과 같은 venv에 공존한다. */
   mlx_vlm_installed: boolean;
-  mlx_vlm_version?: string;
+  mlx_vlm_version: string | null;
   /** D60 crash safety: no venv, but a usable venv.previous (a swap was cut off). Setup restores it. */
-  venv_backup_recoverable?: boolean;
+  venv_backup_recoverable: boolean;
 }
 
 /** 서빙 런타임(D29). 값은 Rust enum의 kebab-case 직렬화와 1:1이다. */
@@ -189,7 +189,7 @@ export type MlxRuntime = 'mlx-lm' | 'mlx-vlm';
 
 export interface MlxEnvSetupState {
   state: string;
-  error?: string;
+  error: string | null;
   /** After a build that created a venv: the interpreter it actually used (selected at build time). */
   python?: string;
   python_version?: string;
@@ -200,14 +200,14 @@ export interface MlxTrainingState {
   status: string;
   current_iter: number;
   total_iters: number;
-  last_loss?: number;
-  adapter_path?: string;
-  error?: string;
+  last_loss: number | null;
+  adapter_path: string | null;
+  error: string | null;
   /** 스폰 시점부터 항상 채워진다 — adapter_path와 달리 학습이 "done"에 이를 때까지
    * 기다리지 않는다 (src-tauri/src/commands/mlx.rs::TrainingStatus.adapter_name). */
   adapter_name: string;
   /** wrapper가 start_run 직후 보고하는 실제 MLflow run id (GitHub #13). */
-  mlflow_run_id?: string;
+  mlflow_run_id: string | null;
 }
 
 export interface DeleteAdapterCheckpointArgs {
@@ -220,6 +220,8 @@ export interface OrphanedProcessInfo {
   cmdline: string;
   /** false면 cmdline이 확인 불가 자리표시자다 — 종료 요청은 백엔드 재검증에서 항상 거부된다. */
   verified: boolean;
+  /** 마커에 기록된 Unix 시작 시각. 레거시(PID만 있는) 마커면 null. */
+  start_time: number | null;
 }
 
 export interface UnreadableMarker {
@@ -240,7 +242,7 @@ export interface ServingStatus {
   pid: number;
   port: number;
   model_path: string;
-  adapter_path?: string;
+  adapter_path: string | null;
   runtime: MlxRuntime;
 }
 
@@ -253,10 +255,11 @@ export interface RevertServingTarget {
 export type MlxServingState = ServingStatus;
 
 export interface MlxStatus {
-  env_setup?: MlxEnvSetupState;
-  training?: MlxTrainingState;
-  serving?: MlxServingState;
-  last_serving_error?: string;
+  env: MlxEnvStatus;
+  env_setup: MlxEnvSetupState;
+  training: MlxTrainingState | null;
+  serving: MlxServingState | null;
+  last_serving_error: string | null;
   /** Sleep/wake detected while training existed; the process identity check has not passed yet. */
   training_needs_reverification: boolean;
   /** Sleep/wake detected while serving existed; pid + `/v1/models` 200 has not been confirmed yet. */
@@ -267,10 +270,10 @@ export interface HfModel {
   id: string;
   downloads: number;
   likes: number;
-  pipeline_tag?: string;
+  pipeline_tag: string | null;
   /** safetensors 인덱스(텐서 수 × dtype 폭)로 추정한 가중치 용량(바이트). **다운로드 크기가 아니다**(D57) —
    * 다중 구성 리포지토리는 훨씬 클 수 있다. 메타데이터 없음·모르는 dtype·합 0이면 null. */
-  size_bytes?: number | null;
+  size_bytes: number | null;
 }
 
 export interface DownloadStatus {
@@ -278,7 +281,7 @@ export interface DownloadStatus {
   total_files: number;
   done_files: number;
   state: 'downloading' | 'done' | 'error';
-  error?: string;
+  error: string | null;
   /** D56: this run adopted a kept partial attempt (same repo + pinned commit). */
   resumed: boolean;
   /** D56: on error, the partial files were kept and the next download will try to resume them. */
@@ -295,8 +298,8 @@ export interface LocalModel {
 
 export interface RegisteredModel {
   name: string;
-  latest_version?: string;
-  last_updated_ms?: number;
+  latest_version: string | null;
+  last_updated_ms: number | null;
 }
 
 export interface CredentialItem {
@@ -308,7 +311,7 @@ export interface ServiceAccess {
   service: string;
   url: string;
   health: 'ok' | 'unreachable';
-  credential_hint?: string;
+  credential_hint: string | null;
   credentials: CredentialItem[];
 }
 
@@ -327,12 +330,12 @@ export interface GuardrailStatus {
   battery_pause_enabled: boolean;
   training_paused: boolean;
   caffeinate_active: boolean;
-  thermal_state?: 'nominal' | 'fair' | 'serious' | 'critical' | null;
+  thermal_state: 'nominal' | 'fair' | 'serious' | 'critical' | null;
   thermal_pause_enabled: boolean;
   /** D16 개정 — 수동 재개로 억제된 자동 일시정지 원인들. critical 메모리 압력은 억제 불가 */
   resume_overrides: string[];
   /** #13: 최근 발생한 가드레일 이벤트 (correlation ID 및 전환 증적) */
-  last_event?: GuardrailEvent | null;
+  last_event: GuardrailEvent | null;
 }
 
 /** `get_system_health_summary`의 하위 조회 결과. 실패한 조회는 값 대신 해당 `*_error`에
@@ -374,7 +377,7 @@ export interface PrefectStatus {
   env_installed: boolean;
   eval_env_installed: boolean;
   runner_running: boolean;
-  runner_pid?: number;
+  runner_pid: number | null;
   recent_runs: FlowRunInfo[];
 }
 
@@ -395,8 +398,8 @@ export interface RetrieverHit {
 
 export interface RetrievalProvenance {
   retrievers: RetrievalMode[];
-  lexical?: RetrieverHit;
-  dense?: RetrieverHit;
+  lexical: RetrieverHit | null;
+  dense: RetrieverHit | null;
 }
 
 export interface RagSearchResult {
@@ -406,9 +409,9 @@ export interface RagSearchResult {
   score: number;
   source: string | null;
   filename: string | null;
-  chunk_index?: number;
+  chunk_index: number;
   mode: RetrievalMode;
-  provenance?: RetrievalProvenance | null;
+  provenance: RetrievalProvenance | null;
 }
 
 export interface RagQueryResponse {
@@ -430,17 +433,17 @@ export interface DvcVersionTag {
   tag: string;
   commit_hash: string;
   message: string;
-  created_at?: string;
-  dataset_path?: string;
+  created_at: string | null;
+  dataset_path: string | null;
 }
 
 export interface DvcStatus {
   initialized: boolean;
-  remote_url?: string;
-  current_tag?: string;
-  dataset_path?: string;
+  remote_url: string | null;
+  current_tag: string | null;
+  dataset_path: string | null;
   tags: DvcVersionTag[];
-  last_error?: string;
+  last_error: string | null;
 }
 
 export type DataIngestSourceType = 'web' | 'file' | 'huggingface';
@@ -504,9 +507,9 @@ export interface BackendIngestFlowResult {
   db_path: string;
   dvc_backed_up: boolean;
   dag_nodes: BackendDagNodeState[];
-  error?: string;
-  dataset_version?: string;
-  manifest_path?: string;
+  error: string | null;
+  dataset_version: string | null;
+  manifest_path: string | null;
 }
 
 export interface IngestedDatasetInfo {
@@ -514,15 +517,15 @@ export interface IngestedDatasetInfo {
   total_chunks: number;
   db_path: string;
   is_lance_table: boolean;
-  dataset_version?: string;
-  manifest_path?: string;
+  dataset_version: string | null;
+  manifest_path: string | null;
 }
 
 export interface IngestStatusResponse {
   env_installed: boolean;
   default_db_path: string;
   active_collections: IngestedDatasetInfo[];
-  last_result?: BackendIngestFlowResult;
+  last_result: BackendIngestFlowResult | null;
 }
 
 
@@ -549,7 +552,7 @@ export interface DeployTarget {
   image_registry: string | null;
   bridge: BridgeState;
   /** None=파생 기본(외부 클러스터는 agent-only) — D30 */
-  integration_level?: 'agent-only' | 'full-stack' | null;
+  integration_level: 'agent-only' | 'full-stack' | null;
 }
 
 export interface PreflightReport {
@@ -610,7 +613,7 @@ export interface SupportBundleResult {
   files_count: number;
   omitted_count: number;
   manifest: {
-    health_snapshot?: { correlation_id: string; observed_at: string } | null;
+    health_snapshot?: { correlation_id: string; observed_at: string };
     schema_version: number;
     redaction: SupportBundleRedactionInfo;
     created_at: string;
@@ -639,19 +642,19 @@ export interface SupportBundleVerificationReport {
 }
 
 export interface CapabilityMatrixInfo {
-  hardware?: {
+  hardware: {
     brand_name: string;
     cpu_cores: number;
     total_memory_gb: number;
     gpu_cores: number | null;
     apple_silicon: boolean;
   } | null;
-  deploy_target?: {
+  deploy_target: {
     context: string;
     namespace: string;
     is_colima: boolean;
     tier: string;
-    storage_class?: string | null;
+    storage_class: string | null;
     bridge: string;
   } | null;
   mlx_runtime_supported: boolean;

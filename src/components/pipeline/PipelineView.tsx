@@ -19,7 +19,7 @@ interface StageInfo {
   title: string;
   dot: DotColor;
   statusText: string;
-  detail?: string;
+  detail?: string | null;
   hint?: string;
   link?: { label: string; url: string };
 }

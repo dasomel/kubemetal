@@ -8,12 +8,12 @@ import { useTranslation } from '../../i18n/i18nContext';
 import { openEndpoint } from '../../lib/openEndpoint';
 
 interface MlxServingCardProps {
-  serving?: MlxServingState;
-  lastServingError?: string;
+  serving?: MlxServingState | null;
+  lastServingError?: string | null;
   /** D60: shown under the raw error when an old-Python venv explains it. */
   lastServingErrorHint?: string;
   localModels: LocalModel[];
-  adapterPathHint?: string;
+  adapterPathHint?: string | null;
   starting: boolean;
   stopping: boolean;
   onStart: (

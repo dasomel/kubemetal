@@ -17,6 +17,7 @@ use crate::services::process::{augmented_path, external_command, resolve_bundled
 /// 돌려주지만 GPU 코어 수는 `system_profiler` 출력 포맷에 의존해 파싱이 실패할 수 있다.
 /// 실패 시 스펙을 **추정해 채우지 않는다**(다른 기기에서 허위 스펙이 표시된다).
 #[derive(Clone, Serialize, Debug)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct HardwareSpec {
     pub brand_name: String,
     pub cpu_cores: u32,
@@ -112,6 +113,7 @@ fn parse_gpu_core_count(stdout: &str) -> Option<u32> {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct SystemMetrics {
     pub total_memory_gb: f64,
     pub used_memory_gb: f64,
@@ -294,6 +296,7 @@ fn assemble_metrics(
 /// 사용률/메모리를 폴링하는 인터페이스라 여기 맞지 않는다 — 이건 한 번 돌려 처리량을 재는
 /// 별개 동작이라 억지로 그 trait을 구현하지 않는다.
 #[derive(Clone, Serialize, Debug)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct GpuBenchmarkResult {
     pub gflops: f64,
     pub matrix_dim: u32,
@@ -315,6 +318,7 @@ pub struct GpuBenchmarkResult {
 /// D22: 모르는 값은 `None`과 그 이유(`*_error`)다 — 추정값으로 채우지 않는다. 호스트 사실
 /// 수집 실패는 벤치마크를 실패시키지 않는다; 측정된 GFLOPS는 그대로 반환된다.
 #[derive(Clone, Serialize, Debug, PartialEq)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct BenchmarkHostEvidence {
     /// [`get_hardware_spec`]의 `brand_name`(`sysctl -n machdep.cpu.brand_string`).
     pub chip: Option<String>,
@@ -340,6 +344,7 @@ pub struct BenchmarkHostEvidence {
 }
 
 #[derive(Clone, Serialize, Debug, PartialEq)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct BenchmarkHostSources {
     pub chip: &'static str,
     pub gpu_cores: &'static str,

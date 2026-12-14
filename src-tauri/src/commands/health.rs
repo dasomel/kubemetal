@@ -14,6 +14,7 @@ use crate::commands::kagent::{get_kagent_diagnostics, KagentDiagnosticReport};
 use crate::services::deploy_target::IntegrationLevel;
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct SystemHealthSummary {
     pub correlation_id: String,
     pub observed_at: String,
@@ -37,6 +38,7 @@ pub struct SystemHealthSummary {
 /// 풀스택은 옵트인이다 — 그래서 판정 규칙이 `integration_level`에 따라 갈린다
 /// (`external_target_unhealthy` 참고, 2026-12-08 오너 결정).
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct DeployTargetHealth {
     /// 저장된 대상의 kubeconfig 컨텍스트.
     pub context: String,

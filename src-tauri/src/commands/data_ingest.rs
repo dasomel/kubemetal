@@ -106,6 +106,7 @@ async fn ensure_public_resolution(host: &str) -> Result<(), String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct DagNodeState {
     pub node_id: String,
     pub name: String,
@@ -116,6 +117,7 @@ pub struct DagNodeState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct IngestFlowResult {
     pub status: String,
     pub dataset_name: String,
@@ -136,6 +138,7 @@ pub struct IngestFlowResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct IngestedDatasetInfo {
     pub collection_name: String,
     pub total_chunks: u64,
@@ -148,6 +151,7 @@ pub struct IngestedDatasetInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct IngestStatusResponse {
     pub env_installed: bool,
     pub default_db_path: String,

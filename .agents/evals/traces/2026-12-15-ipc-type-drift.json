@@ -1,0 +1,75 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-15-ipc-type-drift",
+  "task": "Stage 1 of generating IPC types from Rust: a Rust unit test that fails when a Rust IPC type and its hand-written twin in src/types/ipc.ts diverge (field names, optionality/nullability, enum variants). Types only; no #[tauri::command] or invoke_handler change, no runtime behaviour change",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/Cargo.toml",
+      "src-tauri/Cargo.lock",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/ipc_types_drift.rs",
+      "src-tauri/src/commands/**",
+      "src-tauri/src/services/**",
+      "src/types/ipc.ts",
+      "src/components/mlx/**",
+      "src/components/pipeline/PipelineView.tsx",
+      "tests/frontend/rag-results.test.mjs",
+      "docs/mistakes-log.md",
+      "docs/build-target-map.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-15-ipc-type-drift.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Stage 1 only: specta, specta-serde and specta-typescript as dev-dependencies (tauri-specta not added), #[cfg_attr(test, derive(specta::Type))] on the 55 Rust types that have a same-named ipc.ts export plus the nested types they reference. Command registration, invoke_handler and every shipped code path unchanged. An earlier PoC with normal dependencies (large Cargo.lock churn incl. a wry bump) was reverted first."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Before: nothing compared ipc.ts interfaces with the Rust structs; scripts/ci/check_ipc_types.py covers only primitive invoke<T> return types. The test found 6 shape drifts on first run and, once presence was made strict, 40 more fields where a serialized Rust Option<T> was declared f?: T (hiding null) or presence otherwise disagreed.",
+      "evidence": [
+        "file:src/types/ipc.ts at 0414793",
+        "test:first run: MlxStatus.env missing, MlxStatus.env_setup optional, OrphanedProcessInfo.start_time missing, SystemMetrics.gpu_backend / MlxEnvStatus.venv_backup_recoverable / RagSearchResult.chunk_index optional in TS but always serialized",
+        "test:strict run: 46 differences, e.g. MlxStatus.training/serving/last_serving_error, DvcStatus.*, RetrievalProvenance.lexical/dense, ServiceAccess.credential_hint, SupportBundleResult.manifest.health_snapshot (skip_serializing_if, never null)"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "ipc.ts corrected to the Rust serde shape; component props that receive these fields (MlxFineTuneCard, MlxGuardrailCard, MlxServingCard, ModelChatPlayground, PipelineView StageInfo.detail) widened to | null; rag-results.test.mjs fixtures carry filename, chunk_index and dense/lexical: null as on the wire. src-tauri/src/ipc_types_drift.rs renders the Rust types via specta_typescript with specta_serde::PhasesFormat (serialize shape for responses, deserialize for FineTuneConfig/ConfirmedOperationTarget, both for DeployTarget/BridgeState/MlxRuntime), parses both TypeScript texts with a small purpose-built parser and compares field names, strict presence (optional and nullable each exact on the serialize side; TS may only be stricter on the deserialize side), literal variant sets of real enums and generic arguments, recursing into nested and tagged-union types; multiple array alternatives fail loudly. Wide integers and floats are rendered as number before export. Known limits (String vs literal union, numeric precision) are documented in the module doc."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Unit, lint and frontend gates plus a negative control of the new test.",
+      "status": "passed",
+      "scope": "macOS host (Apple Silicon), worktree branch poc/ipc-types; unit level only, no running app (no runtime behaviour changed)",
+      "evidence": [
+        "test:cargo test --locked --lib: 737 passed, 0 failed, 13 ignored (4 ipc_types_drift tests)",
+        "test:negative control: Option<T> written as f?: T (ServiceAccess.credential_hint, MlxStatus.training), renaming current_iter and changing a DeployRiskClass variant each failed naming type, field and both sides; restored file passes",
+        "test:cargo clippy --locked --all-targets -- -D warnings and cargo fmt --check: clean",
+        "test:pnpm exec tsc --noEmit: clean; pnpm test:frontend: 117 passed",
+        "test:cargo tree -e normal --locked: identical before and after; Cargo.lock adds only specta, specta-macros, specta-serde, specta-typescript"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "completion_claim",
+      "summary": "ipc.ts drift (names, strict presence, enum variants) is now a failing Rust unit test for the 55 covered types and their 26 nested types. Not covered: TS-only types without a same-named Rust type, String vs literal-union narrowing, full structural type equality. The running app was not observed.",
+      "evidence": [
+        "e4"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "task_outcome",
+      "summary": "Changes left uncommitted in the poc/ipc-types worktree for the lead to review and commit.",
+      "state": "A"
+    }
+  ]
+}

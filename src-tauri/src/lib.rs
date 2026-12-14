@@ -2,6 +2,9 @@ mod commands;
 mod services;
 mod update_menu;
 
+#[cfg(test)]
+mod ipc_types_drift;
+
 use commands::access::get_service_access;
 use commands::colima::{
     check_latest_airgap_versions, get_airgap_status, get_cluster_status, list_kubeconfig_contexts,

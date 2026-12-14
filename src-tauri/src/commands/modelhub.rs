@@ -13,6 +13,7 @@ use crate::services::{model_download, ports};
 /// Hugging Face `/api/models?search=...` 실측 스키마(2026-07-21, `Qwen/Qwen3-*` 대상 확인)
 /// 응답에는 `_id`, `tags`, `library_name` 등 다른 필드도 있으나 여기서 쓰는 필드만 매핑한다.
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct HfModel {
     pub id: String,
     #[serde(default)]
@@ -142,6 +143,7 @@ struct HfModelInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct DownloadStatus {
     pub repo_id: String,
     pub total_files: u32,
@@ -158,6 +160,7 @@ pub struct DownloadStatus {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct LocalModel {
     pub repo_id: String,
     pub path: String,
@@ -165,6 +168,7 @@ pub struct LocalModel {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct RegisteredModel {
     pub name: String,
     pub latest_version: Option<String>,

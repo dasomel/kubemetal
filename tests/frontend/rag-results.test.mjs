@@ -42,7 +42,7 @@ test('renders null, empty, whitespace-only and valid source/text with proper fal
 
     // 1) Null source and null text
     const nullHtml = render({
-      searchResults: [{ id: 'null-1', source: null, text: null, mode: 'exact', score: 1.0 }],
+      searchResults: [{ id: 'null-1', source: null, text: null, filename: null, chunk_index: 0, provenance: null, mode: 'exact', score: 1.0 }],
       routing: null,
       hasSearched: true,
       searching: false,
@@ -52,7 +52,7 @@ test('renders null, empty, whitespace-only and valid source/text with proper fal
 
     // 2) Empty string source and text
     const emptyHtml = render({
-      searchResults: [{ id: 'empty-1', source: '', text: '', mode: 'exact', score: 1.0 }],
+      searchResults: [{ id: 'empty-1', source: '', text: '', filename: null, chunk_index: 0, provenance: null, mode: 'exact', score: 1.0 }],
       routing: null,
       hasSearched: true,
       searching: false,
@@ -62,7 +62,7 @@ test('renders null, empty, whitespace-only and valid source/text with proper fal
 
     // 3) Whitespace-only string source and text
     const wsHtml = render({
-      searchResults: [{ id: 'ws-1', source: '   ', text: '   \n\t  ', mode: 'exact', score: 1.0 }],
+      searchResults: [{ id: 'ws-1', source: '   ', text: '   \n\t  ', filename: null, chunk_index: 0, provenance: null, mode: 'exact', score: 1.0 }],
       routing: null,
       hasSearched: true,
       searching: false,
@@ -72,7 +72,7 @@ test('renders null, empty, whitespace-only and valid source/text with proper fal
 
     // 4) Valid non-empty source and text
     const validHtml = render({
-      searchResults: [{ id: 'valid-1', source: '/docs/spec.md', text: 'Valid chunk content text', mode: 'dense', score: 0.9 }],
+      searchResults: [{ id: 'valid-1', source: '/docs/spec.md', text: 'Valid chunk content text', filename: null, chunk_index: 0, provenance: null, mode: 'dense', score: 0.9 }],
       routing: null,
       hasSearched: true,
       searching: false,
@@ -90,7 +90,7 @@ test('exact mode renders metadata match badge and NEVER includes similarity perc
     const similarityLabel = translations[lang]['rag.similarity'];
 
     const html = render({
-      searchResults: [{ id: 'exact-1', source: 'docs/test.md', text: 'Exact match content', mode: 'exact', score: 1.0 }],
+      searchResults: [{ id: 'exact-1', source: 'docs/test.md', text: 'Exact match content', filename: null, chunk_index: 0, provenance: null, mode: 'exact', score: 1.0 }],
       routing: null,
       hasSearched: true,
       searching: false,
@@ -107,7 +107,7 @@ test('lexical, hybrid, and dense scores and provenance are correctly formatted',
     // Lexical: score formatted via toExponential(2)
     const lexScoreLabel = translations[lang]['rag.score'];
     const lexHtml = render({
-      searchResults: [{ id: 'lex-1', source: 'doc.md', text: 'Lex hit', mode: 'lexical', score: 0.00123 }],
+      searchResults: [{ id: 'lex-1', source: 'doc.md', text: 'Lex hit', filename: null, chunk_index: 0, provenance: null, mode: 'lexical', score: 0.00123 }],
       routing: null,
       hasSearched: true,
       searching: false,
@@ -119,7 +119,7 @@ test('lexical, hybrid, and dense scores and provenance are correctly formatted',
     // Dense: score formatted as percentage with 1 decimal
     const denseSimilarityLabel = translations[lang]['rag.similarity'];
     const denseHtml = render({
-      searchResults: [{ id: 'dense-1', source: 'doc.md', text: 'Dense hit', mode: 'dense', score: 0.856 }],
+      searchResults: [{ id: 'dense-1', source: 'doc.md', text: 'Dense hit', filename: null, chunk_index: 0, provenance: null, mode: 'dense', score: 0.856 }],
       routing: null,
       hasSearched: true,
       searching: false,
@@ -135,6 +135,8 @@ test('lexical, hybrid, and dense scores and provenance are correctly formatted',
         id: 'hyb-1',
         source: 'doc.md',
         text: 'Hybrid hit',
+        filename: null,
+        chunk_index: 0,
         mode: 'hybrid',
         score: 0.03333,
         provenance: {
@@ -159,11 +161,14 @@ test('lexical, hybrid, and dense scores and provenance are correctly formatted',
         id: 'hyb-2',
         source: 'doc.md',
         text: 'Hybrid lex hit',
+        filename: null,
+        chunk_index: 0,
         mode: 'hybrid',
         score: 0.0166,
         provenance: {
           retrievers: ['lexical'],
           lexical: { rank: 1, score: 0.005 },
+          dense: null,
         },
       }],
       routing: null,
@@ -179,10 +184,13 @@ test('lexical, hybrid, and dense scores and provenance are correctly formatted',
         id: 'hyb-3',
         source: 'doc.md',
         text: 'Hybrid dense hit',
+        filename: null,
+        chunk_index: 0,
         mode: 'hybrid',
         score: 0.0166,
         provenance: {
           retrievers: ['dense'],
+          lexical: null,
           dense: { rank: 1, score: 0.95 },
         },
       }],

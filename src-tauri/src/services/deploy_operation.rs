@@ -56,6 +56,7 @@ pub fn new_operation_id(action: &str) -> String {
 /// 배포 작업 위험 등급: 로컬(colima) 작업과 외부 클러스터 작업을 구분한다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum DeployRiskClass {
     Local,
     External,
@@ -86,6 +87,7 @@ impl DeployAction {
 
 /// 파괴적 액션 실행 직전 확인에 쓰는 요약(#18 축소 스코프).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct OperationSummary {
     pub context: String,
     pub namespace: String,
@@ -99,6 +101,7 @@ pub struct OperationSummary {
 /// 사용자가 확인 다이얼로그에서 본 작업 대상의 최소 식별자. 설명이나 위험 등급은
 /// 표시용이라 실행 대상 비교에 넣지 않는다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct ConfirmedOperationTarget {
     pub context: String,
     pub namespace: String,

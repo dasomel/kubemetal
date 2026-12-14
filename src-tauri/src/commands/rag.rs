@@ -12,12 +12,14 @@ use crate::services::ports;
 use crate::services::process::{augmented_path, external_command, resolve_bundled_resource};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct RetrieverHit {
     pub rank: u32,
     pub score: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct RetrievalProvenance {
     pub retrievers: Vec<String>,
     pub lexical: Option<RetrieverHit>,
@@ -25,6 +27,7 @@ pub struct RetrievalProvenance {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct RagSearchResult {
     pub id: Option<String>,
     // D22: legacy rows may lack metadata in any mode; retain null rather than invent it.
@@ -41,6 +44,7 @@ pub struct RagSearchResult {
 /// Routing is reported at the top level, not per hit, so a zero-hit search still shows
 /// which mode/rule ran.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct RagQueryResponse {
     pub resolved_mode: String,
     pub rule: String,
@@ -132,6 +136,7 @@ pub struct RagState {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct DvcVersionTag {
     pub tag: String,
     pub commit_hash: String,
@@ -141,6 +146,7 @@ pub struct DvcVersionTag {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct DvcStatus {
     pub initialized: bool,
     pub remote_url: Option<String>,

@@ -64,7 +64,7 @@ type ApiContent =
 interface ModelChatPlaygroundProps {
   port: number;
   modelPath?: string;
-  adapterPath?: string;
+  adapterPath?: string | null;
   /** 'mlx-vlm'일 때만 이미지 첨부가 열린다 — mlx-lm 서버는 image_url을 이해하지 못한다. */
   runtime?: MlxRuntime;
 }

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::commands::health::SystemHealthSummary;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct HealthSnapshot {
     pub correlation_id: String,
     pub observed_at: String,

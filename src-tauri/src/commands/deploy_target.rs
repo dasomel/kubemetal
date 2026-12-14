@@ -135,12 +135,14 @@ pub(crate) async fn kubectl_json(
 /// 알려진 코드: `no_default_storage_class`, `namespace_owned_by_argocd`(소유 앱 목록은
 /// `argocd_owners` 필드에 이미 있어 detail 없음), `no_bridge_candidates`.
 #[derive(serde::Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct Blocker {
     pub code: String,
     pub detail: Option<String>,
 }
 
 #[derive(serde::Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct PreflightReport {
     pub context: String,
     pub reachable: bool,
