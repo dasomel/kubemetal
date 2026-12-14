@@ -177,6 +177,7 @@ pub(crate) fn child_spec(
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct XcodeDetection {
     /// The Xcode.app that probes and setup children use. None = no Xcode found.
     pub app_path: Option<String>,
@@ -308,6 +309,7 @@ pub(crate) async fn detect_xcode<R: CommandRunner>(runner: &R) -> XcodeDetection
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum FirstLaunchState {
     /// `xcodebuild -checkFirstLaunchStatus` exited 0.
     Ok,
@@ -321,6 +323,7 @@ pub enum FirstLaunchState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct FirstLaunchCheck {
     pub state: FirstLaunchState,
     pub exit_code: Option<i32>,
@@ -373,6 +376,7 @@ pub(crate) fn first_launch_from(outcome: RunOutcome) -> FirstLaunchCheck {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum SetupStepId {
     Xcode,
     MetalToolchain,
@@ -381,6 +385,7 @@ pub enum SetupStepId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum SetupStepState {
     /// The probe shows it satisfied.
     Done,
@@ -395,6 +400,7 @@ pub enum SetupStepState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct SetupStepStatus {
     pub step: SetupStepId,
     pub state: SetupStepState,
@@ -404,6 +410,7 @@ pub struct SetupStepStatus {
 
 /// Copyable equivalents of what the buttons run, derived from [`plan`] so they cannot drift.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct ManualCommands {
     pub metal_toolchain: Vec<String>,
     /// No `DEVELOPER_DIR=` prefix: Homebrew strips it, so it would be a false promise.
@@ -435,6 +442,7 @@ pub(crate) fn manual_commands(xcode: &XcodeDetection) -> ManualCommands {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct CumetalSetupStatus {
     pub xcode: XcodeDetection,
     pub first_launch: FirstLaunchCheck,

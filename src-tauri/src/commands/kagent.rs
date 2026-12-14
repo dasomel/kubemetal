@@ -45,6 +45,7 @@ pub async fn resolve_kagent_install_context(
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct KagentDiagnosticReport {
     pub target_context: String,
     pub kagent_ready: bool,
@@ -441,6 +442,7 @@ pub async fn install_kagent(
 const MODEL_CONFIG_NAME: &str = "default-model-config";
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct KagentServingSummary {
     pub port: u16,
     /// serving.model_path 전체 경로 — basename이 아니다. 서버가 `/v1/models`에 보고하는
@@ -450,12 +452,14 @@ pub struct KagentServingSummary {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct KagentModelConfigSummary {
     pub base_url: Option<String>,
     pub model: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct KagentModelStatus {
     pub target_context: String,
     pub target_namespace: String,

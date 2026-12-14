@@ -17,6 +17,7 @@ fn prefect_api_base() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct FlowRunInfo {
     pub id: String,
     pub name: String,
@@ -25,6 +26,7 @@ pub struct FlowRunInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct PrefectStatus {
     pub server_ready: bool,
     pub env_installed: bool,
@@ -38,6 +40,7 @@ pub struct PrefectStatus {
 /// (experiment "kubemetal-eval")를 평탄화한 결과. `run_id`가 같은 여러 행이 한 평가
 /// run의 태스크별 메트릭들을 나타낸다.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct EvalMetric {
     pub run_id: String,
     pub task: String,

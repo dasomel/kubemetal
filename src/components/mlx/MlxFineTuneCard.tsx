@@ -16,7 +16,7 @@ import {
 
 interface MlxFineTuneCardProps {
   localModels: LocalModel[];
-  training?: MlxTrainingState;
+  training?: MlxTrainingState | null;
   starting: boolean;
   killingPid: number | null;
   onStart: (config: FineTuneConfig) => void;

@@ -8,12 +8,14 @@ use crate::services::ports;
 use crate::services::process::external_command;
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct CredentialItem {
     pub key: String,
     pub value: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct ServiceAccess {
     pub service: String,
     pub url: String,

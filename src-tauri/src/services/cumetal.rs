@@ -28,12 +28,14 @@ const MAX_EXCERPT_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum CumetalState {
     Available,
     Unavailable,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct MetalToolchain {
     pub metal: Option<String>,
     pub metallib: Option<String>,
@@ -42,6 +44,7 @@ pub struct MetalToolchain {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct DoctorResult {
     pub success: bool,
     pub exit_code: Option<i32>,
@@ -51,6 +54,7 @@ pub struct DoctorResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct CumetalStatus {
     pub state: CumetalState,
     /// `unavailable`일 때 첫 번째 실패 사유. `available`이면 None.

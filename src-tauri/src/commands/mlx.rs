@@ -27,6 +27,7 @@ pub use training_dataset::{create_sample_training_dataset, inspect_training_data
 pub use training_staging::{list_adapter_resume_sources, list_adapter_staging};
 
 #[derive(Debug, Clone, Serialize, Default)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct MlxEnvStatus {
     /// D60: an interpreter at or above `min_python` is installed on this Mac (measured by
     /// running it). Until 0.3.5 this only meant "a `python3` file exists".
@@ -61,6 +62,7 @@ pub struct MlxEnvStatus {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct EnvSetupStatus {
     pub state: String, // "idle" | "installing" | "done" | "error"
     pub error: Option<String>,
@@ -84,6 +86,7 @@ impl Default for EnvSetupStatus {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct FineTuneConfig {
     pub model_path: String,
     pub data_path: String,
@@ -101,6 +104,7 @@ pub struct FineTuneConfig {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct TrainingStatus {
     pub pid: u32,
     /// 알려진 상태와 종료 분류: `services::mlx_lifecycle::admission::TRAINING_STATUSES`.
@@ -124,6 +128,7 @@ pub struct TrainingStatus {
 /// 이 선택을 모른다 — 차이는 스폰 인자와 입력 모달리티(vlm은 이미지)뿐이다.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum MlxRuntime {
     MlxLm,
     MlxVlm,
@@ -142,6 +147,7 @@ impl MlxRuntime {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct ServingStatus {
     pub pid: u32,
     pub port: u16,
@@ -151,6 +157,7 @@ pub struct ServingStatus {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct MlxStatus {
     pub env: MlxEnvStatus,
     pub env_setup: EnvSetupStatus,

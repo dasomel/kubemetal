@@ -11,6 +11,7 @@ use super::session::is_tracked_pid;
 
 /// 고아 MLX 프로세스 정보.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct OrphanedProcessInfo {
     pub pid: u32,
     pub kind: String,
@@ -76,6 +77,7 @@ fn parse_marker_record(content: &str) -> Result<MarkerRecord, String> {
 
 /// 읽거나 검증할 수 없는 marker 파일 정보.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct UnreadableMarker {
     pub path: String,
     pub error: String,
@@ -83,6 +85,7 @@ pub struct UnreadableMarker {
 
 /// 고아 탐지 IPC 반환 구조체.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct OrphanScan {
     pub orphans: Vec<OrphanedProcessInfo>,
     pub unreadable: Vec<UnreadableMarker>,

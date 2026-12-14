@@ -28,6 +28,7 @@ const VALID_FILE: &str = "valid.jsonl";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum DatasetState {
     Ok,
     NotFound,
@@ -37,6 +38,7 @@ pub enum DatasetState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct TrainingDatasetInspection {
     pub state: DatasetState,
     /// Canonical path, only when it resolved under HOME.

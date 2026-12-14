@@ -26,6 +26,7 @@ use super::{
 const MAX_ID_BYTES: usize = 255;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct RemovedStagingAttempt {
     pub id: String,
     /// Size measured under the locks just before removal; `null` when the bounded walk

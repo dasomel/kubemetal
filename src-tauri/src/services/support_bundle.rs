@@ -26,6 +26,7 @@ pub const MAX_SCANNABLE_BYTES: usize = 10 * 1024 * 1024; // 10 MiB limit
 pub const REDACTION_RULES_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct RedactionInfo {
     pub mode: String,
     pub review_before_sharing: bool,
@@ -41,6 +42,7 @@ fn redaction_info() -> RedactionInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct ManifestFileEntry {
     pub path: String,
     pub sha256: String,
@@ -48,12 +50,14 @@ pub struct ManifestFileEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct ManifestOmittedEntry {
     pub path: String,
     pub omitted: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct SupportBundleManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health_snapshot: Option<HealthSnapshot>,
@@ -66,6 +70,7 @@ pub struct SupportBundleManifest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct SupportBundleResult {
     pub bundle_dir: String,
     pub manifest_path: String,
@@ -76,6 +81,7 @@ pub struct SupportBundleResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct HardwareCapability {
     pub brand_name: String,
     pub cpu_cores: u32,
@@ -85,6 +91,7 @@ pub struct HardwareCapability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct DeployTargetCapability {
     pub context: String,
     pub namespace: String,
@@ -95,6 +102,7 @@ pub struct DeployTargetCapability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct CapabilityMatrixInfo {
     pub hardware: Option<HardwareCapability>,
     pub deploy_target: Option<DeployTargetCapability>,
@@ -103,6 +111,7 @@ pub struct CapabilityMatrixInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct VerificationProblem {
     pub category: String,
     pub message: String,
@@ -112,6 +121,7 @@ pub struct VerificationProblem {
 /// literal union in `src/types/ipc.ts`; `snake_case` keeps them byte-identical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum HealthLinkStatus {
     Linked,
     NotLinked,
@@ -120,6 +130,7 @@ pub enum HealthLinkStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct SupportBundleVerificationReport {
     pub health_link_status: HealthLinkStatus,
     pub health_snapshot: Option<HealthSnapshot>,

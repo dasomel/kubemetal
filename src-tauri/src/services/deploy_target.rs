@@ -27,6 +27,7 @@ pub fn context_is_colima(context: &str) -> bool {
 // IPC 타입은 프로젝트 규약대로 snake_case를 유지한다(`src/types/ipc.ts` 상단 주석).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum BridgeState {
     /// base 매니페스트의 `host.lima.internal`을 그대로 쓴다. colima 전용 —
     /// 2026-07-20 CoreDNS 실측(→192.168.5.2)으로 확인된 값이다(D10).
@@ -50,12 +51,14 @@ pub enum BridgeState {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum IntegrationLevel {
     AgentOnly,
     FullStack,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct DeployTarget {
     pub context: String,
     pub namespace: String,
