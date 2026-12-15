@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-upgrade-locks-toolchain",
+  "task": "December 2026 dependency refresh: Cargo and npm locks resolved with a 14-day cooling floor (tauri 2.13.0 / tauri-build 2.8.0 with the matching npm packages, folding Dependabot #267, #269, #270, #304-#308 and #327), rust-toolchain.toml 1.98.0 -> 1.100.1, and step-security/harden-runner v2.22.4 -> v2.23.0 in supply-chain-fixture.yml (part of #326).",
+  "changeContext": {
+    "paths": [
+      ".github/workflows/supply-chain-fixture.yml",
+      "package.json",
+      "pnpm-lock.yaml",
+      "rust-toolchain.toml",
+      "src-tauri/Cargo.lock",
+      ".agents/evals/traces/2026-12-upgrade-locks-toolchain.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Version and lock changes only: package.json ranges, pnpm-lock.yaml, src-tauri/Cargo.lock, the rust-toolchain.toml channel, and one SHA-pinned action plus its comment in supply-chain-fixture.yml. No Rust or TypeScript source, Cargo.toml feature, Tauri capability, script or workflow logic changes. #328 stays out because it is inside the cooling window."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "behavior-contract failed on PR #332 at 96eda13: the change touches .github/workflows/** and src-tauri/** (high risk in risk-policy.json) and carried no trace file, so check-agent-trace-requirement.py reported 'High-risk change requires an operational trace change under .agents/evals/traces/'.",
+      "evidence": [
+        "ci:behavior-contract-run-49606453107"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Added this trace, scoped to exactly the paths the PR changes. No workflow logic, risk rule or check was weakened or exempted."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Locally, check-agent-trace-requirement.py and gate.py pass against the branch's changed files with this trace; git ls-remote shows harden-runner tag v2.23.0 at aebdcf6156ab6691adf63218240e476564a1ed4c, the SHA now pinned.",
+      "scope": "Trace gate and the pinned action SHA. The bumped workflow step runs in CI on this PR.",
+      "evidence": [
+        "ci:check-agent-trace-requirement-local",
+        "ci:gate-local",
+        "repo:harden-runner-v2.23.0-ls-remote"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "check_tauri_versions.py reports the tauri crate and npm pairs matching; pnpm build (TypeScript check and Vite build) passes. cargo test on Linux shows the same native clippy and four bash-test failures as main, which come from macOS-only code paths.",
+      "scope": "Lock resolution, Tauri version pairing and the frontend build. The macOS app, the Metal GPU probe and cargo test on macOS were not run.",
+      "evidence": [
+        "ci:check-tauri-versions",
+        "ci:pnpm-build"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Locks, toolchain and harden-runner pin updated within the verified scope; macOS runtime checks are left to the owner."
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "state": "A",
+      "summary": "Complete within the verified scope; macOS runtime checks (cargo test on macOS, Metal GPU probe) are listed in the PR as not run."
+    }
+  ]
+}
