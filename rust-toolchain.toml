@@ -2,6 +2,6 @@
 # Homebrew Cargo/Rust (which has no rustup proxy) ignores this file; install Rust via
 # rustup to enforce the pin locally.
 [toolchain]
-channel = "1.98.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
