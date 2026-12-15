@@ -27,10 +27,10 @@ jobs:
     steps:
       # 필요한 최소 엔드포인트만 허용한다: github.com:443(체크아웃; step-security/
       # harden-runner 리포 자체의 도그푸딩 CI에서 실측된 값)과 static.rust-lang.org:443
-      # (rust-toolchain.toml이 고정한 1.98.0 채널을 rustup이 받아오는 데 필요).
+      # (rust-toolchain.toml이 고정한 1.100.1 채널을 rustup이 받아오는 데 필요).
       # example.com은 절대 포함하지 않는다 — 이 픽스처의 핵심은 example.com이
       # 반드시 도달 불가능해야 한다는 것이다.
-      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
