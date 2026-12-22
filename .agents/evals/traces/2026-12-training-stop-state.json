@@ -2,7 +2,7 @@
   "schemaVersion": "openforge-agent-trace/v1",
   "consistencyMode": "strict",
   "traceId": "kubemetal-2026-12-training-stop-state",
-  "task": "Fix #357: a training run counts as over only when its process is known to be gone (D68)",
+  "task": "Fix #357: a training run counts as over only when its whole process group is known to be empty (D68)",
   "changeContext": {
     "paths": [
       "src-tauri/**",
@@ -31,7 +31,12 @@
       "src/types/ipc.ts",
       "tests/frontend/training-status.test.mjs",
       ".agents/**",
-      ".agents/evals/traces/2026-12-training-stop-state.json"
+      ".agents/evals/traces/2026-12-training-stop-state.json",
+      "src-tauri/src/commands/mlx/survivor_tests.rs",
+      "src-tauri/src/commands/mlx/training_staging/tests/file_operations.rs",
+      "src-tauri/src/services/mlx_lifecycle/marker.rs",
+      "src-tauri/src/services/mlx_lifecycle/mod.rs",
+      "src-tauri/src/services/process.rs"
     ]
   },
   "events": [
@@ -47,22 +52,23 @@
       "evidence": [
         "test:cargo test --locked --lib before the fix: 810 passed, 12 failed",
         "test:pnpm test:frontend before the fix: 151 passed, 2 failed",
-        "test:after review, cargo test --locked --lib before the second fix: the new stop, unreaped-child, foreign-process and retention tests failed; pnpm test:frontend 152 passed, 1 failed"
+        "test:after review, cargo test --locked --lib before the second fix: the new stop, unreaped-child, foreign-process and retention tests failed; pnpm test:frontend 152 passed, 1 failed",
+        "test:third round, six survivor_tests on the ee58214 logic with a shim standing in for its reader (wrapper exit = end): 0 passed, 6 failed, on 'killed/error while the trainer lives', 'an unverifiable process was signaled' and 'Stop succeeded without ending the server'"
       ]
     },
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "Stop holds a non-terminal stopping status until the exit is confirmed; a failed stop returns to the real state with stop_error; pause and resume signal under the slot lock; terminate_pid treats a target that is gone after the request, including an unreaped exited child, as success and still refuses a live unverifiable one. After review: an accepted stop intent is never cleared, a run that finished before any stop is left to complete, and training Stop signals only our own unreaped child."
+      "summary": "Two earlier rounds kept the premise that the run is over when the wrapper exits; independent review found a HIGH in each. The third round replaces it: the wrapper stays unreaped until the outcome is published, a terminal status needs an empty process group, verified survivors are ended, unverified survivors are never signaled after the wrapper is gone and keep the run in stopping with a visible error. A SIGSTOPped child no longer counts as exited, and the orphan scan finds a trainer whose wrapper is gone."
     },
     {
       "id": "e4",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "Ran every part of make verify on the committed code, independent parts in parallel and test_simulated_gpu.sh in the foreground.",
+      "summary": "Ran every part of make verify on commit 50e29b9, independent parts in parallel and test_simulated_gpu.sh in its own call. Only this trace changed afterwards.",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
       "evidence": [
-        "test:cargo test --locked --lib three times: 832 passed, 0 failed, 13 ignored each",
+        "test:cargo test --locked --lib three times: 844 passed, 0 failed, 13 ignored each",
         "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
         "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
         "test:pnpm test:frontend: 153 passed, 0 failed",
@@ -74,18 +80,16 @@
       "id": "e5",
       "type": "verification",
       "status": "passed",
-      "summary": "Repeated the previously flaky paused-group stop test and stop-related tests under CPU load. After review it still failed 3 of 348 runs: the child was alive and its handler had never run, a race in the test child, fixed by short sleeps. An earlier full-suite loop under 24 busy processes is not counted as passing: its first run failed two tests outside this change and the second was stopped unfinished.",
-      "scope": "Same host, other work running",
+      "summary": "Mutation check of the third round: 19 single-line mutations of the emptiness check, child state, stop acceptance, reader, witness, guardrail and orphan scan guards. 18 failed a test (one by a hang until the time limit); the 19th, the reader ignoring a Stop in flight, survived and fails the test added for it.",
+      "scope": "Same host, the commands::mlx, guardrail, mlx_lifecycle and process tests only",
       "evidence": [
-        "test:terminate_pid_lets_a_paused_group_run_its_sigterm_handler on the final test under 14 yes processes: 349 runs, 0 failed",
-        "test:85 stop, terminate, guardrail and staging tests under 14 yes processes: 10 of 10 runs passed",
-        "test:mutating the kill path, the Start guard, the post-SIGKILL wait, the reuse check, the EPERM branch, the finished probe, zombie handling and the recorded start time each made a test fail"
+        "test:WNOWAIT removed, SIGSTOPped child read as exited, survivors ignored by the reader, SIGTERM without a verified member, and 15 more: each made a test fail"
       ]
     },
     {
       "id": "e6",
       "type": "completion_claim",
-      "summary": "A run is reported over only after its process is confirmed gone. Not verified: the running Tauri app and its UI, a real MLX training run, a real guardrail pause during a stop.",
+      "summary": "In tests with real wrapper and trainer stand-in processes, a run gets a terminal status only after its process group is empty. Not verified: the running Tauri app and its UI, the reader's own glue (it needs an app handle; tests call the functions it joins), a real MLX training run, a real guardrail pause during a stop, a real app crash, and the third round under CPU load.",
       "evidence": [
         "e4",
         "e5"
