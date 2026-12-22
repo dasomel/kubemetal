@@ -133,6 +133,8 @@ EOF
 
 cat > "${SHIM_DIR}/kubectl" <<'EOF'
 #!/usr/bin/env bash
+# The downloader renders through render.sh (#352); content is test_bundle_manifests.py's job.
+if [ "$1" = kustomize ]; then printf 'kind: Fixture\n'; exit 0; fi
 printf 'kubectl %s\n' "$*" >> "$TEST_PROVISION_LOG"
 EOF
 
@@ -259,6 +261,8 @@ write_manifest() {
   mv "$manifest_tmp" "${BUNDLE}/manifest.sha256"
 }
 
+# #352: yaml beside the rendered stack is never applied.
+echo 'kind: Stray' > "${BUNDLE}/manifests/stray.yaml"
 write_manifest
 rm -f "$TEST_DOCKER_STATE" "$TEST_DOCKER_LOG" "$TEST_PROVISION_LOG"
 if ! AIRGAP_DIR="$BUNDLE" KUBE_CONTEXT=test "${SCRIPT_DIR}/install_from_airgap.sh" > "${TEST_DIR}/clean-install.out" 2>&1; then
@@ -271,6 +275,32 @@ if docker --context "$COLIMA_CONTEXT" inspect --format='{{range .RepoDigests}}{{
   exit 1
 fi
 echo 'PASS clean load accepts matching image ID without RepoDigest'
+
+applied="$(grep '^kubectl ' "$TEST_PROVISION_LOG")"
+if [ "$applied" != "kubectl --context test apply -f ${BUNDLE}/manifests/kubemetal-stack.yaml" ]; then
+  printf 'installer applied something else than the rendered stack: %s\n' "$applied" >&2
+  exit 1
+fi
+echo 'PASS install hands kubectl only the rendered stack, not stray yaml'
+
+# #352: a bundle from before the rendered stack changes nothing at all.
+mv "${BUNDLE}/manifests/kubemetal-stack.yaml" "${TEST_DIR}/stack.saved"
+echo 'kind: Kustomization' > "${BUNDLE}/manifests/kustomization.yaml"
+write_manifest
+rm -f "$TEST_DOCKER_STATE" "$TEST_DOCKER_LOG" "$TEST_PROVISION_LOG"
+if AIRGAP_DIR="$BUNDLE" KUBE_CONTEXT=test "${SCRIPT_DIR}/install_from_airgap.sh" > "${TEST_DIR}/old-bundle.out" 2>&1; then
+  echo 'expected old-format bundle rejection, but install succeeded' >&2
+  exit 1
+fi
+grep -q '번들을 다시 만드세요' "${TEST_DIR}/old-bundle.out"
+if [ -e "$TEST_DOCKER_LOG" ] || [ -e "$TEST_PROVISION_LOG" ]; then
+  echo 'old-format bundle reached image load or provisioning' >&2
+  exit 1
+fi
+rm "${BUNDLE}/manifests/kustomization.yaml" "${BUNDLE}/manifests/stray.yaml"
+mv "${TEST_DIR}/stack.saved" "${BUNDLE}/manifests/kubemetal-stack.yaml"
+write_manifest
+echo 'PASS old-format bundle is refused with nothing loaded or applied'
 
 cp "${BUNDLE}/digests.lock" "${TEST_DIR}/digests.lock.valid"
 printf 'malformed lock\n' >> "${BUNDLE}/digests.lock"

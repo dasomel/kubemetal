@@ -237,12 +237,17 @@ if [ "$NEW_DIGESTS_LOCK_SHA" != "$OLD_DIGESTS_LOCK_SHA" ] && [ -d "${AIRGAP_DIR}
   rm -rf "${AIRGAP_DIR}/sbom"
 fi
 
-echo "[4/5] K8s 매니페스트 동기화..."
+echo "[4/5] K8s 매니페스트 렌더링..."
 # CWD가 프로젝트 루트라는 보장이 없다 — 스크립트 위치 기준으로 해석한다.
 # 추가만 하면 소스에서 지워지거나 옮겨진 파일이 번들에 남아 설치 때 되살아난다
 # (kagent-values.yaml을 scripts/helm/으로 옮긴 뒤 실제로 재현됐다) — 매번 비우고 채운다.
-rm -f "${AIRGAP_DIR}/manifests/"*.yaml
-if ! cp "${PROJECT_ROOT}"/scripts/k8s/*.yaml "${AIRGAP_DIR}/manifests/"; then
+rm -f "${AIRGAP_DIR}/manifests/"*.yaml "${AIRGAP_DIR}/manifests/"*.part
+# 원본 yaml을 복사하지 않는다(#352). 디렉터리에는 kustomization.yaml과 스택 밖 리소스가
+# 섞여 있다. `make provision`·앱의 관리 colima 대상과 같은 인자로 render.sh를 거친다.
+STACK_MANIFEST="${AIRGAP_DIR}/${BUNDLE_STACK_MANIFEST}"
+if ! { bash "${PROJECT_ROOT}/scripts/k8s/render.sh" --namespace default --keep-bridge \
+         > "${STACK_MANIFEST}.part" && mv "${STACK_MANIFEST}.part" "$STACK_MANIFEST"; }; then
+  rm -f "${STACK_MANIFEST}.part"
   FAILED+=("manifests")
 fi
 
