@@ -20,27 +20,175 @@ import {
 } from 'lucide-react';
 import type { RagQueryResponse, RagSearchResult, MlxRuntime } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
+import {
+  DEFAULT_IDLE_TIMEOUT_SEC,
+  DEFAULT_TTFT_TIMEOUT_SEC,
+  MAX_IDLE_TIMEOUT_SEC,
+  MAX_TTFT_TIMEOUT_SEC,
+  MIN_BASELINE_SAMPLES,
+  MIN_IDLE_TIMEOUT_SEC,
+  MIN_TTFT_TIMEOUT_SEC,
+  buildLatencyModelKey,
+  clampIdleTimeoutSec,
+  clampTtftTimeoutSec,
+  classifyPlaygroundAbort,
+  createRequestTimeoutGuard,
+  getModelLatencyHistory,
+  recordLatencySample,
+  resetModelLatencyBaseline,
+  type LatencyEvaluation,
+  type LatencyMetricKind,
+  type RequestTimeoutGuard,
+} from '../../lib/inferenceLatency';
 
 /**
- * 서빙 품질 계측. 스트리밍 응답에서만 채워진다.
+ * 서빙 품질 계측. 스트리밍은 TTFT·처리량을, 비스트리밍은 총 응답 시간(totalMs)을 기록한다.
+ * 측정되지 않은 항목은 생략해 0과 미측정을 혼동하지 않는다(D22).
  *
  * `exactTokens`가 왜 필요한가: 토큰 수의 정확한 출처는 서버가 보내는 `usage.completion_tokens`
  * 뿐이다. mlx_lm.server가 스트리밍에서 usage를 안 보내는 경우가 있어, 그때는 content delta
  * 청크 수로 근사한다. 근사값을 tok/s라고 단정해 표시하면 안 되므로 플래그로 구분한다.
  */
-interface MessagePerf {
-  /** 요청 전송부터 첫 content delta까지. 체감 반응성을 가장 잘 나타내는 값이다. */
-  ttftMs: number;
+export interface MessagePerf {
+  /** 스트리밍 전용: 요청 전송부터 첫 content delta까지(ms). */
+  ttftMs?: number;
+  /** 요청 전송부터 응답 완료까지 총 소요 시간(ms). */
+  totalMs?: number;
   /** 첫 토큰 이후 생성 구간의 처리량 — TTFT를 포함하면 짧은 응답에서 값이 왜곡된다. */
-  tokensPerSec: number;
-  tokens: number;
-  exactTokens: boolean;
+  tokensPerSec?: number;
+  tokens?: number;
+  exactTokens?: boolean;
   /**
    * tok/s가 서버 보고값인가. mlx-vlm 서버는 매 청크 `timings.predicted_per_second`를
    * 보낸다(실측 0.6.7) — 서버가 직접 잰 값이라 클라이언트 근사보다 정확하므로 우선한다.
    */
-  serverTps: boolean;
+  serverTps?: boolean;
+  /** 로컬 모델 기준선 대비 지연 판정(Playground 요청 전용). */
+  latency?: {
+    modelKey: string;
+    kind: LatencyMetricKind;
+    metricMs: number;
+    evaluation: LatencyEvaluation;
+  };
 }
+
+export interface ModelChatPerfBarProps {
+  perf: MessagePerf;
+  canResetBaseline?: boolean;
+  onResetBaseline?: () => void;
+}
+
+export const ModelChatPerfBar: React.FC<ModelChatPerfBarProps> = ({
+  perf,
+  canResetBaseline = false,
+  onResetBaseline,
+}) => {
+  const { t } = useTranslation();
+  const latency = perf.latency;
+  const evaluation = latency?.evaluation;
+
+  return (
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-inkFaint">
+      <span className="w-px h-3 bg-hairline/20" />
+      {typeof perf.ttftMs === 'number' ? (
+        <span title={`${t('chat.ttftTooltip')} · ${t('chat.latency.scopeTooltip')}`}>
+          TTFT {perf.ttftMs.toLocaleString('en-US')}ms
+        </span>
+      ) : typeof perf.totalMs === 'number' ? (
+        <span title={t('chat.latency.totalTooltip')}>
+          {t('chat.latency.totalReadout', { ms: perf.totalMs.toLocaleString('en-US') })}
+        </span>
+      ) : null}
+
+      {typeof perf.tokensPerSec === 'number' && perf.tokensPerSec > 0 && (
+        <span
+          title={
+            perf.serverTps
+              ? t('chat.tpsTooltip.server')
+              : perf.exactTokens
+                ? t('chat.tpsTooltip.exact')
+                : t('chat.tpsTooltip.approx')
+          }
+        >
+          {perf.tokensPerSec} {perf.serverTps || perf.exactTokens ? 'tok/s' : 'tok/s≈'}
+        </span>
+      )}
+
+      {typeof perf.tokens === 'number' && (
+        <span>
+          {perf.tokens}
+          {perf.exactTokens ? t('chat.tokensUnit') : t('chat.chunksUnit')}
+        </span>
+      )}
+
+      {latency && evaluation?.status === 'collecting' && (
+        <span
+          data-latency-status="collecting"
+          title={t('chat.latency.scopeTooltip')}
+          className="text-inkFaint"
+        >
+          {t('chat.latency.collectingBadge', {
+            count: evaluation.sampleCount,
+            min: MIN_BASELINE_SAMPLES,
+          })}
+        </span>
+      )}
+
+      {latency && evaluation?.status === 'normal' && evaluation.medianMs !== null && (
+        <span
+          data-latency-status="normal"
+          title={t('chat.latency.normalTooltip', {
+            median: evaluation.medianMs.toLocaleString('en-US'),
+            count: evaluation.sampleCount,
+          })}
+          className="text-inkFaint"
+        >
+          {t('chat.latency.normalSummary', {
+            median: evaluation.medianMs.toLocaleString('en-US'),
+            count: evaluation.sampleCount,
+          })}
+        </span>
+      )}
+
+      {latency &&
+        evaluation?.status === 'slow' &&
+        evaluation.medianMs !== null &&
+        evaluation.ratio !== null && (
+          <span
+            data-latency-status="slow"
+            title={t('chat.latency.slowTooltip')}
+            className="px-1.5 py-0.5 rounded-sm bg-warning/10 text-warning border border-warning/25 font-medium inline-flex items-center gap-1"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-warning shrink-0" />
+            <span>
+              {t(
+                latency.kind === 'ttft'
+                  ? 'chat.latency.slowBadge.ttft'
+                  : 'chat.latency.slowBadge.total',
+                {
+                  metric: latency.metricMs.toLocaleString('en-US'),
+                  ratio: evaluation.ratio.toFixed(1),
+                  median: evaluation.medianMs.toLocaleString('en-US'),
+                  count: evaluation.sampleCount,
+                },
+              )}
+            </span>
+          </span>
+        )}
+
+      {latency && canResetBaseline && onResetBaseline && (
+        <button
+          type="button"
+          onClick={onResetBaseline}
+          title={t('chat.latency.resetTooltip')}
+          className="px-1.5 py-0.5 rounded-sm bg-surfaceRaised hover:brightness-95 text-inkMuted hover:text-ink border border-hairline/8 transition-colors"
+        >
+          {t('chat.latency.resetLabel')}
+        </button>
+      )}
+    </span>
+  );
+};
 
 interface Message {
   id: string;
@@ -67,6 +215,7 @@ interface ModelChatPlaygroundProps {
   adapterPath?: string | null;
   /** 'mlx-vlm'일 때만 이미지 첨부가 열린다 — mlx-lm 서버는 image_url을 이해하지 못한다. */
   runtime?: MlxRuntime;
+  initialShowSettings?: boolean;
 }
 
 const DEFAULT_SYSTEM_PROMPT =
@@ -96,6 +245,7 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
   modelPath,
   adapterPath,
   runtime,
+  initialShowSettings = false,
 }) => {
   const { t } = useTranslation();
   const RAG_TRUNCATION_MARK = getRagTruncationMark(t);
@@ -106,24 +256,29 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
   const [temperature, setTemperature] = useState(0.7);
   const [maxTokens, setMaxTokens] = useState(512);
   const [systemPrompt, setSystemPrompt] = useState(DEFAULT_SYSTEM_PROMPT);
-  const [showSettings, setShowSettings] = useState(false);
+  const [showSettings, setShowSettings] = useState(initialShowSettings);
+  const [ttftTimeoutInput, setTtftTimeoutInput] = useState(String(DEFAULT_TTFT_TIMEOUT_SEC));
+  const [idleTimeoutInput, setIdleTimeoutInput] = useState(String(DEFAULT_IDLE_TIMEOUT_SEC));
 
   // RAG state
   const [ragEnabled, setRagEnabled] = useState(true);
   const [ragTopK, setRagTopK] = useState(3);
   const [ragSearching, setRagSearching] = useState(false);
 
-  // Generation state
+  // Generation & local latency baseline state
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [baselineSampleCounts, setBaselineSampleCounts] = useState<Record<string, number>>({});
+  const [baselineCorruptedNotice, setBaselineCorruptedNotice] = useState(false);
   // 첨부 대기 이미지(data URL). VLM 런타임에서만 채워진다.
   const [pendingImages, setPendingImages] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const vlmActive = runtime === 'mlx-vlm';
+  const currentModelKey = buildLatencyModelKey({ runtime, modelPath, adapterPath });
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const timeoutGuardRef = useRef<RequestTimeoutGuard | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const scrollToBottom = () => {
@@ -134,10 +289,18 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
     scrollToBottom();
   }, [messages, loading]);
 
-  // 언마운트 시 진행 중인 스트림/요청을 중단해 백그라운드에서 상태 업데이트가 발생하지 않도록 한다.
+  useEffect(() => {
+    const { samples, corrupted } = getModelLatencyHistory(currentModelKey);
+    setBaselineSampleCounts((prev) => ({ ...prev, [currentModelKey]: samples.length }));
+    if (corrupted) {
+      setBaselineCorruptedNotice(true);
+    }
+  }, [currentModelKey]);
+
+  // 언마운트 시 진행 중인 스트림/요청과 타이머를 함께 중단한다.
   useEffect(() => {
     return () => {
-      abortControllerRef.current?.abort();
+      timeoutGuardRef.current?.abortByUser();
     };
   }, []);
 
@@ -204,9 +367,22 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
 
   const handleClearHistory = () => {
     if (loading) {
-      abortControllerRef.current?.abort();
+      timeoutGuardRef.current?.abortByUser();
     }
     setMessages([]);
+  };
+
+  const handleResetBaseline = (targetModelKey: string) => {
+    resetModelLatencyBaseline(targetModelKey);
+    setBaselineSampleCounts((prev) => ({ ...prev, [targetModelKey]: 0 }));
+    setBaselineCorruptedNotice(false);
+    setMessages((prev) =>
+      prev.map((msg) =>
+        msg.perf?.latency?.modelKey === targetModelKey
+          ? { ...msg, perf: { ...msg.perf, latency: undefined } }
+          : msg,
+      ),
+    );
   };
 
   const handleSend = async (userPromptText?: string) => {
@@ -286,8 +462,18 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
     setPendingImages([]);
     setLoading(true);
 
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
+    const effectiveTtftSec = clampTtftTimeoutSec(ttftTimeoutInput);
+    const effectiveIdleSec = clampIdleTimeoutSec(idleTimeoutInput);
+    setTtftTimeoutInput(String(effectiveTtftSec));
+    setIdleTimeoutInput(String(effectiveIdleSec));
+
+    const requestModelKey = currentModelKey;
+    const timeoutGuard = createRequestTimeoutGuard({
+      ttftTimeoutSec: effectiveTtftSec,
+      idleTimeoutSec: effectiveIdleSec,
+      isStreaming,
+    });
+    timeoutGuardRef.current = timeoutGuard;
 
     // Prepare API history — 최근 8턴(메시지)만 유지해 프롬프트 폭주를 방지한다.
     // 과거 턴의 이미지는 다시 보내지 않는다(같은 상한 원칙): 이미지 토큰이 텍스트보다
@@ -328,7 +514,7 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
             max_tokens: maxTokens,
             stream: true,
           }),
-          signal: abortController.signal,
+          signal: timeoutGuard.signal,
         });
 
         if (!response.ok) {
@@ -372,7 +558,12 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
                 }
                 const delta = parsed.choices?.[0]?.delta?.content;
                 if (delta) {
-                  if (tFirstToken === null) tFirstToken = performance.now();
+                  if (tFirstToken === null) {
+                    tFirstToken = performance.now();
+                    timeoutGuard.markFirstToken();
+                  } else {
+                    timeoutGuard.markStreamActivity();
+                  }
                   deltaChunks += 1;
                   accumulated += delta;
                   setMessages((prev) =>
@@ -394,6 +585,13 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
             const parsed = JSON.parse(buffer.trim().slice(6));
             const delta = parsed.choices?.[0]?.delta?.content;
             if (delta) {
+              if (tFirstToken === null) {
+                tFirstToken = performance.now();
+                timeoutGuard.markFirstToken();
+              } else {
+                timeoutGuard.markStreamActivity();
+              }
+              deltaChunks += 1;
               accumulated += delta;
               setMessages((prev) =>
                 prev.map((msg) =>
@@ -406,18 +604,35 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
           }
         }
 
-        // 계측 확정. 토큰이 하나도 안 온 응답은 계측할 게 없으므로 perf를 붙이지 않는다 —
-        // 0 tok/s를 표시하면 "느리다"로 읽히지만 실제로는 "측정 불가"다.
+        // 계측 확정. 토큰이 하나도 안 온 응답은 계측할 게 없으므로 perf를 붙이지 않고 기준선에도 적재하지 않는다 —
+        // 0 tok/s를 표시하면 "느리다"로 읽히지만 실제로는 "측정 불가"다(D22).
         if (tFirstToken !== null) {
-          const genMs = performance.now() - tFirstToken;
+          const nowPerf = performance.now();
+          const ttftMs = Math.round(tFirstToken - t0);
+          const totalMs = Math.round(nowPerf - t0);
+          const genMs = nowPerf - tFirstToken;
           const tokens = usageTokens ?? deltaChunks;
+          const recorded = recordLatencySample(requestModelKey, {
+            kind: 'ttft',
+            ms: ttftMs,
+            timestamp: Date.now(),
+          });
+          setBaselineSampleCounts((prev) => ({
+            ...prev,
+            [requestModelKey]: recorded.samples.length,
+          }));
+          if (recorded.corrupted) {
+            setBaselineCorruptedNotice(true);
+          }
+
           setMessages((prev) =>
             prev.map((msg) =>
               msg.id === assistantMsgId
                 ? {
                     ...msg,
                     perf: {
-                      ttftMs: Math.round(tFirstToken! - t0),
+                      ttftMs,
+                      totalMs,
                       tokens,
                       // 서버 보고값이 있으면 그것이 정답이다. 없을 때만 클라이언트 근사 —
                       // 첫 토큰은 생성 구간 밖이므로 tokens-1을 genMs로 나눈다.
@@ -429,6 +644,12 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
                             : 0,
                       exactTokens: usageTokens !== null,
                       serverTps: serverTps !== null,
+                      latency: {
+                        modelKey: requestModelKey,
+                        kind: 'ttft',
+                        metricMs: ttftMs,
+                        evaluation: recorded.evaluation,
+                      },
                     },
                   }
                 : msg,
@@ -436,7 +657,8 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
           );
         }
       } else {
-        // Non-streaming fallback
+        // Non-streaming fallback — totalMs를 측정하고 정상 완료 시 비스트리밍 기준선에 적재한다.
+        const t0 = performance.now();
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -447,7 +669,7 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
             max_tokens: maxTokens,
             stream: false,
           }),
-          signal: abortController.signal,
+          signal: timeoutGuard.signal,
         });
 
         if (!response.ok) {
@@ -456,14 +678,67 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
         }
 
         const data = await response.json();
-        const content = data.choices?.[0]?.message?.content || t('chat.emptyResponse');
+        const totalMs = Math.round(performance.now() - t0);
+        const rawContent: unknown = data.choices?.[0]?.message?.content;
+        const hasContent = typeof rawContent === 'string' && rawContent.length > 0;
+        const content = hasContent ? rawContent : t('chat.emptyResponse');
+        const usageTokens =
+          typeof data.usage?.completion_tokens === 'number'
+            ? data.usage.completion_tokens
+            : undefined;
+
+        let perf: MessagePerf | undefined;
+        if (hasContent) {
+          const recorded = recordLatencySample(requestModelKey, {
+            kind: 'total',
+            ms: totalMs,
+            timestamp: Date.now(),
+          });
+          setBaselineSampleCounts((prev) => ({
+            ...prev,
+            [requestModelKey]: recorded.samples.length,
+          }));
+          if (recorded.corrupted) {
+            setBaselineCorruptedNotice(true);
+          }
+          perf = {
+            totalMs,
+            tokens: usageTokens,
+            exactTokens: usageTokens !== undefined ? true : undefined,
+            latency: {
+              modelKey: requestModelKey,
+              kind: 'total',
+              metricMs: totalMs,
+              evaluation: recorded.evaluation,
+            },
+          };
+        }
 
         setMessages((prev) =>
-          prev.map((msg) => (msg.id === assistantMsgId ? { ...msg, content } : msg)),
+          prev.map((msg) => (msg.id === assistantMsgId ? { ...msg, content, perf } : msg)),
         );
       }
-    } catch (err: any) {
-      if (err.name === 'AbortError') {
+    } catch (err: unknown) {
+      const abortReason = classifyPlaygroundAbort(timeoutGuard.signal, err);
+      if (abortReason === 'timeout_ttft') {
+        const errMsg = t('chat.err.timeoutTtft', { seconds: effectiveTtftSec });
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId
+              ? { ...msg, content: msg.content ? `${msg.content}\n\n${errMsg}` : errMsg }
+              : msg,
+          ),
+        );
+      } else if (abortReason === 'timeout_idle') {
+        const errMsg = t('chat.err.timeoutIdle', { seconds: effectiveIdleSec });
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId
+              ? { ...msg, content: msg.content ? `${msg.content}\n\n${errMsg}` : errMsg }
+              : msg,
+          ),
+        );
+      } else if (abortReason === 'user') {
         setMessages((prev) =>
           prev.map((msg) =>
             msg.id === assistantMsgId
@@ -472,21 +747,27 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
           ),
         );
       } else {
+        const errMessage = err instanceof Error ? err.message : '';
         console.error('Chat error:', err);
         setMessages((prev) =>
           prev.map((msg) =>
             msg.id === assistantMsgId
               ? {
                   ...msg,
-                  content: t('chat.err.unexpected', { message: err.message || t('chat.err.unexpectedFallback') }),
+                  content: t('chat.err.unexpected', {
+                    message: errMessage || t('chat.err.unexpectedFallback'),
+                  }),
                 }
               : msg,
           ),
         );
       }
     } finally {
-      setLoading(false);
-      abortControllerRef.current = null;
+      timeoutGuard.dispose();
+      if (timeoutGuardRef.current === timeoutGuard) {
+        timeoutGuardRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -498,9 +779,7 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
   };
 
   const handleStop = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
+    timeoutGuardRef.current?.abortByUser();
   };
 
   return (
@@ -649,6 +928,73 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Request Timeouts */}
+          <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label className="flex items-center justify-between gap-2 bg-surface p-2 rounded-md border border-hairline/8">
+              <div className="min-w-0">
+                <div className="text-ink truncate">{t('chat.timeout.ttftLabel')}</div>
+                <div className="text-[10px] text-inkFaint">{t('chat.timeout.ttftRangeHint')}</div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <input
+                  type="number"
+                  min={MIN_TTFT_TIMEOUT_SEC}
+                  max={MAX_TTFT_TIMEOUT_SEC}
+                  step={5}
+                  value={ttftTimeoutInput}
+                  onChange={(e) => setTtftTimeoutInput(e.target.value)}
+                  onBlur={() => setTtftTimeoutInput(String(clampTtftTimeoutSec(ttftTimeoutInput)))}
+                  className="w-16 px-2 py-0.5 rounded-md bg-surfaceRaised text-ink text-caption text-right border border-hairline/8 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                />
+                <span className="text-inkFaint">{t('chat.timeout.secondsUnit')}</span>
+              </div>
+            </label>
+
+            <label
+              className={`flex items-center justify-between gap-2 bg-surface p-2 rounded-md border border-hairline/8 ${
+                !isStreaming ? 'opacity-60' : ''
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-ink truncate">{t('chat.timeout.idleLabel')}</div>
+                <div className="text-[10px] text-inkFaint">{t('chat.timeout.idleRangeHint')}</div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <input
+                  type="number"
+                  min={MIN_IDLE_TIMEOUT_SEC}
+                  max={MAX_IDLE_TIMEOUT_SEC}
+                  step={5}
+                  value={idleTimeoutInput}
+                  disabled={!isStreaming}
+                  onChange={(e) => setIdleTimeoutInput(e.target.value)}
+                  onBlur={() => setIdleTimeoutInput(String(clampIdleTimeoutSec(idleTimeoutInput)))}
+                  className="w-16 px-2 py-0.5 rounded-md bg-surfaceRaised text-ink text-caption text-right border border-hairline/8 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary disabled:cursor-not-allowed"
+                />
+                <span className="text-inkFaint">{t('chat.timeout.secondsUnit')}</span>
+              </div>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {baselineCorruptedNotice && (
+        <div
+          data-latency-corrupted="true"
+          className="px-4 py-1.5 bg-warning/10 border-b border-hairline/8 flex items-center justify-between gap-2 text-caption text-warning shrink-0"
+        >
+          <span className="flex items-center gap-1.5">
+            <span className="w-1.5 h-1.5 rounded-full bg-warning shrink-0" />
+            <span>{t('chat.latency.corruptedNotice')}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setBaselineCorruptedNotice(false)}
+            className="text-inkMuted hover:text-ink underline-offset-2 hover:underline shrink-0"
+          >
+            {t('chat.latency.dismissNotice')}
+          </button>
         </div>
       )}
 
@@ -774,9 +1120,9 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
                     </div>
                   )}
 
-                  {/* Assistant Copy action */}
+                  {/* Assistant Copy action & Perf bar */}
                   {isAssistant && msg.content && (
-                    <div className="flex items-center gap-2 text-[11px] text-inkFaint px-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-inkFaint px-1">
                       <button
                         type="button"
                         onClick={() => handleCopy(msg.id, msg.content)}
@@ -795,33 +1141,20 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
                         )}
                       </button>
 
-                      {/* 서빙 품질 계측. 스트리밍 응답에만 붙는다 — 값이 없으면 아무것도
-                          표시하지 않는다(0으로 채우면 "느림"으로 오독된다). */}
+                      {/* 서빙 품질 계측. 값이 없으면 아무것도 표시하지 않는다(0으로 채우면 "느림"으로 오독된다). */}
                       {msg.perf && (
-                        <span className="flex items-center gap-2 text-inkFaint">
-                          <span className="w-px h-3 bg-hairline/20" />
-                          <span title={t('chat.ttftTooltip')}>
-                            TTFT {msg.perf.ttftMs}ms
-                          </span>
-                          {msg.perf.tokensPerSec > 0 && (
-                            <span
-                              title={
-                                msg.perf.serverTps
-                                  ? t('chat.tpsTooltip.server')
-                                  : msg.perf.exactTokens
-                                    ? t('chat.tpsTooltip.exact')
-                                    : t('chat.tpsTooltip.approx')
-                              }
-                            >
-                              {msg.perf.tokensPerSec}{' '}
-                              {msg.perf.serverTps || msg.perf.exactTokens ? 'tok/s' : 'tok/s≈'}
-                            </span>
-                          )}
-                          <span>
-                            {msg.perf.tokens}
-                            {msg.perf.exactTokens ? t('chat.tokensUnit') : t('chat.chunksUnit')}
-                          </span>
-                        </span>
+                        <ModelChatPerfBar
+                          perf={msg.perf}
+                          canResetBaseline={
+                            !!msg.perf.latency &&
+                            (baselineSampleCounts[msg.perf.latency.modelKey] ?? 0) > 0
+                          }
+                          onResetBaseline={
+                            msg.perf.latency
+                              ? () => handleResetBaseline(msg.perf!.latency!.modelKey)
+                              : undefined
+                          }
+                        />
                       )}
                     </div>
                   )}
