@@ -88,6 +88,7 @@ pub fn run() {
         .manage(PortForwardState::default())
         .manage(ModelHubState::default())
         .manage(MlxState::default())
+        .manage(services::mlx_lifecycle::serving_watchdog::ServingWatchdogState::default())
         .manage(LocalInferenceState::default())
         .manage(LocalInferenceBridgeState::default())
         .manage(GuardrailState::default())
@@ -98,6 +99,7 @@ pub fn run() {
         .setup(|app| {
             crate::services::mlx_lifecycle::wake::spawn_heartbeat(app.handle().clone());
             crate::services::mlx_lifecycle::scan_report::spawn_startup_scan(app.handle().clone());
+            crate::services::mlx_lifecycle::serving_watchdog::spawn_watchdog(app.handle().clone());
             update_menu::setup(app);
             Ok(())
         })
@@ -146,6 +148,7 @@ pub fn run() {
             stop_model_serving,
             revert_to_last_serving,
             get_last_known_good_serving,
+            crate::services::mlx_lifecycle::serving_watchdog::get_serving_watchdog_status,
             suggest_serving_port,
             check_for_orphaned_mlx_processes,
             delete_adapter_checkpoint,

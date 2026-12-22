@@ -12,6 +12,7 @@ import { MlxServingCard } from './MlxServingCard';
 import { MlxOrphanedProcessesCard } from './MlxOrphanedProcessesCard';
 import { AdapterStagingCard } from './AdapterStagingCard';
 import { MlxWakeReverificationNotice } from './MlxWakeReverificationNotice';
+import { MlxServingWatchdogNotice } from './MlxServingWatchdogNotice';
 import { CumetalCard } from './CumetalCard';
 import { CumetalSmokeCard } from './CumetalSmokeCard';
 import { LocalInferenceRuntimeCard } from './LocalInferenceRuntimeCard';
@@ -194,6 +195,11 @@ export const MlxStudio: React.FC = () => {
         tabIndex={0}
       >
         <MlxWakeReverificationNotice slot="serving" pending={!!mlxStatus?.serving_needs_reverification} />
+        <MlxServingWatchdogNotice
+          servingPid={mlxStatus ? (mlxStatus.serving?.pid ?? null) : undefined}
+          stopping={stoppingServing}
+          onStopServing={stopServing}
+        />
         {envReady ? (
           <>
             {oldPythonNote}

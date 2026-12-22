@@ -277,6 +277,17 @@ export interface MlxStatus {
   serving_needs_reverification: boolean;
 }
 
+/** D62: Post-ready serving stall watchdog status (`services::mlx_lifecycle::serving_watchdog`). */
+export interface ServingWatchdogStatus {
+  state: 'idle' | 'starting' | 'healthy' | 'unresponsive';
+  pid: number | null;
+  port: number | null;
+  consecutive_failures: number;
+  last_checked_at: string | null;
+  last_ok_at: string | null;
+  last_error: string | null;
+}
+
 export interface HfModel {
   id: string;
   downloads: number;
