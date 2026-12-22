@@ -22,14 +22,14 @@ os.makedirs(root+'/lib/mlx_vlm')
 open(root+'/lib/mlx_vlm/__init__.py','w').close()
 for name in ('/lib/mlx_vlm/train.py','/other.py'):
     with open(root+name,'w') as f: f.write(TRAINER)
-subprocess.Popen([sys.executable]+COMMAND,env=dict(os.environ,PYTHONPATH=root+'/lib'))
+subprocess.Popen([sys.executable]+COMMAND,stdout=OUTPUT,stderr=OUTPUT,env=dict(os.environ,PYTHONPATH=root+'/lib'))
 while not os.path.exists(root+'/trainer.pid'): time.sleep(.01)
 ready()
 time.sleep(30)
 "#;
 
-struct Survivor {
-    run: Run,
+pub(super) struct Survivor {
+    pub(super) run: Run,
     trainer: u32,
     trainer_start: u64,
 }
@@ -37,15 +37,25 @@ struct Survivor {
 impl Survivor {
     /// `verifiable`: the trainer has the argv the real wrapper gives it.
     fn start(verifiable: bool) -> Self {
+        Self::of(Run::start(&Self::body(verifiable, false)))
+    }
+
+    pub(super) fn body(verifiable: bool, holds_pipes: bool) -> String {
         let command = if verifiable {
             "['-u','-m','mlx_vlm.train',root]"
         } else {
             "[root+'/other.py',root]"
         };
-        let run = Run::start(&format!(
-            "TRAINER={TRAINER:?}\n{}",
-            WRAPPER.replace("COMMAND", command)
-        ));
+        let wrapper = WRAPPER.replace("COMMAND", command);
+        let output = if holds_pipes {
+            "None"
+        } else {
+            "subprocess.DEVNULL"
+        };
+        format!("TRAINER={TRAINER:?}\n{}", wrapper.replace("OUTPUT", output))
+    }
+
+    pub(super) fn of(run: Run) -> Self {
         let trainer = std::fs::read_to_string(run.root.join("trainer.pid"))
             .unwrap()
             .parse()
@@ -58,7 +68,7 @@ impl Survivor {
         }
     }
 
-    fn alive(&self) -> bool {
+    pub(super) fn alive(&self) -> bool {
         services::process::process_still_in_group(self.trainer, self.trainer_start, self.run.pid())
     }
 
@@ -66,7 +76,7 @@ impl Survivor {
         self.run.root.join("signaled").exists()
     }
 
-    fn end_trainer(&self) {
+    pub(super) fn end_trainer(&self) {
         if self.alive() {
             unsafe { libc::kill(self.trainer as i32, libc::SIGKILL) };
         }
@@ -111,7 +121,7 @@ async fn read_to_end(state: &MlxState, run: &Run) {
     training_staging::finalize(state, &mut attempt, &stopped, outcome).unwrap();
 }
 
-async fn until(what: &str, condition: impl Fn() -> bool) {
+pub(super) async fn until(what: &str, condition: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !condition() {
         assert!(std::time::Instant::now() < deadline, "never: {what}");
@@ -120,7 +130,7 @@ async fn until(what: &str, condition: impl Fn() -> bool) {
 }
 
 /// Returns at the first terminal status, which must not appear while the trainer lives.
-async fn terminal_only_without_trainer(state: &MlxState, survivor: &Survivor) {
+pub(super) async fn terminal_only_without_trainer(state: &MlxState, survivor: &Survivor) {
     until("terminal status", || {
         let now = status(state);
         let ended = guardrail_step(&now) == GuardrailStep::Exit;
@@ -160,7 +170,9 @@ async fn an_unverifiable_trainer_keeps_a_stopped_run_unfinished_until_it_exits()
     let pid = survivor.run.pid();
     let state = tracking(pid);
     let stop_and_release = async {
-        assert!(kill_tracked_mlx_process(&state, pid).await.is_err());
+        let error = kill_tracked_mlx_process(&state, pid).await.unwrap_err();
+        assert!(error.contains(&format!("(PID {})", survivor.trainer)));
+        assert!(!error.contains(&pid.to_string()), "{error}");
         assert!(stop_error(&state).is_some());
         survivor.assert_unfinished(&state);
         survivor.end_trainer();
@@ -193,6 +205,11 @@ async fn an_unverifiable_trainer_of_a_crashed_wrapper_is_reported_and_never_sign
     survivor.run.exit_unreaped();
     let observe = async {
         until("visible error", || stop_error(&state).is_some()).await;
+        let error = stop_error(&state).unwrap();
+        let executable = services::process::executable_name(survivor.trainer).unwrap();
+        assert!(error.contains(&format!("{executable} (PID {})", survivor.trainer)));
+        assert!(!error.contains(&survivor.run.pid().to_string()), "{error}");
+        assert!(!error.contains("other.py"), "arguments leaked: {error}");
         survivor.assert_unfinished(&state);
         assert!(!survivor.signaled(), "an unverifiable process was signaled");
         survivor.end_trainer();
@@ -375,5 +392,60 @@ async fn an_orphaned_trainer_without_its_wrapper_is_found_and_ended_only_if_veri
         let scan = scan_orphaned_mlx_processes(&marker_dir(&home), &[]).await;
         assert!(scan.unwrap().orphans.is_empty());
         assert!(!marker.exists());
+    }
+}
+
+/// The marker's age limit: a leaderless group older than the marker is not its run.
+#[tokio::test]
+async fn the_orphan_scan_does_not_verify_a_group_older_than_its_marker() {
+    use services::mlx_lifecycle::{marker_dir, scan_orphaned_mlx_processes, write_pid_marker};
+    let mut survivor = Survivor::start(true);
+    let (pid, home) = (survivor.run.pid(), survivor.run.root.clone());
+    let start = services::process::process_start_time(pid).unwrap();
+    let marker = write_pid_marker(&home, "training", pid).await.unwrap();
+    let content = std::fs::read_to_string(&marker).unwrap();
+    let younger = content.replace(&start.to_string(), &(start + 1000).to_string());
+    std::fs::write(&marker, younger).unwrap();
+    survivor.run.exit_unreaped();
+    survivor.run.wait();
+    let scan = scan_orphaned_mlx_processes(&marker_dir(&home), &[]).await;
+    assert!(!scan.unwrap().orphans[0].verified);
+}
+
+/// The scan's verdict is binding: no termination is even attempted, so no event either.
+#[tokio::test]
+async fn an_unverified_orphan_is_refused_before_any_termination_attempt() {
+    use services::mlx_lifecycle::{terminate_orphan_in, write_pid_marker};
+    let app = super::reader_tests::app(MlxState::default());
+    let mut survivor = Survivor::start(false);
+    let (pid, home) = (survivor.run.pid(), survivor.run.root.clone());
+    write_pid_marker(&home, "training", pid).await.unwrap();
+    survivor.run.exit_unreaped();
+    survivor.run.wait();
+    let state = app.state::<MlxState>();
+    let result = terminate_orphan_in(app.handle(), &state, home, pid).await;
+    assert!(result.unwrap_err().contains("no longer an orphaned"));
+    let guardrails = app.state::<crate::commands::guardrails::GuardrailState>();
+    assert!(guardrails.last_event.lock().unwrap().is_none());
+    assert!(survivor.alive() && !survivor.signaled());
+}
+
+/// An older reader must not touch the slot of the run that replaced its own.
+#[tokio::test]
+async fn ending_survivors_leaves_another_runs_slot_alone() {
+    for verifiable in [true, false] {
+        let survivor = Survivor::start(verifiable);
+        let state = tracking(4242);
+        survivor.run.exit_unreaped();
+        let release = async {
+            if !verifiable {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                survivor.end_trainer();
+            }
+        };
+        let end = training_staging::wait_for_group_end(&state, survivor.run.pid());
+        let _ = tokio::join!(end, release);
+        assert_eq!(status(&state), "running");
+        assert_eq!(stop_error(&state), None);
     }
 }

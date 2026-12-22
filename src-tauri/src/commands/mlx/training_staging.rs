@@ -322,8 +322,8 @@ pub(super) fn finalize(
 /// Records the unexpected-exit event first so the MLflow event can cite it as its cause,
 /// then applies the KILLED update and records its real outcome — a failed update is
 /// recorded as failed, never as converged (D22).
-pub(super) async fn settle(
-    app: &tauri::AppHandle,
+pub(super) async fn settle<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     pid: u32,
     finalized: Result<Result<FinalizeOutcome, String>, tokio::task::JoinError>,
 ) {

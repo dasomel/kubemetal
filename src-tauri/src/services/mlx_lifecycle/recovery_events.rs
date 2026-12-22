@@ -21,7 +21,10 @@ pub struct RecoveryEvent {
 }
 
 impl RecoveryEvent {
-    pub fn record(self, app: &tauri::AppHandle) -> crate::commands::guardrails::GuardrailEvent {
+    pub fn record<R: tauri::Runtime>(
+        self,
+        app: &tauri::AppHandle<R>,
+    ) -> crate::commands::guardrails::GuardrailEvent {
         crate::commands::guardrails::record_guardrail_event(
             app,
             self.action,

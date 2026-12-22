@@ -8,21 +8,26 @@ static NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// A process-group leader running a script whose argv the MLX classifier accepts.
 pub(super) struct Run {
-    child: std::process::Child,
+    /// `None` when the reader under test owns the child.
+    child: Option<std::process::Child>,
+    pid: u32,
     pub(super) root: std::path::PathBuf,
 }
 
 impl Run {
-    /// `body` runs after `ready` is defined; it must call `ready()` once set up.
-    pub(super) fn start(body: &str) -> Self {
+    pub(super) fn new_root() -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
             "kubemetal-d68-wiring-{}-{}",
             std::process::id(),
             NONCE.fetch_add(1, Ordering::Relaxed)
         ));
+        std::fs::create_dir_all(root.join("scripts/mlx")).unwrap();
+        root
+    }
+
+    /// `body` runs after `ready` is defined; it must call `ready()` once set up.
+    pub(super) fn command(root: &Path, body: &str) -> std::process::Command {
         let script = root.join("scripts/mlx/finetune_wrapper.py");
-        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
-        let ready = root.join("ready");
         std::fs::write(
             &script,
             format!(
@@ -30,18 +35,41 @@ impl Run {
             ),
         )
         .unwrap();
-        let child = std::process::Command::new(resolve_cli_path("python3").unwrap())
-            .arg(&script)
-            .arg(&ready)
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let mut command = std::process::Command::new(resolve_cli_path("python3").unwrap());
+        command.arg(&script).arg(root.join("ready"));
+        command
+    }
+
+    pub(super) fn wait_ready(root: &Path) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !ready.exists() {
+        while !root.join("ready").exists() {
             assert!(std::time::Instant::now() < deadline, "child never ready");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        Self { child, root }
+    }
+
+    pub(super) fn start(body: &str) -> Self {
+        let root = Self::new_root();
+        let child = Self::command(&root, body).process_group(0).spawn().unwrap();
+        Self::wait_ready(&root);
+        Self {
+            pid: child.id(),
+            child: Some(child),
+            root,
+        }
+    }
+
+    pub(super) fn owned_by_reader(pid: u32, root: std::path::PathBuf) -> Self {
+        Self::wait_ready(&root);
+        Self {
+            child: None,
+            pid,
+            root,
+        }
+    }
+
+    fn child(&mut self) -> &mut std::process::Child {
+        self.child.as_mut().unwrap()
     }
 
     pub(super) fn sleeping() -> Self {
@@ -53,15 +81,15 @@ impl Run {
     }
 
     pub(super) fn pid(&self) -> u32 {
-        self.child.id()
+        self.pid
     }
 
     pub(super) fn running(&mut self) -> bool {
-        self.child.try_wait().unwrap().is_none()
+        self.child().try_wait().unwrap().is_none()
     }
 
     pub(super) fn wait(&mut self) -> std::process::ExitStatus {
-        self.child.wait().unwrap()
+        self.child().wait().unwrap()
     }
 
     /// Kills without reaping: what the app sees while the reader has not waited yet.
@@ -75,8 +103,12 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if !matches!(child_state(self.pid), ChildState::NotOurs) {
+            unsafe { libc::kill(self.pid as i32, libc::SIGKILL) };
+        }
+        if let Some(child) = &mut self.child {
+            let _ = child.wait();
+        }
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }

@@ -100,10 +100,19 @@ pub async fn terminate_orphaned_mlx_process(
     state: State<'_, MlxState>,
     pid: u32,
 ) -> Result<OrphanScan, String> {
-    let tracked_pids = session::tracked_mlx_pids(&state)?;
     let home = std::env::var("HOME")
         .map(PathBuf::from)
         .map_err(|e| format!("Failed to determine HOME directory: {e}"))?;
+    terminate_orphan_in(&app, &state, home, pid).await
+}
+
+pub(crate) async fn terminate_orphan_in<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &MlxState,
+    home: PathBuf,
+    pid: u32,
+) -> Result<OrphanScan, String> {
+    let tracked_pids = session::tracked_mlx_pids(state)?;
     let dir = marker_dir(&home);
     let scan = scan_orphaned_mlx_processes(&dir, &tracked_pids).await?;
     let orphan = orphan_termination_candidate(&scan, &tracked_pids, pid).ok_or_else(|| {
@@ -125,12 +134,12 @@ pub async fn terminate_orphaned_mlx_process(
     // invalid pid, group lookup failure), which may come before any signal. The
     // re-scan refusals above (not an orphan, legacy marker) stay plain errors.
     let outcome = terminate_and_wait(pid, use_process_group, start_time).await;
-    recovery_events::orphan_termination_event(pid, &orphan.kind, start_time, &outcome).record(&app);
+    recovery_events::orphan_termination_event(pid, &orphan.kind, start_time, &outcome).record(app);
     outcome?;
 
     remove_pid_marker(&home, &orphan.kind, pid).await;
 
-    let fresh_tracked_pids = session::tracked_mlx_pids(&state)?;
+    let fresh_tracked_pids = session::tracked_mlx_pids(state)?;
     scan_orphaned_mlx_processes(&dir, &fresh_tracked_pids).await
 }
 

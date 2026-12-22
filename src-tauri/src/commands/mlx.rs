@@ -13,6 +13,8 @@ use crate::services::adapter_staging::{self, Attempt, AttemptSpec};
 use crate::services::artifact_manifest::{write_manifest, ManifestContext};
 
 #[cfg(test)]
+mod reader_tests;
+#[cfg(test)]
 mod stop_tests;
 #[cfg(test)]
 mod survivor_tests;
@@ -919,7 +921,11 @@ pub async fn setup_mlx_env(
     })
 }
 
-fn apply_training_event(app: &tauri::AppHandle, child_pid: u32, value: &serde_json::Value) {
+fn apply_training_event<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    child_pid: u32,
+    value: &serde_json::Value,
+) {
     let state = app.state::<MlxState>();
     if let Ok(mut guard) = state.training.lock() {
         if let Some(training) = guard.as_mut().filter(|t| t.pid == child_pid) {
@@ -928,14 +934,67 @@ fn apply_training_event(app: &tauri::AppHandle, child_pid: u32, value: &serde_js
     };
 }
 
-async fn read_stdout_lines(
-    app: tauri::AppHandle,
+/// Bytes a full pipe and the reader's buffer can still hold once every writer is dead.
+const DRAIN_BYTES: usize = 128 * 1024;
+const DRAIN_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Lines of a child's output, until EOF. With `group_end`, a process that left the run's
+/// group but kept the pipe cannot hold the run open (D68): what the group wrote is in the
+/// pipe by the time it ends, so then only that is read. Normal runs end by EOF.
+struct OutputLines<R> {
+    lines: tokio::io::Lines<BufReader<R>>,
+    group_end: Option<GroupEnd>,
+    drain_left: usize,
+}
+
+/// When the group was found empty; `None` before that.
+type GroupEnd = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
+
+impl<R: tokio::io::AsyncRead + Unpin> OutputLines<R> {
+    fn new(output: R, group_end: Option<GroupEnd>) -> Self {
+        Self {
+            lines: BufReader::new(output).lines(),
+            group_end,
+            drain_left: DRAIN_BYTES,
+        }
+    }
+
+    async fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        let ended = |end: &Option<GroupEnd>| end.as_ref().is_some_and(|e| e.borrow().is_some());
+        if self.drain_left == 0 {
+            return Ok(None);
+        }
+        let group_end = &mut self.group_end;
+        let drained = async {
+            match group_end {
+                Some(end) => {
+                    let at = end.wait_for(Option::is_some).await.ok().and_then(|at| *at);
+                    let at = at.unwrap_or_else(tokio::time::Instant::now);
+                    tokio::time::sleep_until(at + DRAIN_WAIT).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        // Biased: buffered output is always taken before giving up, however late it is.
+        let line = tokio::select! {
+            biased;
+            line = self.lines.next_line() => line,
+            () = drained => return Ok(None),
+        };
+        if let (Ok(Some(line)), true) = (&line, ended(&self.group_end)) {
+            self.drain_left = self.drain_left.saturating_sub(line.len() + 1);
+        }
+        line
+    }
+}
+
+async fn read_stdout_lines<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     child_pid: u32,
-    stdout: tokio::process::ChildStdout,
+    mut lines: OutputLines<tokio::process::ChildStdout>,
     attempt: &mut Attempt,
 ) -> training_staging::CompletionReport {
     let expected = attempt.out_dir();
-    let mut lines = BufReader::new(stdout).lines();
     let mut report = training_staging::CompletionReport::default();
     loop {
         match lines.next_line().await {
@@ -985,15 +1044,10 @@ async fn read_stdout_lines(
     report
 }
 
-async fn collect_stderr(stderr: tokio::process::ChildStderr) -> String {
-    collect_stderr_with(stderr, |_| {}).await
-}
-
 async fn collect_stderr_with(
-    stderr: tokio::process::ChildStderr,
+    mut lines: OutputLines<tokio::process::ChildStderr>,
     mut on_line: impl FnMut(&str),
 ) -> String {
-    let mut lines = BufReader::new(stderr).lines();
     let mut buf = String::new();
     loop {
         match lines.next_line().await {
@@ -1028,35 +1082,45 @@ fn should_record_exit(status: &str) -> bool {
     crate::services::mlx_lifecycle::is_non_terminal_training_status(status)
 }
 
-async fn run_training_reader(
-    app: tauri::AppHandle,
+async fn run_training_reader<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    home: Option<PathBuf>,
     mut child: tokio::process::Child,
     mut attempt: Attempt,
     stopped: Arc<AtomicBool>,
     setup_error: Option<String>,
     pid: u32,
 ) {
-    let stderr_task = child
-        .stderr
-        .take()
-        .map(|err| tokio::spawn(collect_stderr(err)));
+    let (group_ended, group_end) = tokio::sync::watch::channel(None);
+    let stderr_task = child.stderr.take().map(|err| {
+        let lines = OutputLines::new(err, Some(group_end.clone()));
+        tokio::spawn(collect_stderr_with(lines, |_| {}))
+    });
     let stdout = child.stdout.take();
     let read = async {
         match stdout {
-            Some(out) => read_stdout_lines(app.clone(), pid, out, &mut attempt).await,
+            Some(out) => {
+                let lines = OutputLines::new(out, Some(group_end));
+                read_stdout_lines(app.clone(), pid, lines, &mut attempt).await
+            }
             None => training_staging::CompletionReport::default(),
         }
     };
     // Together: a survivor holding the pipes would otherwise keep the reader from ending it.
     let state = app.state::<MlxState>();
-    let (report, exit) = tokio::join!(read, training_staging::wait_for_group_end(&state, pid));
+    let end = async {
+        let exit = training_staging::wait_for_group_end(&state, pid).await;
+        group_ended.send_replace(Some(tokio::time::Instant::now()));
+        exit
+    };
+    let (report, exit) = tokio::join!(read, end);
     let stderr_text = if let Some(t) = stderr_task {
         t.await.unwrap_or_default()
     } else {
         String::new()
     };
     // Only now: the marker is how the orphan scan finds a survivor after an app crash.
-    if let Ok(home) = home_dir() {
+    if let Some(home) = home {
         crate::services::mlx_lifecycle::remove_pid_marker(&home, "training", pid).await;
     }
     let finalize_app = app.clone();
@@ -1297,6 +1361,7 @@ pub async fn run_mlx_finetune(
             }
             tokio::spawn(run_training_reader(
                 app,
+                home_dir().ok(),
                 child,
                 attempt,
                 stopped,
@@ -1524,6 +1589,27 @@ async fn surviving_training_group_witness(pid: u32, members: &[(u32, u64)]) -> O
     None
 }
 
+/// Names what is left of a run so the user can find it. Executable names only: arguments
+/// may hold secrets.
+async fn unverified_survivors(pgid: u32) -> String {
+    let names = tokio::task::spawn_blocking(move || {
+        let members = services::process::process_group_members(pgid).unwrap_or_default();
+        let names = members.iter().take(5).map(|&(pid, _)| {
+            let name = services::process::executable_name(pid);
+            format!("{} (PID {pid})", name.as_deref().unwrap_or("a process"))
+        });
+        names.collect::<Vec<_>>().join(", ")
+    })
+    .await
+    .unwrap_or_default();
+    let names = if names.is_empty() {
+        "a process it started"
+    } else {
+        &names
+    };
+    format!("The training wrapper exited, but {names} is still running and could not be verified as MLX, so KubeMetal did not kill it.")
+}
+
 /// How long a SIGTERMed MLX target may take to exit before the SIGKILL path (with its
 /// identity re-verification) runs. Polled, so a prompt exit does not wait it out.
 const SIGTERM_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
@@ -1735,9 +1821,7 @@ where
             .filter(|(_, start)| expected_start_time.is_none_or(|leader| *start >= leader))
             .collect();
         if surviving_training_group_witness(pid, &ours).await.is_none() {
-            return refuse(format!(
-                "The training wrapper {pid} exited, but a process it started is still running and could not be verified as MLX, so it was not signaled."
-            ));
+            return refuse(unverified_survivors(pid).await);
         }
     }
     let before_sigterm = seams.before_sigterm;
@@ -1861,6 +1945,13 @@ async fn sigkill_verified(
         None
     };
     let verified_surviving_group = surviving_group_witness.is_some();
+    if target < 0
+        && leader_start_time.is_none()
+        && !verified_surviving_group
+        && !matches!(child_state(pid), ChildState::Running)
+    {
+        return Err(unverified_survivors(pid).await);
+    }
     if expected_start_time.is_some()
         && !verified_surviving_group
         && !marker_start_time_matches(expected_start_time, leader_start_time)
@@ -2005,11 +2096,14 @@ async fn run_serving_reader(app: tauri::AppHandle, mut child: tokio::process::Ch
     let watch_app = app.clone();
     let stderr_task = stderr.map(|err| {
         let mut watch = services::mlx_serving_recovery::GenerationThreadWatch::default();
-        tokio::spawn(collect_stderr_with(err, move |line| {
-            if let Some(reason) = watch.observe(line) {
-                record_serving_failure(&watch_app.state::<MlxState>(), pid, reason);
-            }
-        }))
+        tokio::spawn(collect_stderr_with(
+            OutputLines::new(err, None),
+            move |line| {
+                if let Some(reason) = watch.observe(line) {
+                    record_serving_failure(&watch_app.state::<MlxState>(), pid, reason);
+                }
+            },
+        ))
     });
 
     let exit = child.wait().await;

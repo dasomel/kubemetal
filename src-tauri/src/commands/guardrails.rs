@@ -87,8 +87,8 @@ fn current_rfc3339_and_millis() -> (String, u128) {
     (rfc3339, millis)
 }
 
-pub fn record_guardrail_event(
-    app: &tauri::AppHandle,
+pub fn record_guardrail_event<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     action: &str,
     reason: &str,
     pid: Option<u32>,
