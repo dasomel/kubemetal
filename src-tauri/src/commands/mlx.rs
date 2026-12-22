@@ -2927,6 +2927,13 @@ mod tests {
             .contains("serve_mlx_lm.py"));
         assert!(args(MlxRuntime::MlxLm, None, &absent).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
+
+        // D66: the Prefect evaluation recognises the server by these exact command shapes.
+        let runner = include_str!("../../../scripts/prefect/host_runner.py");
+        assert!(runner.contains("\" -m mlx_lm server --host 127.0.0.1\""));
+        assert!(runner.contains("\"/serve_mlx_lm.py --host 127.0.0.1\""));
+        assert!(runner.contains("f\" --model {model} --port {port}\""));
+        assert!(runner.contains("f\" --adapter-path {adapter_path}\""));
     }
 
     #[test]

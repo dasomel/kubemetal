@@ -1,0 +1,79 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-eval-served-model",
+  "task": "Fix #345: Prefect evaluate flow must evaluate the served model and adapter or fail (D66)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/prefect.rs",
+      "src-tauri/src/commands/mlx.rs",
+      "scripts/prefect/host_runner.py",
+      "tests/mlx/test_host_runner_evaluate.py",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-eval-served-model.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #345: the evaluate IPC command and flow, their tests, D66 and docs. No frontend change, no cluster operation, nothing installed into ~/.kubemetal, the user's Prefect and MLflow not used."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "The issue records that /v1/models lists HF cache repos before the served path and the flow took the first entry. The first version of the new Python tests failed against the old host_runner.py.",
+      "evidence": [
+        "test:python3 -m unittest tests/mlx/test_host_runner_evaluate.py before the fix: FAILED (errors=19)"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "trigger_evaluate_flow takes model, adapter and pid from MlxState.serving and refuses otherwise. evaluate_flow checks that process with ps and lsof before and after lm_eval, passes model_args as JSON and records nothing on a mismatch. The observed command line is never raised or logged. Deployment renamed to evaluate/served-model."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the final code, including the review follow-up (probe arguments, plain server with an adapter, failed or empty lm_eval runs), independent parts in parallel and test_simulated_gpu.sh in the foreground.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
+      "evidence": [
+        "test:cargo test --locked --lib: 800 passed, 0 failed, 13 ignored",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 6, scripts/ci 12: all OK",
+        "test:pnpm test:frontend: 151 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, license self-test and check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Real host_runner.py flow on a temporary local Prefect 3.7.8 server with a stub MLflow, lm_eval 0.4.12 gsm8k (limit 1 or 2), real mlx-lm 0.31.3 servers with Qwen2.5-0.5B-Instruct-4bit and adapter d16-smoke. Server-side load logging showed the model and adapter used.",
+      "scope": "Flow runs created through the Prefect API with the parameters the Rust command builds; not triggered from the Tauri app",
+      "evidence": [
+        "test:no adapter, adapter and a path with spaces, comma and equals: COMPLETED, server loaded exactly that model and adapter",
+        "test:wrong adapter claimed, and server replaced mid-run with the same or an adapter config: FAILED, no MLflow requests",
+        "test:origin/main runner: served-model lookup 404; a run with new parameters on its old deployment CRASHED with SignatureMismatchError"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The evaluate flow evaluates the served model and adapter or fails. Not verified: the running Tauri app and its error dialog, a bundled .app, a real MLflow server.",
+      "evidence": ["e4", "e5"]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #345 on branch fix/eval-served-model; app-level runtime check remains.",
+      "state": "A"
+    }
+  ]
+}

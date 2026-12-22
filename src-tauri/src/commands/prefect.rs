@@ -5,7 +5,9 @@ use serde::Serialize;
 use tauri::{Manager, State};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::commands::mlx::{venv_pip, venv_python, EnvSetupStatus};
+use crate::commands::mlx::{
+    venv_pip, venv_python, EnvSetupStatus, MlxRuntime, MlxState, ServingStatus,
+};
 use crate::services::ports;
 use crate::services::process::{augmented_path, external_command, resolve_bundled_resource};
 
@@ -547,12 +549,57 @@ fn mlflow_base() -> String {
     ports::local_url("mlflow")
 }
 
-/// `GET /deployments/name/evaluate/evaluate`(실기기 실측, 2026-07-23)로 evaluate
+/// The evaluate deployment this app triggers. Mirrors `host_runner.py`; renamed for D66 so a
+/// runner started by an older build never gets the run and the lookup can say to restart it.
+const EVALUATE_DEPLOYMENT: &str = "served-model";
+
+/// D66: what to evaluate comes from the app's own serving state, never from the frontend or
+/// the server's model list. Returns the flow run parameters or why nothing can be evaluated.
+fn evaluation_parameters(
+    serving: Option<ServingStatus>,
+    serving_port: u16,
+    tasks: &str,
+    limit: u32,
+) -> Result<serde_json::Value, String> {
+    let Some(serving) = serving else {
+        return Err(
+            "No model is being served by the app. Start serving in MLX Studio first; a server \
+             started outside the app cannot be evaluated."
+                .into(),
+        );
+    };
+    if serving.pid == 0 {
+        return Err("Model serving is still starting. Try again when it is running.".into());
+    }
+    if serving.port != serving_port {
+        return Err(format!(
+            "The app is serving on port {}, not {serving_port}. Only the served model can be \
+             evaluated.",
+            serving.port
+        ));
+    }
+    if serving.runtime == MlxRuntime::MlxVlm {
+        return Err(
+            "Evaluation needs /v1/completions, which the mlx-vlm server does not provide.".into(),
+        );
+    }
+    Ok(serde_json::json!({
+        "serving_url": format!("http://127.0.0.1:{serving_port}/v1"),
+        "model": serving.model_path,
+        "adapter_path": serving.adapter_path,
+        "serving_pid": serving.pid,
+        "tasks": tasks,
+        "limit": limit,
+    }))
+}
+
+/// `GET /deployments/name/evaluate/{EVALUATE_DEPLOYMENT}`로 evaluate
 /// deployment id를 조회해 `POST /deployments/{id}/create_flow_run`으로 flow run을 생성한다. `serving_port`로 `host_runner.py::evaluate_flow`의 `serving_url` 파라미터
 /// (`http://127.0.0.1:{port}/v1`)를 구성 — mlx_lm.server는 IPv4(127.0.0.1)에만 bind하므로
 /// `localhost`를 쓰지 않는다(mistakes-log.md 2026-07-21 macOS 항목).
 #[tauri::command]
 pub async fn trigger_evaluate_flow(
+    mlx_state: State<'_, MlxState>,
     tasks: String,
     limit: u32,
     serving_port: u16,
@@ -564,10 +611,12 @@ pub async fn trigger_evaluate_flow(
         return Err("limit must be at least 1.".into());
     }
 
-    let serving_url = format!("http://127.0.0.1:{serving_port}/v1");
+    // Cloned so the lock is released before the first await.
+    let serving = mlx_state.serving.lock().map_err(|e| e.to_string())?.clone();
+    let parameters = evaluation_parameters(serving, serving_port, &tasks, limit)?;
 
     let deployment = curl_get_json(&format!(
-        "{}/deployments/name/evaluate/evaluate",
+        "{}/deployments/name/evaluate/{EVALUATE_DEPLOYMENT}",
         prefect_api_base()
     ))
     .await
@@ -579,16 +628,12 @@ pub async fn trigger_evaluate_flow(
         .get("id")
         .and_then(|v| v.as_str())
         .ok_or_else(|| {
-            "evaluate deployment not found — check that the Prefect runner is running.".to_string()
+            "evaluate deployment not found. Stop and start the Prefect runner, then try again \
+             (a runner started before an app upgrade cannot evaluate the served model)."
+                .to_string()
         })?;
 
-    let body = serde_json::json!({
-        "parameters": {
-            "serving_url": serving_url,
-            "tasks": tasks,
-            "limit": limit,
-        }
-    });
+    let body = serde_json::json!({ "parameters": parameters });
 
     let run = curl_post_json(
         &format!(
@@ -684,4 +729,79 @@ pub async fn get_eval_results() -> Result<Vec<EvalMetric>, String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn serving() -> ServingStatus {
+        ServingStatus {
+            pid: 4242,
+            port: 8080,
+            model_path: "/m/My Models/a".into(),
+            adapter_path: None,
+            runtime: MlxRuntime::MlxLm,
+        }
+    }
+
+    fn refusal(serving: Option<ServingStatus>, port: u16) -> String {
+        evaluation_parameters(serving, port, "gsm8k", 1).unwrap_err()
+    }
+
+    #[test]
+    fn refuses_when_the_app_serves_nothing() {
+        assert!(refusal(None, 8080).contains("No model is being served"));
+    }
+
+    #[test]
+    fn refuses_while_serving_is_starting() {
+        let starting = ServingStatus {
+            pid: 0,
+            ..serving()
+        };
+        assert!(refusal(Some(starting), 8080).contains("still starting"));
+    }
+
+    #[test]
+    fn refuses_a_port_other_than_the_served_one() {
+        assert!(refusal(Some(serving()), 8081).contains("serving on port 8080, not 8081"));
+    }
+
+    #[test]
+    fn refuses_mlx_vlm() {
+        let vlm = ServingStatus {
+            runtime: MlxRuntime::MlxVlm,
+            ..serving()
+        };
+        assert!(refusal(Some(vlm), 8080).contains("mlx-vlm"));
+    }
+
+    #[test]
+    fn sends_the_served_identity() {
+        let parameters = evaluation_parameters(Some(serving()), 8080, "gsm8k", 8).unwrap();
+        assert_eq!(
+            parameters,
+            serde_json::json!({
+                "serving_url": "http://127.0.0.1:8080/v1",
+                "model": "/m/My Models/a",
+                "adapter_path": null,
+                "serving_pid": 4242,
+                "tasks": "gsm8k",
+                "limit": 8,
+            })
+        );
+        let adapted = ServingStatus {
+            adapter_path: Some("/a/mine".into()),
+            ..serving()
+        };
+        let parameters = evaluation_parameters(Some(adapted), 8080, "gsm8k", 8).unwrap();
+        assert_eq!(parameters["adapter_path"], "/a/mine");
+    }
+
+    #[test]
+    fn host_runner_registers_the_deployment_this_app_triggers() {
+        let runner = include_str!("../../../scripts/prefect/host_runner.py");
+        assert!(runner.contains(&format!("to_deployment(name=\"{EVALUATE_DEPLOYMENT}\")")));
+    }
 }

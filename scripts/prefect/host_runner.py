@@ -17,15 +17,19 @@ ingest 두 deployment를 `flow.to_deployment()` + `serve()`로 등록하고 폴�
 실행하고 끝나는 평가 배치이므로 D17의 프로세스 그룹 전파가 불필요하다. MLflow REST
 기록은 `scripts/mlx/mlflow_reporter.py`의 `MlflowReporter`를 재사용한다(experiment
 "kubemetal-eval").
+
+평가 대상(D66): 앱이 서빙 중인 모델·어댑터만 평가한다. Rust가 `model`/`adapter_path`/
+`serving_pid`를 넘기고, 여기서는 그 프로세스가 실제로 그것을 서빙하는지 평가 전후에
+확인한다. 확인할 수 없으면 실패하고 MLflow에 아무것도 남기지 않는다(D22).
 """
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 from typing import Optional
 
@@ -53,17 +57,61 @@ DEFAULT_MLFLOW_URI = os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:500
 NON_METRIC_KEYS = {"alias", "name", "sample_len", "samples"}
 
 
-def _fetch_serving_model_id(serving_url: str) -> str:
-    """`serving_url`(예: http://127.0.0.1:8081/v1)의 `/models`에서 mlx_lm.server가 보고하는
-    실제 모델 id(로컬 경로 문자열)를 조회한다. 조회 실패 시 `serving_url` 자체를 폴백으로
-    쓴다 — lm_eval에서 `model=` 값은 요청 로깅/식별용일 뿐 실제 추론 대상은 `base_url`이
-    결정하므로, 조회 실패가 평가 자체를 막지 않는다."""
-    try:
-        with urllib.request.urlopen(f"{serving_url.rstrip('/')}/models", timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data["data"][0]["id"]
-    except Exception:  # noqa: BLE001 - 폴백으로 계속 진행
-        return serving_url
+def _serving_identity(
+    pid: int, port: int, model: str, adapter_path: Optional[str]
+) -> tuple[str, str]:
+    """Return `(start time, command)` of `pid` if it is the app's server for exactly this
+    port, model and adapter (or none) and is listening there; raise otherwise (D66).
+
+    The tails mirror `serving_args` in mlx.rs. Comparing whole tails, not substrings, keeps
+    a path that is a prefix of another (or holds spaces) from matching.
+
+    The observed command line is never raised, logged or recorded: `pid` is a flow parameter
+    anyone can set in the Prefect UI, and another process's argv may hold secrets."""
+    # A UTF-8 locale: under C, ps escapes non-ASCII paths and nothing would match.
+    env = {**os.environ, "LC_ALL": "en_US.UTF-8"}
+    ps = subprocess.run(
+        ["/bin/ps", "-ww", "-p", str(pid), "-o", "lstart=,command="],
+        # errors="replace": a decode error would quote the argv bytes.
+        capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+    )
+    line = ps.stdout.rstrip("\n")
+    if ps.returncode != 0 or not line:
+        raise RuntimeError(f"Serving process {pid} is not running. Nothing was recorded.")
+    started, command = line[:24], line[24:].strip()
+
+    plain = " -m mlx_lm server --host 127.0.0.1"
+    launcher = "/serve_mlx_lm.py --host 127.0.0.1"
+    tail = f" --model {model} --port {port}"
+    head_end = plain
+    if adapter_path:
+        tail += f" --adapter-path {adapter_path}"
+        head_end = launcher
+    if not (command.endswith(tail) and command[: -len(tail)].endswith(head_end)):
+        if plain not in command and launcher not in command:
+            failed = "it is not an MLX server"
+        elif not re.search(rf" --port {port}( --adapter-path |$)", command):
+            failed = "the port does not match"
+        elif f" --model {model} --port " not in command:
+            failed = "the model does not match"
+        else:
+            failed = "the adapter does not match"
+        raise RuntimeError(
+            f"Process {pid} cannot be evaluated as model {model}, adapter "
+            f"{adapter_path or 'none'} on port {port}: {failed}. Nothing was recorded."
+        )
+
+    listen = subprocess.run(
+        ["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), f"-iTCP:{port}",
+         "-sTCP:LISTEN", "-Fn"],
+        capture_output=True, text=True,
+    )
+    if listen.returncode != 0 or f"n127.0.0.1:{port}" not in listen.stdout.splitlines():
+        raise RuntimeError(
+            f"Serving process {pid} is not listening on 127.0.0.1:{port} "
+            "(it may still be starting). Nothing was recorded."
+        )
+    return started, command
 
 
 def _flatten_metrics(results: dict) -> dict:
@@ -81,7 +129,10 @@ def _flatten_metrics(results: dict) -> dict:
 
 @flow(name="evaluate", log_prints=True)
 def evaluate_flow(
-    serving_url: str = "http://127.0.0.1:8081/v1",
+    model: str,
+    serving_pid: int,
+    serving_url: str,
+    adapter_path: Optional[str] = None,
     tasks: str = "gsm8k",
     limit: int = 8,
 ) -> dict:
@@ -89,22 +140,35 @@ def evaluate_flow(
     `/v1/completions`를 지원해 무수정 연결 가능 — docs/05-mlops-research.md Q2)를
     서브프로세스로 실행하고, 결과 JSON을 파싱해 태스크별 메트릭을 Prefect 로그와 MLflow
     experiment "kubemetal-eval"(D20)에 run으로 기록한다. lm_eval 비정상 종료 시 예외를
-    던져 flow run을 FAILED로 만든다(ingest_flow와 동일 원칙)."""
+    던져 flow run을 FAILED로 만든다(ingest_flow와 동일 원칙).
+
+    `model`은 서버가 요청마다 불러오는 값이다(mlx-lm `ModelProvider.load`) — 로깅용이
+    아니다. lm_eval은 같은 값으로 토크나이저도 불러오므로 서빙 중인 `--model` 경로를
+    그대로 넘긴다. `serving_pid`가 평가 전후로 같은 서버가 아니면 실패한다(D66)."""
     logger = get_run_logger()
     if limit <= 0:
         raise ValueError("limit은 1 이상이어야 합니다.")
 
+    url = re.fullmatch(r"http://127\.0\.0\.1:(\d+)/v1/?", serving_url)
+    if not url:
+        raise ValueError(f"serving_url must be http://127.0.0.1:<port>/v1: {serving_url}")
+    port = int(url.group(1))
+    identity = _serving_identity(serving_pid, port, model, adapter_path)
+
     completions_url = f"{serving_url.rstrip('/')}/completions"
-    model_id = _fetch_serving_model_id(serving_url)
     logger.info(
-        f"평가 시작: endpoint={completions_url} model={model_id} tasks={tasks} limit={limit}"
+        f"평가 시작: endpoint={completions_url} model={model} "
+        f"adapter={adapter_path or 'none'} pid={serving_pid} tasks={tasks} limit={limit}"
     )
 
     output_dir = tempfile.mkdtemp(prefix="kubemetal-eval-")
-    model_args = (
-        f"base_url={completions_url},model={model_id},"
-        "num_concurrent=1,tokenized_requests=False"
-    )
+    # JSON, not `k=v,k=v`: lm_eval splits that form on "," and "=", which paths may hold.
+    model_args = json.dumps({
+        "base_url": completions_url,
+        "model": model,
+        "num_concurrent": 1,
+        "tokenized_requests": False,
+    })
     cmd = [
         sys.executable,
         "-u",
@@ -135,6 +199,13 @@ def evaluate_flow(
             message = proc.stderr.strip()[-4000:] or f"lm_eval exited with {proc.returncode}"
             raise RuntimeError(message)
 
+        # The server may have been stopped, restarted or replaced while lm_eval ran.
+        if _serving_identity(serving_pid, port, model, adapter_path) != identity:
+            raise RuntimeError(
+                f"Serving process {serving_pid} changed during the evaluation. "
+                "Results were discarded."
+            )
+
         result_files = sorted(glob.glob(f"{output_dir}/**/results_*.json", recursive=True))
         if not result_files:
             raise RuntimeError(f"lm_eval 결과 파일을 찾을 수 없습니다: {output_dir}")
@@ -144,12 +215,22 @@ def evaluate_flow(
         shutil.rmtree(output_dir, ignore_errors=True)
 
     metrics = _flatten_metrics(payload.get("results", {}))
+    if not metrics:
+        raise RuntimeError("lm_eval returned no metrics. Nothing was recorded.")
 
     reporter = MlflowReporter(DEFAULT_MLFLOW_URI, EVAL_EXPERIMENT_NAME, warn=logger.warning)
     experiment_id = reporter.get_or_create_experiment()
     reporter.start_run(
         experiment_id,
-        {"serving_url": serving_url, "model": model_id, "tasks": tasks, "limit": limit},
+        {
+            "serving_url": serving_url,
+            "model": model,
+            "adapter_path": adapter_path or "none",
+            "serving_pid": serving_pid,
+            "serving_started": identity[0],
+            "tasks": tasks,
+            "limit": limit,
+        },
     )
     reporter.log_metrics(metrics)
     reporter.end_run("FINISHED")
@@ -206,7 +287,9 @@ def ingest_flow(
 
 
 if __name__ == "__main__":
-    evaluate_deployment = evaluate_flow.to_deployment(name="evaluate")
+    # Not "evaluate": a runner from before D66 would take these runs and crash on the new
+    # parameters. Under a new name the app can tell the user to restart it (prefect.rs).
+    evaluate_deployment = evaluate_flow.to_deployment(name="served-model")
     ingest_deployment = ingest_flow.to_deployment(name="ingest")
     serve(evaluate_deployment, ingest_deployment)
 
