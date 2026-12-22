@@ -67,16 +67,22 @@ class Base(unittest.TestCase):
     return check_manifests.check([("set.yaml", "\n---\n".join(docs))])
 
   def clean(self, *docs):
-    self.assertEqual(self.run_check(*docs), ([], []))
+    self.assertEqual(self.run_check(*docs), ([], [], []))
 
   def finds(self, rule, *docs):
-    findings, errors = self.run_check(*docs)
+    findings, errors, _ = self.run_check(*docs)
     self.assertEqual(errors, [])
     self.assertTrue(any(f.startswith(rule + " ") for f in findings), findings)
 
   def cannot(self, *docs):
-    _, errors = self.run_check(*docs)
+    _, errors, _ = self.run_check(*docs)
     self.assertTrue(errors)
+
+  def skips(self, *docs):
+    findings, errors, notes = self.run_check(*docs)
+    self.assertEqual((findings, errors), ([], []))
+    self.assertTrue(notes)
+    self.assertRegex(notes[0], r"^NOT CHECKED: \S+/\S+: ")
 
 
 class Yaml(unittest.TestCase):
@@ -118,6 +124,23 @@ class PlainComments(unittest.TestCase):
   def test_hash_after_space_ends_a_plain_scalar_even_inside_quotes(self):
     self.assertEqual(manifest_yaml.load_all("a: say ' #x'\nb: 'x #y'"),
                      [{"a": "say '", "b": "x #y"}])
+
+
+class YamlAsKubectlReadsIt(unittest.TestCase):
+  def test_boolean_words(self):
+    self.assertEqual(manifest_yaml.load_all("a: [y, Y, n, N, yes, off]\nb: 'y'"),
+                     [{"a": [True, True, False, False, True, False], "b": "y"}])
+
+  def test_ambiguous_scalars_are_refused(self):
+    for text in ("a: 1e3", "a: 1.5e3", "a: 08", "a: 0o755", "a: 0b1", "a: 1_000", "a: +5",
+                 "a: -07", "a: .inf", "on: 1", "y: 1", "{off: 1}", "08: 1", "a: >\n  x\n\n  y",
+                 "a: >\n  x\n    y", "a: >\n\n  x", "a: |2\n    x", "a: 1\n..."):
+      with self.subTest(text=text), self.assertRaises(manifest_yaml.YamlError):
+        manifest_yaml.load_all(text)
+
+  def test_values_kubectl_keeps(self):
+    self.assertEqual(manifest_yaml.load_all("a: [0755, 0x1F, 1.5, 3.7.8, 1Gi]\nb: >\n  x\n  y\n"),
+                     [{"a": [493, 31, 1.5, "3.7.8", "1Gi"], "b": "x y\n"}])
 
 
 class Services(Base):
@@ -197,7 +220,7 @@ class Workloads(Base):
     for probe in ("livenessProbe", "readinessProbe", "startupProbe"):
       self.clean(deploy(container=base + f"{probe}: {{tcpSocket: {{port: http}}}}"))
       for port in ("81", "web", '"8080"'):
-        findings, errors = self.run_check(
+        findings, errors, _ = self.run_check(
           deploy(container=base + f"{probe}: {{httpGet: {{port: {port}}}}}"))
         self.assertTrue(findings and not errors, (port, findings, errors))
 
@@ -353,15 +376,54 @@ class Policies(Base):
   def test_shell_comment_is_not_traffic(self):
     self.clean(deploy("web", container="args:\n  - |\n    # http://gone:1\n    true"))
 
-  def test_egress_to_outside_needs_an_open_rule(self):
+  def open_rule(self, cidr="0.0.0.0/0", port="443", extra=""):
+    return f"- to: [{{ipBlock: {{cidr: {cidr}{extra}}}}}]\n  ports: [{{port: {port}}}]"
+
+  def test_egress_to_outside(self):
     client = deploy("web", container="args: ['https://example.com/a']")
     self.finds("netpol-egress", client, self.egress(self.dns))
-    self.finds("netpol-egress", client, self.egress(self.dns + "\n" + self.allow("443")))
-    self.clean(client, deploy(), self.egress(
-      self.dns + "\n- to: [{ipBlock: {cidr: 0.0.0.0/0}}]\n  ports: [{port: 443}]"))
+    self.clean(client, self.egress(self.dns + "\n" + self.open_rule()))
+    for rule in (self.open_rule("10.0.0.0/8"), self.allow("443")):
+      self.skips(client, deploy(), self.egress(self.dns + "\n" + rule))
 
-  def test_url_with_variable_host(self):
-    self.cannot(deploy("web", container="args: ['http://${HOST}:80']"))
+  def test_egress_to_external_name(self):
+    client = deploy("web", container="args: ['http://mac-gpu-service:8080']")
+    bridge = service("mac-gpu-service", "type: ExternalName\nexternalName: host.lima.internal")
+    self.finds("netpol-egress", client, bridge, self.egress(self.dns))
+    self.clean(client, bridge, self.egress(self.dns + "\n" + self.open_rule(port="8080")))
+    self.skips(client, bridge,
+               self.egress(self.dns + "\n" + self.open_rule("192.168.0.0/16", "8080")))
+
+  def test_ip_literals_are_judged_by_ip_block(self):
+    rule = self.open_rule("10.0.0.0/8", extra=", except: [10.1.0.0/16]")
+    def client(host):
+      return deploy("web", container=f"args: ['https://{host}/a']")
+    self.clean(client("10.2.0.1"), self.egress(rule))
+    for host in ("10.1.0.1", "192.0.2.1", "[2001:db8::1]"):
+      self.finds("netpol-egress", client(host), self.egress(rule))
+    for host in ("127.0.0.2", "0.0.0.0", "[::1]", "[::]", "localhost"):
+      self.clean(client(host), self.egress(rule))
+
+  def test_run_time_host_resolved_from_literal_env(self):
+    for ref in ("${HOST}", "$(HOST)"):
+      env = "env: [{name: HOST, value: api}]\nargs: ['http://" + ref + ":80']"
+      self.finds("netpol-ingress", deploy("web", container=env), deploy(), service(),
+                 self.ingress(source="nobody"))
+
+  def test_run_time_host_is_not_checked(self):
+    for host in ("${HOST}", "$(POD_IP)", "$HOST", "${HOST:-x}"):
+      self.skips(deploy("web", container=f"args: ['http://{host}:80']"))
+    self.skips(deploy("web", container="args: ['http://api:${PORT}']"))
+    self.clean(deploy("web", container="args: ['s3://${BUCKET}/x']"))
+
+  def test_policy_types_default(self):
+    client = deploy("web", container="args: ['https://192.0.2.1']")
+    for spec in ("podSelector: {}\negress: []", "podSelector: {}\npolicyTypes: []\negress: []"):
+      self.clean(client, netpol("p", spec))
+    self.finds("netpol-egress", client, netpol("p", "podSelector: {}\npolicyTypes: [Egress]"))
+    server = deploy("web", container="args: ['http://api:80']")
+    self.finds("netpol-ingress", server, deploy(), service(),
+               netpol("p", "podSelector: {matchLabels: {app: api}}\npolicyTypes: []"))
 
   def test_selector_and_ports(self):
     self.finds("netpol-selector", deploy(), netpol("p", "podSelector: {matchLabels: {app: no}}"))
@@ -379,7 +441,7 @@ class Policies(Base):
 
   def test_ip_block_over_pods_is_not_guessed(self):
     rule = "- to: [{ipBlock: {cidr: 10.0.0.0/8}}]\n  ports: [{port: 8080}]"
-    self.cannot(self.client, deploy(), service(), self.egress(self.dns + "\n" + rule))
+    self.skips(self.client, deploy(), service(), self.egress(self.dns + "\n" + rule))
 
 
 class Shipped(unittest.TestCase):
@@ -397,10 +459,52 @@ class Shipped(unittest.TestCase):
     self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
     self.assertIn("NOT CHECKED: no kubectl", result.stderr)
 
+  def test_nothing_in_the_shipped_stack_is_left_unchecked(self):
+    self.assertNotRegex(self.run_shipped().stderr, r"NOT CHECKED: \w+/")
+
+  def test_kustomization_comments_and_missing_files(self):
+    with tempfile.TemporaryDirectory() as temp:
+      directory = Path(temp)
+      (directory / "kustomization.yaml").write_text("resources:\n  - a.yaml  # why\n")
+      self.assertEqual([p.name for p in check_manifests.source_files(directory)], ["a.yaml"])
+    shim = check_manifests.concatenate_shim(["gone.yaml"])
+    with tempfile.TemporaryDirectory() as temp:
+      (Path(temp) / "base").mkdir()
+      (Path(temp) / "overlay").mkdir()
+      done = subprocess.run(["bash", "-c", shim, "kubectl", "kustomize", f"{temp}/overlay"],
+                            capture_output=True)
+      self.assertNotEqual(done.returncode, 0)
+
   def test_bridge_rewrite_without_kubectl_is_an_endpointslice(self):
     text = check_manifests.render(["--namespace", "default", "--bridge-host", "192.0.2.10"])
     self.assertIn("kind: EndpointSlice", text)
     self.assertNotIn("type: ExternalName", text)
+
+
+class Fields(Base):
+  def test_misspelled_fields(self):
+    for text in (deploy(container="readinessProb: {}"),
+                 deploy(container="ports: [{containerPort: 1, port: 1}]"),
+                 deploy(container="env: [{name: A, valueform: {}}]"),
+                 deploy(pod="imagePullSecret: []"), deploy(spec="replica: 1"),
+                 deploy(container="readinessProbe: {httpGet: {port: 1, pat: /}}"),
+                 service(spec="selector: {app: api}\nports: [{port: 1, targetport: 1}]"),
+                 obj("Secret", "s", "stringdata: {k: v}"),
+                 netpol("p", "podSelector: {}\negresses: []")):
+      with self.subTest(text=text):
+        self.cannot(text)
+
+  def test_real_fields_are_accepted(self):
+    self.clean(deploy(pod="terminationGracePeriodSeconds: 1\ntolerations: [{key: a}]",
+                      container="imagePullPolicy: Always\nresources: {limits: {cpu: 1}}\n"
+                                "lifecycle: {preStop: {sleep: {seconds: 1}}}"))
+
+  def test_service_account_secrets(self):
+    self.finds("missing-reference", obj("ServiceAccount", "a", "imagePullSecrets: [{name: x}]"))
+
+  def test_kinds_without_rules_are_refused(self):
+    for kind, api in (("RoleBinding", "rbac.authorization.k8s.io/v1"), ("Endpoints", "v1")):
+      self.cannot(obj(kind, "r", api=api))
 
 
 class Sets(Base):

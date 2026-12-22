@@ -6,8 +6,6 @@ import re
 from manifest_model import Pod, Unsupported, data_of, matches, only
 
 PROBES = ("livenessProbe", "readinessProbe", "startupProbe")
-PROBE_TIMING = ("initialDelaySeconds", "periodSeconds", "timeoutSeconds", "successThreshold",
-                "failureThreshold", "terminationGracePeriodSeconds")
 VOLUMES = ("emptyDir", "hostPath", "downwardAPI", "nfs", "csi", "ephemeral",
            "persistentVolumeClaim", "secret", "configMap", "projected")
 # What every namespace of every cluster has without the set declaring it.
@@ -102,7 +100,6 @@ def check_references(result, pod):
           ref = source[field]
           reference(result, obj, kind, ref["name"], ref["key"], ref.get("optional", False))
     for env_from in container.get("envFrom") or []:
-      only(env_from, ("prefix", "secretRef", "configMapRef"), "envFrom")
       for field, kind in (("secretRef", "Secret"), ("configMapRef", "ConfigMap")):
         if field in env_from:
           ref = env_from[field]
@@ -120,7 +117,6 @@ def check_probes(result, pod):
         result.report("probe-port", pod.owner,
                       f"{where} is not allowed on an init container that is not a sidecar")
         continue
-      only(probe, PROBE_TIMING + ("httpGet", "tcpSocket", "grpc", "exec"), where)
       handlers = [h for h in ("httpGet", "tcpSocket", "grpc", "exec") if h in probe]
       if len(handlers) != 1:
         raise Unsupported(f"{where} needs exactly one handler, has {handlers}")
@@ -190,7 +186,6 @@ def check_rollout(result, pod):
   if kind != "RollingUpdate":
     raise Unsupported(f"strategy type {kind}")
   rolling = strategy.get("rollingUpdate") or {}
-  only(rolling, ("maxSurge", "maxUnavailable"), "rollingUpdate")
   surge = rolling.get("maxSurge")
   surge = "25%" if surge is None else surge
   if isinstance(surge, str) and re.fullmatch(r"\d+%", surge):
@@ -220,22 +215,6 @@ def check_service_account(result, obj):
   for field in ("secrets", "imagePullSecrets"):
     for ref in obj.data.get(field) or []:
       reference(result, obj, "Secret", ref["name"])
-
-
-def check_binding(result, obj):
-  role = obj.data["roleRef"]
-  if role["kind"] == "Role":
-    reference(result, obj, "Role", role["name"])
-  elif role["kind"] != "ClusterRole":
-    raise Unsupported(f"roleRef kind {role['kind']}")
-  # ClusterRoles may be the cluster's own (view, edit ...): their existence is not knowable.
-  for subject in obj.data.get("subjects") or []:
-    if subject["kind"] == "ServiceAccount":
-      namespace = subject.get("namespace") or obj.namespace
-      name = subject["name"]
-      if name != "default" and not result.get("ServiceAccount", namespace, name):
-        result.report("missing-reference", obj,
-                      f"ServiceAccount {name} is not declared in namespace {namespace}")
 
 
 def slices_of(result, service):
@@ -290,11 +269,10 @@ def check_service(result, obj):
 
 
 def check_backends(result, obj, ports):
-  """A Service without a selector routes only to what EndpointSlices or Endpoints list."""
+  """A Service without a selector routes only to what its EndpointSlices list."""
   slices = slices_of(result, obj)
   if not slices:
-    if not result.get("Endpoints", obj.namespace, obj.name):
-      result.report("endpointslice", obj, "no selector and no EndpointSlice for it")
+    result.report("endpointslice", obj, "no selector and no EndpointSlice for it")
     return
   # kube-proxy pairs Service and slice ports by name, not by number.
   offered = {(p.get("name") or "", p.get("protocol", "TCP"))

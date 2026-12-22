@@ -1,17 +1,21 @@
 """The part of YAML that Kubernetes manifests use, stdlib only (D67).
 
 Anything outside it (anchors, aliases, tags, multi-line plain or quoted scalars, multi-line
-flow collections) raises YamlError, so a manifest is never half-read. Booleans follow the
-YAML 1.1 words that kubectl accepts.
+flow collections, document end markers, block indentation indicators, duplicate keys) raises
+YamlError, so a manifest is never half-read. Scalars are read as `kubectl` reads them (YAML
+1.1 booleans, 0755 octal) or refused where YAML versions disagree.
 """
 import json
 import re
 
-_BOOLS = {word: value for value, words in ((True, "true yes on"), (False, "false no off"))
+_BOOLS = {word: value for value, words in ((True, "true yes on y"), (False, "false no off n"))
           for base in words.split() for word in (base, base.title(), base.upper())}
 _NULLS = {"", "~", "null", "Null", "NULL"}
 _KEY = re.compile(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'\[\]{}#&*!|>%@`-][^#]*?|-[^\s#][^#]*?)"""
                   r":(?:\s+(.*))?$")
+# Numbers to some parser: exponents, leading zeros, 0o/0b, digit separators, signs, inf, nan.
+_AMBIGUOUS = re.compile(r"[-+]?(0[box][0-9a-fA-F_]+|(\d[\d_]*(\.[\d_]*)?|\.\d+)([eE][-+]?\d+)?"
+                        r"|\.(inf|Inf|INF)|\.(nan|NaN|NAN))")
 _BLOCK = re.compile(r"^([|>])([+-]?)\s*(?:#.*)?$")
 
 
@@ -53,15 +57,24 @@ def _plain(text):
     return None
   if text in _BOOLS:
     return _BOOLS[text]
-  if re.fullmatch(r"[-+]?(0|[1-9]\d*)", text):
+  if re.fullmatch(r"-?(0|[1-9]\d*)", text):
     return int(text)
   if re.fullmatch(r"0[0-7]+", text):
     return int(text, 8)
   if re.fullmatch(r"0x[0-9a-fA-F]+", text):
     return int(text, 16)
-  if re.fullmatch(r"[-+]?(\d+\.\d*|\.\d+)([eE][-+]?\d+)?", text):
+  if re.fullmatch(r"-?(\d+\.\d+|\.\d+)", text):
     return float(text)
+  if _AMBIGUOUS.fullmatch(text):
+    raise YamlError(f"ambiguous number, quote it or write it in decimal: {text}")
   return text
+
+
+def _key(word):
+  """An unquoted key that is not read as a string (on:, null:, 08:) would be renamed."""
+  if not isinstance(_plain(word), (str, int)) or isinstance(_plain(word), bool):
+    raise YamlError(f"ambiguous key, quote it: {word}")
+  return word
 
 
 def _quoted(text, i):
@@ -96,7 +109,10 @@ def _flow(text, i, stop):
         i += 1
       if i < len(text) and text[i] == close:
         return result, i + 1
+      start = i
       value, i = _flow(text, i, ",]}" if char == "[" else ",}:")
+      if char == "{" and text[start] not in "\"'[{":
+        value = _key(text[start:i].strip())
       if char == "[":
         result.append(value)
       else:
@@ -195,7 +211,7 @@ class _Document:
       if not match:
         raise YamlError(f"unsupported YAML line: {head[1]!r}")
       key, rest = match[1], (match[2] or "").strip()
-      key = _quoted(key, 0)[0] if key[0] in "\"'" else key
+      key = _quoted(key, 0)[0] if key[0] in "\"'" else _key(key)
       if key == "<<" or key.startswith("? "):
         raise YamlError(f"unsupported YAML key: {key}")
       if key in result:
@@ -225,6 +241,8 @@ class _Document:
       raise YamlError("bad indentation in block scalar")
     text = "\n".join(line[width:] for line in body)
     stripped = text.rstrip("\n")
+    if style == ">" and re.search(r"(?m)^([ \t]|$)", stripped):
+      raise YamlError("folded block with blank or more-indented lines; use a literal block")
     if style == ">":
       stripped = re.sub(r"(?<=[^\n])\n(?=[^\n \t])", " ", stripped)
     if chomp == "-" or not stripped:

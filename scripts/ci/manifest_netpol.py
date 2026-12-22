@@ -7,7 +7,8 @@ from manifest_rules import slices_of
 
 DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443, "redis": 6379,
                  "postgres": 5432, "postgresql": 5432, "mysql": 3306, "amqp": 5672}
-URL = re.compile(r"\b([a-z][a-z0-9+.-]*)://([^\s'\"`/?#,;|<>()\\]+)", re.I)
+URL = re.compile(r"\b([a-z][a-z0-9+.-]*)://((?:\$\([^)\s]*\)|[^\s'\"`/?#,;|<>()\\])+)", re.I)
+VARIABLE = re.compile(r"\$(?:\(([A-Za-z_][A-Za-z0-9_.-]*)\)|\{([A-Za-z_][A-Za-z0-9_]*)\})")
 # Convention of every cluster DNS add-on, k3s included.
 DNS_LABELS = {"k8s-app": "kube-dns"}
 
@@ -18,27 +19,25 @@ def policies(result):
 
 def types_of(policy):
   declared = policy.spec.get("policyTypes")
-  if declared is None:
-    return ["Ingress"] + (["Egress"] if "egress" in policy.spec else [])
+  # SetDefaults_NetworkPolicy (pkg/apis/networking/v1/defaults.go) goes by length: an empty
+  # policyTypes is defaulted, and an empty `egress: []` adds no Egress.
+  if not declared:
+    return ["Ingress"] + (["Egress"] if policy.spec.get("egress") else [])
   only(declared, ("Ingress", "Egress"), "policyTypes")
   return declared
 
 
 def check_policy(result, obj):
-  only(obj.spec, ("podSelector", "policyTypes", "ingress", "egress"), "NetworkPolicy spec")
   types_of(obj)
   selector = obj.spec.get("podSelector") or {}
   selected = [p for p in result.pods
               if p.namespace == obj.namespace and matches(selector, p.labels)]
   for direction, peer_key in (("ingress", "from"), ("egress", "to")):
     for rule in obj.spec.get(direction) or []:
-      only(rule, (peer_key, "ports"), f"{direction} rule")
       for peer in rule.get(peer_key) or []:
-        only(peer, ("podSelector", "namespaceSelector", "ipBlock"), f"{direction} peer")
         matches(peer.get("podSelector"), {})
         matches(peer.get("namespaceSelector"), {})
       for port in rule.get("ports") or []:
-        only(port, ("port", "protocol", "endPort"), f"{direction} port")
         if isinstance(port.get("port"), str) and not re.search("[a-z]", port["port"]):
           result.report("port-type", obj, f"port {port['port']!r} is a quoted number")
   if selector and not selected:
@@ -77,13 +76,17 @@ def port_allowed(rule, number, protocol, pod):
   return False
 
 
+def network(cidr):
+  return ipaddress.ip_network(cidr, strict=False)
+
+
 def block_contains(block, address):
-  inside = address in ipaddress.ip_network(block["cidr"])
-  return inside and not any(address in ipaddress.ip_network(c) for c in block.get("except") or [])
+  inside = address in network(block["cidr"])
+  return inside and not any(address in network(c) for c in block.get("except") or [])
 
 
 def any_address(block):
-  return ipaddress.ip_network(block["cidr"]).prefixlen == 0 and not block.get("except")
+  return network(block["cidr"]).prefixlen == 0 and not block.get("except")
 
 
 def namespace_matches(result, selector, namespace):
@@ -137,35 +140,38 @@ def decide(result, pod, direction, number, protocol, target, peer_matches):
 def require(result, pod, direction, number, protocol, target, peer_matches, rule, what):
   allowed, policy = decide(result, pod, direction, number, protocol, target, peer_matches)
   if allowed is None:
-    raise Unsupported(f"cannot tell whether {policy} {direction.lower()} allows {what}")
-  if not allowed:
+    result.skip(pod.owner, f"cannot tell whether {policy} {direction.lower()} allows {what}")
+  elif not allowed:
     result.report(rule, policy, f"{direction.lower()} blocks {what}")
 
 
 def texts(result, pod):
   """Every env value and argument a container of the pod starts with."""
   for container in pod.all_containers:
-    env = {}
-    for item in container.get("env") or []:
-      if "value" in item:
-        env[item["name"]] = str(item["value"])
-      for field, kind in (("configMapKeyRef", "ConfigMap"), ("secretKeyRef", "Secret")):
-        ref = (item.get("valueFrom") or {}).get(field)
-        source = ref and result.get(kind, pod.namespace, ref["name"])
-        if source:
-          env[item["name"]] = data_of(source).get(ref["key"]) or ""
+    declared = {}
     for env_from in container.get("envFrom") or []:
       for field, kind in (("configMapRef", "ConfigMap"), ("secretRef", "Secret")):
         ref = env_from.get(field)
         source = ref and result.get(kind, pod.namespace, ref["name"])
         if source:
           for key, value in data_of(source).items():
-            env.setdefault(env_from.get("prefix", "") + key, value or "")
+            declared[env_from.get("prefix", "") + key] = value or ""
+    for item in container.get("env") or []:
+      if "value" in item:
+        declared[item["name"]] = str(item["value"])
+      for field, kind in (("configMapKeyRef", "ConfigMap"), ("secretKeyRef", "Secret")):
+        ref = (item.get("valueFrom") or {}).get(field)
+        source = ref and result.get(kind, pod.namespace, ref["name"])
+        if source:
+          declared[item["name"]] = data_of(source).get(ref["key"]) or ""
 
-    def expand(text, values=env):
-      return re.sub(r"\$\(([A-Za-z_][A-Za-z0-9_.-]*)\)",
-                    lambda m: values.get(m[1], m[0]), str(text))
+    env = {}
 
+    def expand(text):
+      return VARIABLE.sub(lambda m: env.get(m[1] or m[2], m[0]), str(text))
+
+    for name, value in declared.items():
+      env[name] = expand(value)
     argv = (container.get("command") or []) + (container.get("args") or [])
     for value in list(env.values()) + argv:
       # A commented-out line of a startup script connects nowhere.
@@ -190,6 +196,25 @@ def cluster_name(result, host, namespace):
   return None
 
 
+def address_of(result, pod, scheme, authority):
+  """(host, port) of a URL authority, or None when it names nothing to connect to."""
+  authority = authority.rsplit("@", 1)[-1].rstrip(".:")
+  if authority.startswith("["):
+    host, _, port = authority[1:].partition("]")
+    port = port[1:]
+  else:
+    host, _, port = authority.partition(":")
+  port = port or DEFAULT_PORTS.get(scheme.lower())
+  if not host or port is None:
+    return None  # s3://bucket and the like name no host to connect to
+  if any(mark in f"{host}:{port}" for mark in "${%"):
+    result.skip(pod.owner, f"the address in {scheme}://{authority} is filled in at run time")
+    return None
+  if not str(port).isdigit():
+    raise Unsupported(f"cannot read the port in {scheme}://{authority}")
+  return host.lower().rstrip("."), int(port)
+
+
 def references(result, pod):
   """(host, port) pairs the pod is configured to connect to."""
   names = []
@@ -203,29 +228,19 @@ def references(result, pod):
   found = []
   for text in texts(result, pod):
     for scheme, authority in URL.findall(text):
-      authority = authority.rsplit("@", 1)[-1].rstrip(".:")
-      if not authority or authority.startswith("["):
-        continue
-      host, _, port = authority.partition(":")
-      port = port or DEFAULT_PORTS.get(scheme.lower())
-      if port is None:
-        continue  # s3://bucket and the like name no host to connect to
-      if "$" in host or "{" in host or not str(port).isdigit():
-        raise Unsupported(f"cannot read the address in {scheme}://{authority}")
-      found.append((host.lower().rstrip("."), int(port)))
+      address = address_of(result, pod, scheme, authority)
+      if address:
+        found.append(address)
     if bare:
       found += [(m[1], int(m[2])) for m in bare.finditer(URL.sub(" ", text))]
   return sorted(set(found))
 
 
-def is_local(host):
-  if host == "localhost":
-    return True
+def literal_address(host):
   try:
-    ipaddress.ip_address(host)
-    return True
+    return ipaddress.ip_address(host)
   except ValueError:
-    return False
+    return None
 
 
 def require_dns(result, pod):
@@ -244,11 +259,17 @@ def require_dns(result, pod):
           f"DNS lookups of {pod.owner}")
 
 
-def require_external(result, pod, host, port):
-  """Outside the cluster only the port and the existence of an open peer are knowable."""
+def require_external(result, pod, port, what):
+  """A name outside the set: any open rule admits it, no rule with the port blocks it."""
   require(result, pod, "Egress", port, "TCP", None,
-          lambda peer, policy: "ipBlock" in peer, "netpol-egress",
-          f"{pod.owner} -> {host} port {port}")
+          lambda peer, policy: True if "ipBlock" in peer and any_address(peer["ipBlock"]) else None,
+          "netpol-egress", what)
+
+
+def require_address(result, pod, address, port, what):
+  require(result, pod, "Egress", port, "TCP", None,
+          lambda peer, policy: "ipBlock" in peer and block_contains(peer["ipBlock"], address),
+          "netpol-egress", what)
 
 
 def require_service(result, pod, service, host, port):
@@ -256,8 +277,7 @@ def require_service(result, pod, service, host, port):
   spec = service.spec
   what = f"{client} -> {host} port {port}"
   if spec.get("type") == "ExternalName":
-    require(result, pod, "Egress", port, "TCP", None,
-            lambda peer, policy: None if "ipBlock" in peer else False, "netpol-egress", what)
+    require_external(result, pod, port, what)
     return
   headless = spec.get("clusterIP") == "None"
   entry = next((p for p in spec.get("ports") or [] if p["port"] == port), None)
@@ -271,10 +291,7 @@ def require_service(result, pod, service, host, port):
         if entry and (backend.get("name") or "") != (entry.get("name") or ""):
           continue
         for address in (a for e in part.data["endpoints"] for a in e["addresses"]):
-          address = ipaddress.ip_address(address)
-          require(result, pod, "Egress", backend["port"], "TCP", None,
-                  lambda peer, policy: "ipBlock" in peer
-                  and block_contains(peer["ipBlock"], address), "netpol-egress", what)
+          require_address(result, pod, ipaddress.ip_address(address), backend["port"], what)
     return
   for server in result.pods:
     if server.namespace != service.namespace or server.owner is client:
@@ -294,14 +311,24 @@ def require_service(result, pod, service, host, port):
 
 def check_traffic(result, pod):
   for host, port in references(result, pod):
-    if is_local(host):
+    what = f"{pod.owner} -> {host} port {port}"
+    address = literal_address(host)
+    # Only loopback and the unspecified address are the pod itself.
+    if host == "localhost" or (address and (address.is_loopback or address.is_unspecified)):
+      continue
+    if address:
+      service = next((s for s in result.of("Service") if s.spec.get("clusterIP") == host), None)
+      if service:
+        require_service(result, pod, service, host, port)
+      else:
+        require_address(result, pod, address, port, what)
       continue
     require_dns(result, pod)
     name = cluster_name(result, host, pod.namespace)
     if name == ("kubernetes", "default"):
       continue  # the API server Service exists in every cluster
     if name is None:
-      require_external(result, pod, host, port)
+      require_external(result, pod, port, what)
       continue
     service = result.get("Service", name[1], name[0])
     if service is None:

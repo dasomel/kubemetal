@@ -6,15 +6,14 @@ WORKLOADS = ("Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Replicatio
 # A kind outside this table may carry references nothing here follows, so it is an error.
 API_VERSIONS = {
   "v1": ("Pod", "Service", "Secret", "ConfigMap", "PersistentVolumeClaim", "ServiceAccount",
-         "Namespace", "Endpoints", "ReplicationController"),
+         "Namespace", "ReplicationController"),
   "apps/v1": ("Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"),
   "batch/v1": ("Job", "CronJob"),
   "networking.k8s.io/v1": ("NetworkPolicy",),
   "discovery.k8s.io/v1": ("EndpointSlice",),
   "storage.k8s.io/v1": ("StorageClass",),
-  "rbac.authorization.k8s.io/v1": ("Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding"),
 }
-CLUSTER_SCOPED = ("Namespace", "StorageClass", "ClusterRole", "ClusterRoleBinding")
+CLUSTER_SCOPED = ("Namespace", "StorageClass")
 
 
 class Unsupported(ValueError):
@@ -130,12 +129,19 @@ class Set:
     self.pods = []
     self.findings = []
     self.errors = []
+    self.notes = []
     self.index = {}
 
   def report(self, rule, obj, message):
     line = f"{rule} {obj}: {message}"
     if line not in self.findings:
       self.findings.append(line)
+
+  def skip(self, where, reason):
+    """The answer depends on something outside the set: said out loud, not a failure."""
+    line = f"NOT CHECKED: {where}: {reason}"
+    if line not in self.notes:
+      self.notes.append(line)
 
   def cannot(self, where, problem):
     if isinstance(problem, Unsupported):

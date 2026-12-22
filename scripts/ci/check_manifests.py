@@ -8,6 +8,7 @@ Findings print as `RULE Kind/name: message`. Exit 1: findings. Exit 2: input the
 cannot interpret, which is never a pass. Standard library only, no cluster, no network.
 """
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from pathlib import Path
 
 import manifest_netpol
 import manifest_rules
+from manifest_fields import check_fields
 from manifest_model import WORKLOADS, Set, objects_of
 from manifest_yaml import YamlError, load_all
 
@@ -27,18 +29,21 @@ RENDERS = {
                       "--storage-class", "example-sc",
                       "--image-registry", "registry.example.invalid"],
 }
-# Stands in for `kubectl kustomize` so render.sh's own bridge rewrite still runs.
-CONCATENATE = """#!/bin/bash
+
+def concatenate_shim(names):
+  """Stands in for `kubectl kustomize` so render.sh's own bridge rewrite still runs."""
+  files = " ".join(shlex.quote(name) for name in names)
+  return f"""#!/bin/bash
 [ "$1" = kustomize ] || exit 64
-base="$2/../base"
-sed -n 's/^  - \\([^ ]*\\.yaml\\)$/\\1/p' "$base/kustomization.yaml" | while read -r f; do
-  cat "$base/$f"; printf '\\n---\\n'
+for f in {files}; do
+  cat "$2/../base/$f" || exit 66
+  printf '\\n---\\n'
 done
 """
 
 
 def check(sources):
-  """(findings, errors) for [(name, yaml text)] taken as one set."""
+  """(findings, errors, notes) for [(name, yaml text)] taken as one set."""
   result = Set()
   for name, text in sources:
     try:
@@ -50,13 +55,13 @@ def check(sources):
   if not result.objects and not result.errors:
     result.errors.append("no objects to check")
   for obj in result.objects:
+    result.guard(obj, lambda _, o: check_fields(o.data, o.kind), obj)
+  for obj in result.objects:
     if obj.kind in WORKLOADS:
       result.guard(obj, manifest_rules.check_workload, obj)
   rules = {"Service": manifest_rules.check_service,
            "EndpointSlice": manifest_rules.check_slice,
            "ServiceAccount": manifest_rules.check_service_account,
-           "RoleBinding": manifest_rules.check_binding,
-           "ClusterRoleBinding": manifest_rules.check_binding,
            "NetworkPolicy": manifest_netpol.check_policy}
   for obj in result.objects:
     if obj.kind in rules:
@@ -65,7 +70,7 @@ def check(sources):
   if not result.errors:
     for pod in result.pods:
       result.guard(pod.owner, manifest_netpol.check_traffic, pod)
-  return result.findings, result.errors
+  return result.findings, result.errors, result.notes
 
 
 def source_files(directory=K8S):
@@ -82,7 +87,7 @@ def render(arguments, path=None):
     env = dict(os.environ, KUBECONFIG=str(Path(temp) / "kubeconfig"))
     if path is None:
       shim = Path(temp) / "kubectl"
-      shim.write_text(CONCATENATE)
+      shim.write_text(concatenate_shim([f.name for f in source_files()]))
       shim.chmod(0o755)
       env["PATH"] = f"{temp}{os.pathsep}{env['PATH']}"
     done = subprocess.run(["bash", str(K8S / "render.sh"), *arguments], env=env,
@@ -112,12 +117,14 @@ def main(paths):
   try:
     sets = ([(None, [(p, Path(p).read_text()) for p in paths])] if paths else shipped_sets())
     for label, sources in sets:
-      found, failed = check(sources)
+      found, failed, notes = check(sources)
       prefix = f"{label}: " if label else ""
       for line in found:
         print(line)
         if label:
           print(f"  ^ in {label}", file=sys.stderr)
+      for note in notes:
+        print(note, file=sys.stderr)
       findings += found
       errors += [prefix + e for e in failed]
   except Exception as problem:  # a crash would exit 1 and read as a finding
