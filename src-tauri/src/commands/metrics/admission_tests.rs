@@ -55,6 +55,18 @@ async fn benchmark_rejects_poisoned_serving_slot() {
 }
 
 #[tokio::test]
+async fn benchmark_is_refused_while_a_serving_revert_holds_the_slot_empty() {
+    let state = MlxState::default();
+    let _revert = state.claim_serving_lifecycle().unwrap();
+
+    let error = check_gpu_benchmark_admission(&state, &GuardrailState::default())
+        .await
+        .unwrap_err();
+    assert!(error.contains("start, stop or revert"), "{error}");
+    assert!(!state.is_benchmark_active());
+}
+
+#[tokio::test]
 async fn benchmark_checks_training_before_resource_admission_without_mutating_slots() {
     let state = MlxState::default();
     *state.training.lock().unwrap() = Some(TrainingStatus {

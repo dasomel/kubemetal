@@ -1,8 +1,22 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { confirm } from '../../lib/dialog';
-import { Rocket, Loader2, Play, Square, ArrowUpRight, AlertTriangle, RotateCcw } from 'lucide-react';
-import type { LocalModel, MlxServingState, MlxRuntime, ServingStatus } from '../../types/ipc';
+import { Rocket, Loader2, Play, Square, ArrowUpRight, AlertTriangle, RotateCcw, History } from 'lucide-react';
+import type {
+  LocalModel,
+  MlxServingState,
+  MlxRuntime,
+  ServingConfigHistoryEntry,
+  ServingStatus,
+} from '../../types/ipc';
+import {
+  confirmAndRevertEntry,
+  filterHistoryByFamily,
+  findPreviousVerifiedEntry,
+  matchesMlxServing,
+  sameConfigIgnoringPort,
+  type RevertHistoryEntry,
+} from '../../hooks/useServingRollback';
 import { ModelChatPlayground } from './ModelChatPlayground';
 import { useTranslation } from '../../i18n/i18nContext';
 import { openEndpoint } from '../../lib/openEndpoint';
@@ -26,8 +40,12 @@ interface MlxServingCardProps {
   vlmAvailable: boolean;
   onStop: () => void;
   lastKnownGoodServing?: ServingStatus | null;
+  servingHistory?: ServingConfigHistoryEntry[];
+  historyError?: string | null;
   reverting?: boolean;
+  revertingEntryId?: string | null;
   onRevert?: () => Promise<void> | void;
+  onRevertHistoryEntry?: RevertHistoryEntry;
 }
 
 const inputClass =
@@ -46,8 +64,12 @@ export const MlxServingCard: React.FC<MlxServingCardProps> = ({
   onStop,
   vlmAvailable,
   lastKnownGoodServing,
+  servingHistory = [],
+  historyError = null,
   reverting = false,
+  revertingEntryId = null,
   onRevert,
+  onRevertHistoryEntry,
 }) => {
   const { t } = useTranslation();
   const [modelPath, setModelPath] = useState('');
@@ -94,17 +116,63 @@ export const MlxServingCard: React.FC<MlxServingCardProps> = ({
     onStart(modelPath, adapterPath || undefined, port, runtime);
   };
 
+  const mlxHistory = filterHistoryByFamily(servingHistory, 'mlx');
+  const previousMlxEntry = findPreviousVerifiedEntry(mlxHistory, 'mlx', serving);
+  // The in-memory last-known-good still works when the history file is unreadable or empty.
+  const fallbackServing =
+    !previousMlxEntry &&
+    onRevert &&
+    lastKnownGoodServing &&
+    !(serving && sameConfigIgnoringPort(lastKnownGoodServing, serving))
+      ? lastKnownGoodServing
+      : null;
+  const revertTarget = previousMlxEntry?.mlx ?? fallbackServing;
+
+  const handleRevertHistoryEntry = async (entry: ServingConfigHistoryEntry) => {
+    if (!onRevertHistoryEntry || !entry.mlx || reverting || starting || stopping) return;
+    const snap = entry.mlx;
+    try {
+      await confirmAndRevertEntry({
+        entry,
+        inFlightRef: revertInFlightRef,
+        confirmFn: confirm,
+        confirmTitle: t('mlx.serving.revertDialogTitle'),
+        confirmMessage: t('mlx.serving.history.confirmMlxMsg', {
+          startedAt: entry.started_at,
+          model: snap.model_path,
+          adapter: snap.adapter_path || t('mlx.serving.noAdapter'),
+          port: snap.port,
+          runtime: snap.runtime,
+          status: entry.health_verified
+            ? t('mlx.serving.history.verified')
+            : t('mlx.serving.history.unverified'),
+        }),
+        unverifiedWarningTitle: t('mlx.serving.history.unverifiedWarningTitle'),
+        unverifiedWarningMessage: t('mlx.serving.history.unverifiedWarningMsg', {
+          startedAt: entry.started_at,
+        }),
+        onProceed: onRevertHistoryEntry,
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
   const handleRevert = async () => {
-    if (!lastKnownGoodServing || reverting || !onRevert || revertInFlightRef.current) return;
+    if (previousMlxEntry) {
+      await handleRevertHistoryEntry(previousMlxEntry);
+      return;
+    }
+    if (!fallbackServing || reverting || !onRevert || revertInFlightRef.current) return;
     // 다이얼로그를 열기 전에 동기적으로 세워둔다 — 확인창이 떠 있는 동안 들어오는 두 번째
     // 클릭도 여기서 막힌다.
     revertInFlightRef.current = true;
     try {
       const confirmed = await confirm(
         t('mlx.serving.confirmRevertMsg', {
-          model: lastKnownGoodServing.model_path,
-          adapter: lastKnownGoodServing.adapter_path || t('mlx.serving.noAdapter'),
-          port: lastKnownGoodServing.port,
+          model: fallbackServing.model_path,
+          adapter: fallbackServing.adapter_path || t('mlx.serving.noAdapter'),
+          port: fallbackServing.port,
         }),
         {
           title: t('mlx.serving.revertDialogTitle'),
@@ -239,7 +307,7 @@ export const MlxServingCard: React.FC<MlxServingCardProps> = ({
             <button
               type="button"
               onClick={onStop}
-              disabled={stopping}
+              disabled={stopping || reverting}
               className="py-2.5 px-4 bg-dangerStrong hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-inverse text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >
               {stopping ? <Loader2 className="w-4 h-4 animate-spin" /> : <Square className="w-4 h-4" />}
@@ -248,7 +316,7 @@ export const MlxServingCard: React.FC<MlxServingCardProps> = ({
           ) : (
             <button
               type="submit"
-              disabled={starting || !modelPath}
+              disabled={starting || reverting || !modelPath}
               className="py-2.5 px-4 bg-primaryStrong hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-inverse text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >
               {starting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
@@ -256,27 +324,102 @@ export const MlxServingCard: React.FC<MlxServingCardProps> = ({
             </button>
           )}
 
-          {onRevert && (
+          {(onRevertHistoryEntry || onRevert) && (
             <button
               type="button"
               onClick={handleRevert}
-              disabled={!lastKnownGoodServing || reverting || starting || stopping}
+              disabled={!revertTarget || reverting || starting || stopping}
               title={
-                lastKnownGoodServing
+                revertTarget
                   ? t('mlx.serving.revertTooltip', {
-                      model: lastKnownGoodServing.model_path,
-                      adapter: lastKnownGoodServing.adapter_path || t('mlx.serving.noAdapter'),
+                      model: revertTarget.model_path,
+                      adapter: revertTarget.adapter_path || t('mlx.serving.noAdapter'),
                     })
-                  : t('mlx.serving.noLastKnownGood')
+                  : t('mlx.serving.history.noPreviousVerified')
               }
               className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-ink text-bodyStrong rounded-md transition-all flex items-center gap-1.5 border border-hairline/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >
               {reverting ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4 text-inkMuted" />}
-              <span>{t('mlx.serving.revertBtn')}</span>
+              <span>{t('mlx.serving.history.revertPreviousBtn')}</span>
             </button>
           )}
         </div>
       </form>
+
+      {(onRevertHistoryEntry || mlxHistory.length > 0 || historyError) && (
+        <div className="pt-4 border-t border-hairline/8 space-y-2.5 mb-4">
+          <div className="flex items-center gap-2">
+            <History className="w-3.5 h-3.5 text-inkMuted" />
+            <h3 className="text-caption font-semibold text-ink">{t('mlx.serving.history.title')}</h3>
+          </div>
+          {historyError ? (
+            <div role="alert" className="rounded-md bg-danger/10 px-3 py-2 text-caption text-danger break-all whitespace-pre-line">
+              {t('mlx.serving.history.loadFailed', { error: historyError })}
+            </div>
+          ) : mlxHistory.length === 0 ? (
+            <div className="rounded-lg bg-surfaceRaised px-3 py-2.5 text-caption text-inkFaint">
+              {t('mlx.serving.history.empty')}
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+              {mlxHistory.map((entry) => {
+                const snap = entry.mlx;
+                if (!snap) return null;
+                const isCurrent = matchesMlxServing(entry, serving);
+                const isEntryReverting = revertingEntryId === entry.id;
+                return (
+                  <div
+                    key={entry.id}
+                    className="rounded-lg bg-surfaceRaised p-2.5 border border-hairline/8 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-caption">
+                        <span className="font-mono text-inkFaint">{entry.started_at}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                            entry.health_verified
+                              ? 'bg-success/10 text-success'
+                              : 'bg-warning/10 text-warning'
+                          }`}
+                        >
+                          {entry.health_verified
+                            ? t('mlx.serving.history.verified')
+                            : t('mlx.serving.history.unverified')}
+                        </span>
+                        {isCurrent && (
+                          <span className="px-1.5 py-0.5 rounded text-[11px] bg-primary/10 text-primary">
+                            {t('mlx.serving.history.current')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-caption text-ink truncate" title={snap.model_path}>
+                        {snap.model_path}
+                        {snap.adapter_path ? ` · ${snap.adapter_path}` : ''}
+                        {` · :${snap.port} · ${snap.runtime}`}
+                      </div>
+                    </div>
+                    {onRevertHistoryEntry && (
+                      <button
+                        type="button"
+                        onClick={() => handleRevertHistoryEntry(entry)}
+                        disabled={reverting || starting || stopping || isCurrent}
+                        className="shrink-0 py-1.5 px-2.5 rounded-md bg-surface hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-ink text-caption font-medium border border-hairline/8 flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      >
+                        {isEntryReverting ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <RotateCcw className="w-3 h-3 text-inkMuted" />
+                        )}
+                        <span>{t('mlx.serving.history.revertEntryBtn')}</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {serving && (
         <div className="pt-4 border-t border-hairline/8 space-y-4 min-w-0 overflow-hidden">

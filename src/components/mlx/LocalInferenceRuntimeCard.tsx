@@ -1,18 +1,32 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { confirm } from '../../lib/dialog';
 import {
   Activity,
   Box,
   Database,
+  History,
   Loader2,
   Play,
   RefreshCw,
+  RotateCcw,
   Server,
   Square,
 } from 'lucide-react';
 import { useTranslation } from '../../i18n/i18nContext';
+import type {
+  LocalInferenceRuntimeKind,
+  RuntimeLaunchConfig,
+  ServingConfigHistoryEntry,
+} from '../../types/ipc';
+import {
+  confirmAndRevertEntry,
+  filterHistoryByFamily,
+  findPreviousVerifiedEntry,
+  type RevertHistoryEntry,
+} from '../../hooks/useServingRollback';
 
-type RuntimeKind = 'omlx' | 'mlx-lm';
+type RuntimeKind = LocalInferenceRuntimeKind;
 
 // `omlx serve --memory-guard` requires one of these values (bare `--memory-guard` fails
 // argparse — measured against installed oMLX 0.6.4). Keep in sync with
@@ -51,6 +65,8 @@ interface ManagedRuntimeProcess {
   pid: number;
   endpoint: string;
   running: boolean;
+  config: RuntimeLaunchConfig;
+  config_fingerprint: string;
 }
 
 interface LocalInferenceStatus {
@@ -130,7 +146,23 @@ const capabilityLabels: Array<[keyof RuntimeCapabilities, string]> = [
   ['mcp', 'mlx.inference.runtime.cap.mcp'],
 ];
 
-export const LocalInferenceRuntimeCard: React.FC = () => {
+export interface LocalInferenceRuntimeCardProps {
+  servingHistory?: ServingConfigHistoryEntry[];
+  historyError?: string | null;
+  reverting?: boolean;
+  revertingEntryId?: string | null;
+  onRevertHistoryEntry?: RevertHistoryEntry;
+  onRefreshHistory?: () => Promise<void> | void;
+}
+
+export const LocalInferenceRuntimeCard: React.FC<LocalInferenceRuntimeCardProps> = ({
+  servingHistory = [],
+  historyError = null,
+  reverting = false,
+  revertingEntryId = null,
+  onRevertHistoryEntry,
+  onRefreshHistory,
+}) => {
   const { t } = useTranslation();
   const [status, setStatus] = useState<LocalInferenceStatus>();
   const [live, setLive] = useState<RuntimeLiveStatus>();
@@ -148,6 +180,7 @@ export const LocalInferenceRuntimeCard: React.FC = () => {
   const [memoryGuardTier, setMemoryGuardTier] = useState<MemoryGuardTier>('balanced');
   const [modelTtl, setModelTtl] = useState<Record<string, string>>({});
   const [modelAlias, setModelAlias] = useState<Record<string, string>>({});
+  const revertInFlightRef = useRef(false);
 
   const endpoint = status?.managed_process?.endpoint ?? `http://127.0.0.1:${port}`;
   const omlx = useMemo(() => status?.runtimes.find((runtime) => runtime.runtime === 'omlx'), [status]);
@@ -209,7 +242,7 @@ export const LocalInferenceRuntimeCard: React.FC = () => {
     }
   };
 
-  const runtimeConfig = () => ({
+  const runtimeConfig = (): RuntimeLaunchConfig => ({
     runtime: 'omlx' as const,
     port,
     model_dir: modelDir || null,
@@ -221,14 +254,80 @@ export const LocalInferenceRuntimeCard: React.FC = () => {
     memory_guard_tier: memoryGuardTier,
   });
 
-  const start = () =>
-    run('start', () =>
-      invoke('start_local_inference_runtime', {
-        config: runtimeConfig(),
-      }),
-    );
+  const omlxHistory = filterHistoryByFamily(servingHistory, 'omlx');
+  const previousOmlxEntry = findPreviousVerifiedEntry(
+    omlxHistory,
+    'omlx',
+    status?.managed_process?.config,
+  );
 
-  const stop = () => run('stop', () => invoke('stop_local_inference_runtime'));
+  const syncFormFromOmlxConfig = (cfg: RuntimeLaunchConfig) => {
+    setPort(cfg.port);
+    setModelDir(cfg.model_dir ?? '');
+    setCacheEnabled(cfg.cache_enabled);
+    setSsdCacheDir(cfg.paged_ssd_cache_dir ?? '');
+    setSsdCacheSize(cfg.paged_ssd_cache_max_size ?? '');
+    setHotCacheSize(cfg.hot_cache_max_size ?? '');
+    setMaxConcurrency(cfg.max_concurrent_requests ?? 4);
+    if (
+      cfg.memory_guard_tier &&
+      (MEMORY_GUARD_TIERS as readonly string[]).includes(cfg.memory_guard_tier)
+    ) {
+      setMemoryGuardTier(cfg.memory_guard_tier as MemoryGuardTier);
+    }
+  };
+
+  const handleRevertOmlxEntry = async (entry: ServingConfigHistoryEntry) => {
+    if (!onRevertHistoryEntry || !entry.omlx || !!busy || reverting) return;
+    const cfg = entry.omlx;
+    const cacheLabel = cfg.cache_enabled
+      ? t('mlx.serving.history.omlxCacheOn', {
+          ssd: cfg.paged_ssd_cache_max_size || '—',
+          hot: cfg.hot_cache_max_size || '—',
+        })
+      : t('mlx.serving.history.omlxCacheOff');
+    try {
+      const reverted = await confirmAndRevertEntry({
+        entry,
+        inFlightRef: revertInFlightRef,
+        confirmFn: confirm,
+        confirmTitle: t('mlx.serving.revertDialogTitle'),
+        confirmMessage: t('mlx.serving.history.confirmOmlxMsg', {
+          startedAt: entry.started_at,
+          port: cfg.port,
+          modelDir: cfg.model_dir || '—',
+          memoryGuard: cfg.memory_guard_tier || '—',
+          cache: cacheLabel,
+          status: entry.health_verified
+            ? t('mlx.serving.history.verified')
+            : t('mlx.serving.history.unverified'),
+        }),
+        unverifiedWarningTitle: t('mlx.serving.history.unverifiedWarningTitle'),
+        unverifiedWarningMessage: t('mlx.serving.history.unverifiedWarningMsg', {
+          startedAt: entry.started_at,
+        }),
+        onProceed: onRevertHistoryEntry,
+      });
+      if (reverted) syncFormFromOmlxConfig(cfg);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const start = () =>
+    run('start', async () => {
+      await invoke('start_local_inference_runtime', {
+        config: runtimeConfig(),
+      });
+      await onRefreshHistory?.();
+    });
+
+  const stop = () =>
+    run('stop', async () => {
+      await invoke('stop_local_inference_runtime');
+      await onRefreshHistory?.();
+    });
 
   const restart = () =>
     run('restart', async () => {
@@ -236,6 +335,7 @@ export const LocalInferenceRuntimeCard: React.FC = () => {
         await invoke('stop_local_inference_runtime');
       }
       await invoke('start_local_inference_runtime', { config: runtimeConfig() });
+      await onRefreshHistory?.();
     });
 
   const modelAction = (model: RuntimeModel, action: 'load' | 'unload') =>
@@ -407,23 +507,116 @@ export const LocalInferenceRuntimeCard: React.FC = () => {
           </label>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {status?.managed_process ? (
             <>
-              <button className={`${buttonClass} bg-danger text-inverse`} onClick={stop} disabled={!!busy}>
+              <button className={`${buttonClass} bg-danger text-inverse`} onClick={stop} disabled={!!busy || reverting}>
                 {busy === 'stop' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3.5 h-3.5" />} {t('mlx.inference.runtime.stop')}
               </button>
-              <button className={`${buttonClass} bg-surfaceRaised text-ink`} onClick={restart} disabled={!!busy}>
+              <button className={`${buttonClass} bg-surfaceRaised text-ink`} onClick={restart} disabled={!!busy || reverting}>
                 {busy === 'restart' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} {t('mlx.inference.runtime.restart')}
               </button>
             </>
           ) : (
-            <button className={`${buttonClass} bg-primaryStrong text-inverse`} onClick={start} disabled={!!busy || !omlx?.installed}>
+            <button className={`${buttonClass} bg-primaryStrong text-inverse`} onClick={start} disabled={!!busy || reverting || !omlx?.installed}>
               {busy === 'start' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />} {t('mlx.inference.runtime.start')}
+            </button>
+          )}
+          {onRevertHistoryEntry && (
+            <button
+              type="button"
+              className={`${buttonClass} bg-surfaceRaised text-ink border border-hairline/8`}
+              onClick={() => previousOmlxEntry && handleRevertOmlxEntry(previousOmlxEntry)}
+              disabled={!previousOmlxEntry || !!busy || reverting || !omlx?.installed}
+              title={
+                previousOmlxEntry?.omlx
+                  ? `:${previousOmlxEntry.omlx.port} · ${previousOmlxEntry.omlx.model_dir || '—'}`
+                  : t('mlx.serving.history.noPreviousVerified')
+              }
+            >
+              {reverting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5 text-inkMuted" />}
+              <span>{t('mlx.serving.history.revertPreviousBtn')}</span>
             </button>
           )}
         </div>
       </div>
+
+      {(onRevertHistoryEntry || omlxHistory.length > 0 || historyError) && (
+        <div className="rounded-lg border border-hairline/8 p-3 space-y-2.5">
+          <div className="flex items-center gap-2">
+            <History className="w-3.5 h-3.5 text-inkMuted" />
+            <h3 className="text-caption font-semibold text-ink">{t('mlx.serving.history.omlxTitle')}</h3>
+          </div>
+          {historyError ? (
+            <div role="alert" className="rounded-md bg-danger/10 px-3 py-2 text-caption text-danger break-all whitespace-pre-line">
+              {t('mlx.serving.history.loadFailed', { error: historyError })}
+            </div>
+          ) : omlxHistory.length === 0 ? (
+            <div className="rounded-lg bg-surfaceRaised px-3 py-2 text-caption text-inkFaint">
+              {t('mlx.serving.history.empty')}
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+              {omlxHistory.map((entry) => {
+                const cfg = entry.omlx;
+                if (!cfg) return null;
+                const isCurrent = entry.fingerprint === status?.managed_process?.config_fingerprint;
+                const isEntryReverting = revertingEntryId === entry.id;
+                return (
+                  <div
+                    key={entry.id}
+                    className="rounded-lg bg-surfaceRaised p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-caption">
+                        <span className="font-mono text-inkFaint">{entry.started_at}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                            entry.health_verified
+                              ? 'bg-success/10 text-success'
+                              : 'bg-warning/10 text-warning'
+                          }`}
+                        >
+                          {entry.health_verified
+                            ? t('mlx.serving.history.verified')
+                            : t('mlx.serving.history.unverified')}
+                        </span>
+                        {isCurrent && (
+                          <span className="px-1.5 py-0.5 rounded text-[11px] bg-primary/10 text-primary">
+                            {t('mlx.serving.history.current')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-caption text-ink truncate">
+                        {`:${cfg.port} · ${cfg.model_dir || '—'} · guard:${cfg.memory_guard_tier || '—'} · ${
+                          cfg.cache_enabled
+                            ? `SSD ${cfg.paged_ssd_cache_max_size || '—'}`
+                            : t('mlx.serving.history.omlxCacheOff')
+                        }`}
+                      </div>
+                    </div>
+                    {onRevertHistoryEntry && (
+                      <button
+                        type="button"
+                        onClick={() => handleRevertOmlxEntry(entry)}
+                        disabled={!!busy || reverting || !omlx?.installed || isCurrent}
+                        className="shrink-0 py-1.5 px-2.5 rounded-md bg-surface hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-ink text-caption font-medium border border-hairline/8 inline-flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      >
+                        {isEntryReverting ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <RotateCcw className="w-3 h-3 text-inkMuted" />
+                        )}
+                        <span>{t('mlx.serving.history.revertEntryBtn')}</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <div>
         <div className="flex items-center gap-2 mb-2">

@@ -35,8 +35,8 @@ use crate::commands::{
     prefect, rag,
 };
 use crate::services::{
-    cumetal, deploy_operation, health_classification, mlx_lifecycle, model_download,
-    support_bundle, training_dataset,
+    cumetal, deploy_operation, health_classification, local_inference, mlx_lifecycle,
+    mlx_serving_recovery, model_download, support_bundle, training_dataset,
 };
 
 const HAND_WRITTEN_TS: &str = include_str!("../../src/types/ipc.ts");
@@ -99,6 +99,11 @@ fn rust_types() -> specta::Types {
         .register::<mlx_lifecycle::marker::OrphanedProcessInfo>()
         .register::<mlx_lifecycle::marker::UnreadableMarker>()
         .register::<mlx_lifecycle::serving_watchdog::ServingWatchdogStatus>()
+        .register::<local_inference::LocalInferenceRuntimeKind>()
+        .register::<local_inference::RuntimeLaunchConfig>()
+        .register::<mlx_serving_recovery::MlxServingConfigSnapshot>()
+        .register::<mlx_serving_recovery::ServingConfigHistoryEntry>()
+        .register::<mlx_serving_recovery::ServingRuntimeFamily>()
         .register::<model_download::removal::RemovedStagingAttempt>()
         .register::<support_bundle::CapabilityMatrixInfo>()
         .register::<support_bundle::SupportBundleResult>()
@@ -114,7 +119,11 @@ fn phases(ts_name: &str) -> &'static [&'static str] {
         // `run_mlx_finetune(config)`, `provision_mlops_stack`/`install_kagent(expected_target)`.
         "FineTuneConfig" | "ConfirmedOperationTarget" => &["Deserialize"],
         // `save_deploy_target(target) -> DeployTarget`; MlxRuntime is an argument and a field.
-        "DeployTarget" | "BridgeState" | "MlxRuntime" => &["Serialize", "Deserialize"],
+        "DeployTarget"
+        | "BridgeState"
+        | "MlxRuntime"
+        | "LocalInferenceRuntimeKind"
+        | "RuntimeLaunchConfig" => &["Serialize", "Deserialize"],
         _ => &["Serialize"],
     }
 }
@@ -895,7 +904,7 @@ fn registered_rust_ipc_types_all_have_a_same_named_ts_twin() {
         .collect();
     assert_eq!(
         types.roots().len(),
-        59,
+        64,
         "root count changed — update the expectation with the list"
     );
     assert!(
@@ -908,7 +917,7 @@ fn registered_rust_ipc_types_all_have_a_same_named_ts_twin() {
 fn ipc_ts_matches_rust_ipc_types() {
     let (shared, errors) = drift_report(&rust_side_typescript(), HAND_WRITTEN_TS);
     assert!(
-        shared.len() >= 59,
+        shared.len() >= 64,
         "only {} shared types compared: {shared:?}",
         shared.len()
     );

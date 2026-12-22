@@ -12,6 +12,7 @@ use crate::services::process::{augmented_path, resolve_cli_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(test, derive(specta::Type))]
 pub enum LocalInferenceRuntimeKind {
     Omlx,
     MlxLm,
@@ -45,7 +46,9 @@ pub struct RuntimeProbe {
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(specta::Type))]
 pub struct RuntimeLaunchConfig {
     pub runtime: LocalInferenceRuntimeKind,
     pub port: u16,
@@ -422,7 +425,16 @@ pub async fn loopback_http_request(
     body: Option<&str>,
     bearer_token: Option<&str>,
 ) -> Result<HttpResponse, String> {
-    loopback_http_request_inner(endpoint, method, path, body, bearer_token, None).await
+    loopback_http_request_inner(
+        endpoint,
+        method,
+        path,
+        body,
+        bearer_token,
+        None,
+        RESPONSE_TIMEOUT,
+    )
+    .await
 }
 
 /// Sibling of [`loopback_http_request`] for oMLX's `/admin/api/*` routes, which authenticate
@@ -436,8 +448,29 @@ pub async fn loopback_http_request_with_cookie(
     body: Option<&str>,
     cookie: Option<&str>,
 ) -> Result<HttpResponse, String> {
-    loopback_http_request_inner(endpoint, method, path, body, None, cookie).await
+    loopback_http_request_inner(endpoint, method, path, body, None, cookie, RESPONSE_TIMEOUT).await
 }
+
+/// POST whose answer may take minutes, e.g. a completion queued behind a model load.
+pub(crate) async fn loopback_http_post_within(
+    endpoint: &str,
+    path: &str,
+    body: &str,
+    response_timeout: Duration,
+) -> Result<HttpResponse, String> {
+    loopback_http_request_inner(
+        endpoint,
+        "POST",
+        path,
+        Some(body),
+        None,
+        None,
+        response_timeout,
+    )
+    .await
+}
+
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 async fn loopback_http_request_inner(
     endpoint: &str,
@@ -446,6 +479,7 @@ async fn loopback_http_request_inner(
     body: Option<&str>,
     bearer_token: Option<&str>,
     cookie: Option<&str>,
+    response_timeout: Duration,
 ) -> Result<HttpResponse, String> {
     let (host, port) = parse_loopback_endpoint(endpoint)?;
     if !path.starts_with('/') || path.contains('\r') || path.contains('\n') {
@@ -493,7 +527,7 @@ async fn loopback_http_request_inner(
         .map_err(|e| format!("Failed to write local inference request: {e}"))?;
 
     let mut bytes = Vec::new();
-    timeout(Duration::from_secs(5), stream.read_to_end(&mut bytes))
+    timeout(response_timeout, stream.read_to_end(&mut bytes))
         .await
         .map_err(|_| "Timed out reading local inference response".to_string())?
         .map_err(|e| format!("Failed to read local inference response: {e}"))?;

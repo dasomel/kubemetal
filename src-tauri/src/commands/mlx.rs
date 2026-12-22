@@ -126,7 +126,7 @@ pub struct TrainingStatus {
 
 /// 서빙 런타임(D29). 둘 다 OpenAI 호환 HTTP 서버라 D10 브리지·kagent·평가(D20) 소비자는
 /// 이 선택을 모른다 — 차이는 스폰 인자와 입력 모달리티(vlm은 이미지)뿐이다.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(test, derive(specta::Type))]
 pub enum MlxRuntime {
@@ -189,11 +189,11 @@ pub struct MlxState {
     /// 실측 GPU matmul 벤치마크 실행 중 여부(이슈 #11 상호 배제).
     /// 벤치마크 admission 시 `compare_exchange`로 원자적 선점되며, RAII 가드가 해제한다.
     pub benchmark_active: AtomicBool,
-    /// `revert_to_last_serving` 실행 중 여부(#12 리뷰 HIGH — 동시 되돌리기 요청이 서빙을
-    /// 이중으로 stop/restart하지 않도록 직렬화). `adapter_admission`(std::sync::Mutex)은
+    /// 서빙 시작·중지·되돌리기 중 하나가 실행 중인지 여부(#12 리뷰 HIGH, #58 — 겹친 요청이
+    /// 서빙을 이중으로 stop/restart하지 않도록 셋이 이 예약 하나를 공유한다). `adapter_admission`(std::sync::Mutex)은
     /// 재사용하지 않는다 — revert는 `stop_model_serving`/`start_model_serving`의 `.await`를
     /// 거치는데, 그 구간에 걸쳐 std Mutex 가드를 들고 있을 수 없기 때문이다(AGENTS.md).
-    pub reverting_serving: AtomicBool,
+    pub serving_lifecycle_busy: AtomicBool,
     /// D60: a venv rebuild is replacing `~/.kubemetal/venv`. Training, serving, the GPU
     /// benchmark and the pip installs of other features refuse to start meanwhile.
     pub env_rebuilding: AtomicBool,
@@ -213,15 +213,15 @@ impl<'a> Drop for BenchmarkReservationGuard<'a> {
     }
 }
 
-/// `revert_to_last_serving` 상호 배제 예약 RAII 가드 (#12 리뷰 HIGH).
+/// 서빙 시작·중지·되돌리기 상호 배제 예약 RAII 가드 (#12 리뷰 HIGH, #58).
 /// 정상 완료, `?`로 인한 조기 반환, panic unwinding 등 모든 탈출 경로에서 드롭되어
 /// 예약 상태를 반드시 해제한다.
 #[derive(Debug)]
-pub struct RevertReservationGuard<'a> {
+pub struct ServingLifecycleGuard<'a> {
     reserved: &'a AtomicBool,
 }
 
-impl<'a> Drop for RevertReservationGuard<'a> {
+impl<'a> Drop for ServingLifecycleGuard<'a> {
     fn drop(&mut self) {
         self.reserved.store(false, Ordering::SeqCst);
     }
@@ -285,8 +285,10 @@ impl MlxState {
         if self.is_benchmark_active() {
             return Ok(Some("the GPU benchmark is running".into()));
         }
-        if self.reverting_serving.load(Ordering::SeqCst) {
-            return Ok(Some("a serving revert is in progress".into()));
+        if self.serving_lifecycle_busy.load(Ordering::SeqCst) {
+            return Ok(Some(
+                "a serving start, stop or revert is in progress".into(),
+            ));
         }
         Ok(None)
     }
@@ -327,16 +329,28 @@ impl MlxState {
         Ok(())
     }
 
-    /// `revert_to_last_serving` 예약을 원자적으로 선점한다 (`compare_exchange`).
-    /// 이미 다른 되돌리기가 진행 중이면 거부 Err를 반환한다(#12 리뷰 HIGH).
-    pub fn claim_revert_reservation(&self) -> Result<RevertReservationGuard<'_>, String> {
-        self.reverting_serving
+    /// 되돌리기는 중지와 시작 사이에 서빙 슬롯을 비우므로 슬롯 검사만으로는 벤치마크가 끼어든다.
+    pub(crate) fn check_serving_not_changing(&self) -> Result<(), String> {
+        if self.serving_lifecycle_busy.load(Ordering::SeqCst) {
+            return Err(
+                "A model serving start, stop or revert is in progress. Wait for it to finish."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// 서빙 시작·중지·되돌리기 예약을 원자적으로 선점한다 (`compare_exchange`). 끼어든 stop은
+    /// "대상이 죽었다"로 읽혀 방금 멈춘 서버가 다시 뜨고, 끼어든 start는 복구가 쓸 슬롯을
+    /// 차지하므로, 플래그 확인이 아니라 작업이 끝날 때까지 쥐는 예약이어야 한다(#12, #58).
+    pub fn claim_serving_lifecycle(&self) -> Result<ServingLifecycleGuard<'_>, String> {
+        self.serving_lifecycle_busy
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .map_err(|_| {
-                "A revert to the last known-good serving is already in progress.".to_string()
+                "A model serving start, stop or revert is already in progress.".to_string()
             })?;
-        Ok(RevertReservationGuard {
-            reserved: &self.reverting_serving,
+        Ok(ServingLifecycleGuard {
+            reserved: &self.serving_lifecycle_busy,
         })
     }
 }
@@ -926,11 +940,19 @@ async fn read_stdout_lines(
 }
 
 async fn collect_stderr(stderr: tokio::process::ChildStderr) -> String {
+    collect_stderr_with(stderr, |_| {}).await
+}
+
+async fn collect_stderr_with(
+    stderr: tokio::process::ChildStderr,
+    mut on_line: impl FnMut(&str),
+) -> String {
     let mut lines = BufReader::new(stderr).lines();
     let mut buf = String::new();
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => {
+                on_line(&line);
                 if buf.len() < 4000 {
                     buf.push_str(&line);
                     buf.push('\n');
@@ -1666,6 +1688,12 @@ pub async fn kill_mlx_process(state: State<'_, MlxState>, pid: u32) -> Result<bo
         }
     };
 
+    let _serving_lifecycle = if is_training {
+        None
+    } else {
+        Some(state.claim_serving_lifecycle()?)
+    };
+
     // **시그널을 보내기 전에** 의도를 기록한다. 이 블록이 terminate_pid 뒤에 있었을 때는
     // 사용자가 중지를 눌러도 화면에 "Training process exited abnormally" 오류가 떴다:
     // terminate_pid는 SIGTERM 후 종료를 기다리는데(최대 SIGTERM_GRACE), 그 사이 run_training_reader가 자식의 종료를
@@ -1713,7 +1741,15 @@ pub async fn kill_mlx_process(state: State<'_, MlxState>, pid: u32) -> Result<bo
 /// 최근 stderr 요약을 last_serving_error에 남긴다.
 async fn run_serving_reader(app: tauri::AppHandle, mut child: tokio::process::Child, pid: u32) {
     let stderr = child.stderr.take();
-    let stderr_task = stderr.map(|err| tokio::spawn(collect_stderr(err)));
+    let watch_app = app.clone();
+    let stderr_task = stderr.map(|err| {
+        let mut watch = services::mlx_serving_recovery::GenerationThreadWatch::default();
+        tokio::spawn(collect_stderr_with(err, move |line| {
+            if let Some(reason) = watch.observe(line) {
+                record_serving_failure(&watch_app.state::<MlxState>(), pid, reason);
+            }
+        }))
+    });
 
     let exit = child.wait().await;
     // child.wait()가 이미 완료됐다 — 프로세스는 실제로 종료됐으므로 아래 still_current
@@ -1814,6 +1850,19 @@ async fn gate_serving_adapter(
 
 #[tauri::command]
 pub async fn start_model_serving(
+    app: tauri::AppHandle,
+    state: State<'_, MlxState>,
+    model_path: String,
+    adapter_path: Option<String>,
+    port: u16,
+    runtime: Option<MlxRuntime>,
+) -> Result<String, String> {
+    let _lifecycle = state.claim_serving_lifecycle()?;
+    start_model_serving_inner(app, state.clone(), model_path, adapter_path, port, runtime).await
+}
+
+/// The caller holds the serving lifecycle reservation.
+async fn start_model_serving_inner(
     app: tauri::AppHandle,
     state: State<'_, MlxState>,
     model_path: String,
@@ -1924,6 +1973,38 @@ pub async fn start_model_serving(
                 *err_guard = None;
             }
 
+            // 이슈 #58 (D64): 서빙 스폰 성공 시 영속 이력에 미검증 상태로 기록하고,
+            // 헬스체크 통과 시 verified로 갱신한다(기존 last_known_good도 그대로 유지).
+            let history_entry_id = if let Ok(home) = home_dir() {
+                let history_path = services::mlx_serving_recovery::serving_history_path(&home);
+                let snapshot = services::mlx_serving_recovery::MlxServingConfigSnapshot {
+                    port: actual_port,
+                    model_path: base_model_str.clone(),
+                    adapter_path: effective_adapter_str.clone(),
+                    runtime,
+                };
+                match tokio::task::spawn_blocking(move || {
+                    services::mlx_serving_recovery::record_mlx_serving_start(
+                        &history_path,
+                        snapshot,
+                    )
+                })
+                .await
+                {
+                    Ok(Ok(entry)) => Some(entry.id),
+                    Ok(Err(e)) => {
+                        eprintln!("[mlx] Failed to record serving config history: {e}");
+                        None
+                    }
+                    Err(e) => {
+                        eprintln!("[mlx] Serving history task failed: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
             // 이슈 #12: 헬스체크가 통과하는 순간의 구성을 last_known_good으로 남긴다.
             // 스폰 성공 자체가 아니라 헬스체크 통과가 기준이다 — 모델 로드 실패로 죽는
             // 프로세스를 "성공"으로 기록하면 되돌리기가 똑같이 죽는 구성으로 돌아간다(D22).
@@ -1934,12 +2015,11 @@ pub async fn start_model_serving(
                 adapter_path: effective_adapter_str.clone(),
                 runtime,
             };
-            let healthcheck_base_url = format!("http://127.0.0.1:{actual_port}/v1");
             tokio::spawn(record_last_known_good_after_healthcheck(
                 app.clone(),
                 pid,
-                healthcheck_base_url,
                 healthcheck_config,
+                history_entry_id,
             ));
 
             tokio::spawn(run_serving_reader(app, child, pid));
@@ -1985,6 +2065,16 @@ pub async fn suggest_serving_port() -> Result<u16, String> {
 
 #[tauri::command]
 pub async fn stop_model_serving(state: State<'_, MlxState>) -> Result<String, String> {
+    stop_model_serving_exclusive(&state).await
+}
+
+async fn stop_model_serving_exclusive(state: &MlxState) -> Result<String, String> {
+    let _lifecycle = state.claim_serving_lifecycle()?;
+    stop_model_serving_inner(state).await
+}
+
+/// The caller holds the serving lifecycle reservation.
+async fn stop_model_serving_inner(state: &MlxState) -> Result<String, String> {
     let pid = {
         let guard = state.serving.lock().map_err(|e| e.to_string())?;
         match guard.as_ref() {
@@ -1996,7 +2086,12 @@ pub async fn stop_model_serving(state: State<'_, MlxState>) -> Result<String, St
         return Err("Serving process is still starting; nothing to stop yet.".into());
     }
 
-    terminate_pid(pid, false, None).await?;
+    if let Err(error) = terminate_pid(pid, false, None).await {
+        // 시그널 전후로 스스로 끝난 프로세스는 이미 중지된 것이다.
+        if services::process::pid_is_alive(pid) {
+            return Err(error);
+        }
+    }
 
     // Child 소유권은 run_serving_reader가 갖고 있으므로 여기서는 상태만 비운다.
     // reaper가 실제 종료를 감지하고 last_serving_error를 남기지 않는다(사용자 의도 종료).
@@ -2010,11 +2105,8 @@ pub async fn stop_model_serving(state: State<'_, MlxState>) -> Result<String, St
     Ok("Stopped model serving.".into())
 }
 
-/// 서빙 헬스체크. `access.rs::check_serving_health`를 그대로 재사용한다 — 판정 기준
-/// (OpenAI 호환 `/v1/models`가 HTTP 200일 때만 ok, 실측 2026-08-06)이 완전히 같은데도
-/// 이전 재랜드는 harness.md의 lane 스코프(mlx.rs 단일 파일)를 이유로 curl 호출을
-/// 그대로 복제해뒀다 — 두 곳 중 한쪽만 고쳐지면 판정 기준이 갈라진다(2026-09-23
-/// 리뷰로 통합, AGENTS.md "같은 사실 두 곳 금지").
+/// 슬립 해제 후 서버가 다시 응답하는지만 본다. 모델 로드의 증거는 아니다 — 그것은
+/// `probe_model_load`가 판정한다(#58). 기준은 `access.rs::check_serving_health`를 재사용한다.
 async fn is_serving_healthy(base_url: &str) -> bool {
     crate::commands::access::check_serving_health(base_url).await == "ok"
 }
@@ -2041,36 +2133,92 @@ fn record_serving_success(state: &MlxState, pid: u32, config: ServingStatus) -> 
     }
 }
 
-const SERVING_HEALTHCHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-// 모델 로딩 시간 여유 — 최대 약 60초.
-const SERVING_HEALTHCHECK_MAX_ATTEMPTS: u32 = 30;
+/// 모델 로드가 실패했다는 증거를 남긴다. 프로세스는 살아 있을 수 있으므로 슬롯은 비우지 않는다.
+fn record_serving_failure(state: &MlxState, pid: u32, reason: String) {
+    let current = state
+        .serving
+        .lock()
+        .is_ok_and(|g| g.as_ref().map(|s| s.pid) == Some(pid));
+    if current {
+        if let Ok(mut guard) = state.last_serving_error.lock() {
+            *guard = Some(reason);
+        }
+    }
+}
 
-/// 스폰 직후 헬스체크를 폴링하고, 통과하는 순간의 구성을 last_known_good으로 기록한다
-/// (이슈 #12). 판정 자체는 `record_serving_success`가 담당하고 여기서는 폴링 루프만
+/// 되돌리기가 기다리는 시작 결과. 증거는 `record_last_known_good_after_healthcheck`와
+/// `run_serving_reader`가 남긴 것만 쓴다: `Ok(true)` 확인됨, `Err` 실패 확인됨, `Ok(false)` 미확인.
+fn serving_start_outcome(state: &MlxState) -> Result<bool, String> {
+    let pid = state
+        .serving
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|s| s.pid);
+    let failure = state
+        .last_serving_error
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let Some(pid) = pid else {
+        return Err(failure.unwrap_or_else(|| "The serving process exited.".into()));
+    };
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    let verified = state
+        .last_known_good_serving
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .is_some_and(|s| s.pid == pid);
+    Ok(verified)
+}
+
+/// 스폰 직후 1토큰 completion으로 모델 로드를 확인하고, 통과한 구성을 last_known_good으로
+/// 기록한다(이슈 #12, #58). 판정 자체는 `probe_model_load`와 `record_serving_success`가
 /// 담당한다 — AppHandle 의존 글루라 이 저장소 관례상(다른 AppHandle 기반 함수들과 동일)
 /// 실제 앱에서 라이브 검증하고 별도 유닛 테스트는 두지 않는다.
 async fn record_last_known_good_after_healthcheck(
     app: tauri::AppHandle,
     pid: u32,
-    base_url: String,
     config: ServingStatus,
+    history_entry_id: Option<String>,
 ) {
-    for _ in 0..SERVING_HEALTHCHECK_MAX_ATTEMPTS {
-        let state = app.state::<MlxState>();
-        let still_current = state
-            .serving
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|s| s.pid))
-            == Some(pid);
-        if !still_current {
-            return;
+    use services::mlx_serving_recovery::{probe_model_load, ModelLoad, MODEL_LOAD_WINDOW};
+    let state = app.state::<MlxState>();
+    let load = probe_model_load(
+        &format!("http://127.0.0.1:{}", config.port),
+        config.runtime,
+        &config.model_path,
+        MODEL_LOAD_WINDOW,
+        || {
+            state
+                .serving
+                .lock()
+                .is_ok_and(|g| g.as_ref().map(|s| s.pid) == Some(pid))
+        },
+    )
+    .await;
+    match load {
+        ModelLoad::Loaded => {}
+        ModelLoad::Failed(reason) => return record_serving_failure(&state, pid, reason),
+        ModelLoad::Unconfirmed => return,
+    }
+    if !record_serving_success(&state, pid, config) {
+        return;
+    }
+    if let (Some(entry_id), Ok(home)) = (history_entry_id, home_dir()) {
+        let history_path = services::mlx_serving_recovery::serving_history_path(&home);
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            services::mlx_serving_recovery::mark_serving_history_verified(&history_path, &entry_id)
+        })
+        .await
+        .map_err(|e| format!("Serving history verification task failed: {e}"))
+        .and_then(|r| r)
+        {
+            eprintln!("[mlx] Failed to mark serving history verified: {e}");
         }
-        if is_serving_healthy(&base_url).await {
-            record_serving_success(&state, pid, config);
-            return;
-        }
-        tokio::time::sleep(SERVING_HEALTHCHECK_INTERVAL).await;
     }
 }
 
@@ -2127,6 +2275,9 @@ fn revert_config_or_error(
 fn revert_should_stop_current_serving(state: &MlxState) -> Result<bool, String> {
     state.check_serving_admission()?;
     let guard = state.serving.lock().map_err(|e| e.to_string())?;
+    if guard.as_ref().is_some_and(|s| s.pid == 0) {
+        return Err("The serving process is still starting. Wait for it before reverting.".into());
+    }
     Ok(guard.is_some())
 }
 
@@ -2137,12 +2288,12 @@ fn revert_should_stop_current_serving(state: &MlxState) -> Result<bool, String> 
 /// 지어내지 않고 에러를 반환한다(D22).
 ///
 /// #12 리뷰(HIGH/MED, 2026-09-28) 이후:
-/// - `MlxState::reverting_serving`을 `compare_exchange`로 선점해 동시 호출을 직렬화한다
+/// - `MlxState::serving_lifecycle_busy`를 `compare_exchange`로 선점해 동시 호출을 직렬화한다
 ///   (프런트도 확인 다이얼로그가 열리기 전부터 useRef로 중복 클릭을 막지만, 백엔드가
 ///   IPC 자체의 이중 호출까지 마지막 방어선으로 막는다).
 /// - `start_model_serving`이 스폰 직전 거는 것과 같은 admission 게이트
 ///   (`check_serving_admission` + `check_current_spawn_admission`)를 **현재 서빙을 멈추기
-///   전에** 그대로 재호출한다 — 로직을 복제하지 않고 같은 함수를 재사용하되 호출 순서만
+///   전에** 그대로 재호출한다(`revert_mlx_serving`) — 로직을 복제하지 않고 같은 함수를 재사용하되 호출 순서만
 ///   앞당겨서, admission이 거부됐을 때 이미 죽여버린 known-good 서빙까지 잃지 않게 한다.
 ///   (이 재확인과 `start_model_serving` 내부 재확인 사이에는 여전히 검사~스폰 TOCTOU
 ///   윈도우가 남는다 — 이 파일의 다른 스폰 경로와 동일한, 문서화된 한계다.)
@@ -2154,7 +2305,7 @@ pub async fn revert_to_last_serving(
     expected_runtime: MlxRuntime,
 ) -> Result<String, String> {
     let state = app.state::<MlxState>();
-    let _revert_guard = state.claim_revert_reservation()?;
+    let _revert_guard = state.claim_serving_lifecycle()?;
     let expected = ServingStatus {
         pid: 0,
         port: 0,
@@ -2164,27 +2315,172 @@ pub async fn revert_to_last_serving(
     };
     let target = revert_config_or_error(&state, &expected)?;
 
-    let should_stop = revert_should_stop_current_serving(&state)?;
-    check_current_spawn_admission(&app.state::<crate::commands::guardrails::GuardrailState>())
-        .await?;
+    revert_mlx_serving(&app, (&target).into()).await
+}
 
-    // D48: refuse a bad last-known-good adapter while the healthy server is still up.
-    // start_model_serving gates again — that one guards the actual spawn path.
-    gate_serving_adapter(&target.model_path, target.adapter_path.as_deref()).await?;
-
-    if should_stop {
-        stop_model_serving(app.state::<MlxState>()).await?;
-    }
-
-    start_model_serving(
-        app.clone(),
-        app.state::<MlxState>(),
-        target.model_path,
-        target.adapter_path,
-        target.port,
-        Some(target.runtime),
+/// 두 되돌리기 IPC의 공통 경로. 호출부가 `claim_serving_lifecycle`을 들고 있어야 한다.
+/// 중지 후에야 드러날 거부 사유(admission·D48 게이트·venv·런타임 모듈·포트)를 모두 중지
+/// 전에 확인하고, 그래도 대상이 뜨지 않으면 방금 멈춘 구성을 다시 시작한다(#58).
+async fn revert_mlx_serving(
+    app: &tauri::AppHandle,
+    target: services::mlx_serving_recovery::MlxServingConfigSnapshot,
+) -> Result<String, String> {
+    let state = app.state::<MlxState>();
+    let current = if revert_should_stop_current_serving(&state)? {
+        state.serving.lock().map_err(|e| e.to_string())?.clone()
+    } else {
+        None
+    };
+    let current: Option<services::mlx_serving_recovery::MlxServingConfigSnapshot> =
+        current.as_ref().map(Into::into);
+    let (running, wanted) = (current.clone(), target.clone());
+    services::mlx_serving_recovery::replace_running_config(
+        current,
+        target,
+        async {
+            check_current_spawn_admission(
+                &app.state::<crate::commands::guardrails::GuardrailState>(),
+            )
+            .await?;
+            check_revert_configs(running.as_ref(), &wanted, &check_mlx_env_inner().await).await
+        },
+        async {
+            stop_model_serving_inner(&state).await?;
+            Ok(())
+        },
+        |config| async move {
+            let started = start_model_serving_inner(
+                app.clone(),
+                app.state::<MlxState>(),
+                config.model_path,
+                config.adapter_path,
+                config.port,
+                Some(config.runtime),
+            )
+            .await?;
+            let state = app.state::<MlxState>();
+            let settled = services::mlx_serving_recovery::settle_after_start(
+                started,
+                services::mlx_serving_recovery::MODEL_LOAD_WINDOW,
+                || async { serving_start_outcome(&state) },
+            )
+            .await;
+            // 로드에 실패해도 mlx-lm 프로세스는 살아 있다. 복구가 쓸 슬롯과 포트를 비운다.
+            if let Err(error) = &settled {
+                if state.serving.lock().map_err(|e| e.to_string())?.is_some() {
+                    stop_model_serving_inner(&state)
+                        .await
+                        .map_err(|stop| format!("{error}\nIt could not be stopped: {stop}"))?;
+                }
+            }
+            settled
+        },
     )
     .await
+}
+
+/// 중지 전에 확인할 수 있는 거부 사유. 실행 중인 구성(`current`)도 같은 게이트를 통과해야
+/// 한다 — 통과하지 못하면 대상이 실패했을 때 되살릴 수 없다.
+async fn check_revert_configs(
+    current: Option<&services::mlx_serving_recovery::MlxServingConfigSnapshot>,
+    target: &services::mlx_serving_recovery::MlxServingConfigSnapshot,
+    env: &MlxEnvStatus,
+) -> Result<(), String> {
+    gate_serving_adapter(&target.model_path, target.adapter_path.as_deref()).await?;
+    require_serving_runtime(env, target.runtime)?;
+    if let Some(current) = current {
+        let restorable = match gate_serving_adapter(
+            &current.model_path,
+            current.adapter_path.as_deref(),
+        )
+        .await
+        {
+            Ok(_) => require_serving_runtime(env, current.runtime),
+            Err(e) => Err(e),
+        };
+        restorable.map_err(|e| {
+            format!(
+                "The running configuration could not be restored if the selected one fails, so nothing was stopped: {e}\nTo switch anyway, stop the server first and then revert."
+            )
+        })?;
+    }
+    if current.map(|c| c.port) != Some(target.port) {
+        let (_, range_end) = serving_port_spec();
+        ports::find_free_port(target.port, range_end.max(target.port))?;
+    }
+    Ok(())
+}
+
+fn require_serving_runtime(env: &MlxEnvStatus, runtime: MlxRuntime) -> Result<(), String> {
+    if !env.venv_exists {
+        return Err("MLX venv does not exist. Run setup_mlx_env first.".into());
+    }
+    let (installed, package) = match runtime {
+        MlxRuntime::MlxLm => (env.mlx_lm_installed, "mlx-lm"),
+        MlxRuntime::MlxVlm => (env.mlx_vlm_installed, "mlx-vlm"),
+    };
+    if !installed {
+        return Err(format!(
+            "Could not find {package} in the MLX venv. The running server was not touched."
+        ));
+    }
+    Ok(())
+}
+
+/// D64 (#58): 영속 저장된 MLX/oMLX 서빙 시작 이력(최대 20건, 최신순)을 조회한다.
+/// 파일이 아직 없으면 빈 배열을, JSON 손상/미지원 스키마면 명시적 오류를 반환한다(fail-closed).
+#[tauri::command]
+pub async fn list_serving_config_history(
+) -> Result<Vec<services::mlx_serving_recovery::ServingConfigHistoryEntry>, String> {
+    let history_path = services::mlx_serving_recovery::serving_history_path(&home_dir()?);
+    tokio::task::spawn_blocking(move || {
+        services::mlx_serving_recovery::load_serving_history(&history_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to load serving config history: {e}"))?
+}
+
+/// D64 (#58): 지정한 이력 항목(`entry_id` + `expected_fingerprint`)으로 MLX 또는 oMLX 서빙을
+/// 되돌린다.
+/// 미검증 항목은 `acknowledge_unverified`가 있어야 하고, 거부는 모두 현재 서버 중지 전에 난다.
+/// 중지 → 시작 → 실패 시 이전 구성 재시작 순서는 `replace_running_config`가 소유한다.
+#[tauri::command]
+pub async fn revert_serving_config(
+    app: tauri::AppHandle,
+    entry_id: String,
+    expected_fingerprint: String,
+    acknowledge_unverified: bool,
+) -> Result<String, String> {
+    let history_path = services::mlx_serving_recovery::serving_history_path(&home_dir()?);
+    let entries = tokio::task::spawn_blocking(move || {
+        services::mlx_serving_recovery::load_serving_history(&history_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to load serving config history: {e}"))??;
+
+    let entry = services::mlx_serving_recovery::pick_history_entry_for_revert(
+        &entries,
+        &entry_id,
+        &expected_fingerprint,
+        acknowledge_unverified,
+    )?;
+
+    match entry.runtime_family {
+        services::mlx_serving_recovery::ServingRuntimeFamily::Mlx => {
+            let target = entry.mlx.ok_or_else(|| {
+                "Corrupt serving config history entry: missing mlx configuration.".to_string()
+            })?;
+            let state = app.state::<MlxState>();
+            let _revert_guard = state.claim_serving_lifecycle()?;
+            revert_mlx_serving(&app, target).await
+        }
+        services::mlx_serving_recovery::ServingRuntimeFamily::Omlx => {
+            let target = entry.omlx.ok_or_else(|| {
+                "Corrupt serving config history entry: missing omlx configuration.".to_string()
+            })?;
+            crate::commands::local_inference::revert_omlx_serving_config(app, target).await
+        }
+    }
 }
 
 /// D45/D47: the Rust path always hands the wrapper a staging `--output-dir`; the wrapper has
@@ -2790,8 +3086,8 @@ mod tests {
         refused(&state, None, "GPU benchmark");
 
         let state = MlxState::default();
-        let _revert = state.claim_revert_reservation().unwrap();
-        refused(&state, None, "serving revert");
+        let _revert = state.claim_serving_lifecycle().unwrap();
+        refused(&state, None, "serving start, stop or revert");
 
         let state = MlxState::default();
         refused(
@@ -3077,23 +3373,28 @@ mod tests {
 
     /// #12 리뷰 HIGH: 확인 다이얼로그가 열려 있는 동안 또는 첫 요청이 아직 끝나기 전에
     /// 두 번째 `revert_to_last_serving` IPC 호출이 겹치면 서빙이 이중으로 stop/restart된다.
-    /// `claim_revert_reservation`의 `compare_exchange`가 이를 막는다 — 이 가드(선점 검사)를
+    /// `claim_serving_lifecycle`의 `compare_exchange`가 이를 막는다 — 이 가드(선점 검사)를
     /// 지우면(예: 항상 `Ok`를 반환하도록 바꾸면) 이 테스트는 실패한다(2026-09-28 확인 후 복구).
     #[test]
-    fn claim_revert_reservation_refuses_concurrent_revert() {
+    fn claim_serving_lifecycle_refuses_concurrent_revert() {
         let state = MlxState::default();
         let _first = state
-            .claim_revert_reservation()
+            .claim_serving_lifecycle()
             .expect("first revert claim should succeed");
 
         let err = state
-            .claim_revert_reservation()
+            .claim_serving_lifecycle()
             .expect_err("a second revert while one is in flight must be refused");
         assert!(err.contains("already in progress"));
+        assert!(
+            state.check_serving_not_changing().is_err(),
+            "the GPU benchmark must be refused during a revert"
+        );
 
         drop(_first);
+        assert!(state.check_serving_not_changing().is_ok());
         assert!(
-            state.claim_revert_reservation().is_ok(),
+            state.claim_serving_lifecycle().is_ok(),
             "reservation must be claimable again once the in-flight guard drops"
         );
     }
@@ -3132,6 +3433,137 @@ mod tests {
     fn revert_should_stop_current_serving_reports_false_when_nothing_serving() {
         let state = MlxState::default();
         assert_eq!(revert_should_stop_current_serving(&state), Ok(false));
+    }
+
+    #[test]
+    fn revert_is_refused_while_the_current_server_is_still_starting() {
+        let state = MlxState::default();
+        *state.serving.lock().unwrap() = Some(dummy_serving_status(0));
+        let err = revert_should_stop_current_serving(&state).unwrap_err();
+        assert!(err.contains("still starting"), "{err}");
+    }
+
+    /// #58: 진행 중인 중지에 되돌리기가 끼어들지 못한다(플래그 확인만 하던 때는 끼어들었다).
+    #[tokio::test]
+    async fn a_revert_cannot_begin_while_a_user_stop_is_running() {
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "trap 'sleep 1; exit 0' TERM; echo r; while :; do sleep 0.05; done",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = BufReader::new(child.stdout.take().unwrap()).lines();
+        ready.next_line().await.unwrap();
+        let state = MlxState::default();
+        *state.serving.lock().unwrap() = Some(dummy_serving_status(child.id().unwrap()));
+        let reaper = tokio::spawn(async move { child.wait().await });
+
+        let (stopped, revert_refused) = tokio::join!(stop_model_serving_exclusive(&state), async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            state.claim_serving_lifecycle().is_err()
+        });
+
+        assert!(revert_refused, "a revert began during the stop");
+        assert!(stopped.is_ok(), "{stopped:?}");
+        assert!(state.serving.lock().unwrap().is_none());
+        assert!(state.claim_serving_lifecycle().is_ok());
+        reaper.await.unwrap().unwrap();
+    }
+
+    /// #58: 프로세스가 살아 있다는 것만으로는 성공도 실패도 아니다.
+    #[test]
+    fn serving_start_outcome_needs_evidence_about_this_process() {
+        let state = MlxState::default();
+        assert!(serving_start_outcome(&state).is_err(), "exited");
+
+        let running = dummy_serving_status(7);
+        *state.serving.lock().unwrap() = Some(running.clone());
+        *state.last_known_good_serving.lock().unwrap() = Some(dummy_serving_status(6));
+        assert_eq!(serving_start_outcome(&state), Ok(false));
+
+        record_serving_failure(&state, 6, "older process".into());
+        assert_eq!(serving_start_outcome(&state), Ok(false));
+
+        assert!(record_serving_success(&state, 7, running));
+        assert_eq!(serving_start_outcome(&state), Ok(true));
+
+        record_serving_failure(&state, 7, "bad weights".into());
+        assert_eq!(serving_start_outcome(&state), Err("bad weights".into()));
+        assert!(state.serving.lock().unwrap().is_some());
+    }
+
+    /// #58: 실제 사전 검증이 손상된 어댑터를 중지 전에 거부한다 — 대상이든 실행 중인 구성이든.
+    #[tokio::test]
+    async fn a_bad_adapter_refuses_the_revert_before_the_server_is_stopped() {
+        use services::mlx_serving_recovery::{replace_running_config, MlxServingConfigSnapshot};
+        let root = home_dir()
+            .unwrap()
+            .join(format!(".kubemetal-test-revert-{}", std::process::id()));
+        let (model, adapter) = (root.join("model"), root.join("adapter"));
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::create_dir_all(&adapter).unwrap();
+        std::fs::write(adapter.join("adapters.safetensors"), b"weights").unwrap();
+        write_manifest(&adapter, manifest_context()).unwrap();
+        std::fs::write(adapter.join("adapters.safetensors"), b"tampered").unwrap();
+        let config = |adapter: Option<&PathBuf>| MlxServingConfigSnapshot {
+            port: 8080,
+            model_path: model.to_string_lossy().into(),
+            adapter_path: adapter.map(|p| p.to_string_lossy().into()),
+            runtime: MlxRuntime::MlxLm,
+        };
+        let env = MlxEnvStatus {
+            venv_exists: true,
+            mlx_lm_installed: true,
+            ..Default::default()
+        };
+        let (good, bad) = (config(None), config(Some(&adapter)));
+
+        let mut results = Vec::new();
+        for (current, target) in [(&good, &bad), (&bad, &good), (&good, &good)] {
+            let stopped = AtomicBool::new(false);
+            let result = replace_running_config(
+                Some(current.clone()),
+                target.clone(),
+                check_revert_configs(Some(current), target, &env),
+                async {
+                    stopped.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                |_| async { Ok("started".to_string()) },
+            )
+            .await;
+            results.push((result, stopped.into_inner()));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let (bad_target, stopped) = &results[0];
+        assert!(bad_target
+            .as_ref()
+            .unwrap_err()
+            .contains("Refusing to serve adapter"));
+        assert!(!stopped);
+        let (bad_current, stopped) = &results[1];
+        assert!(bad_current
+            .as_ref()
+            .unwrap_err()
+            .contains("could not be restored"));
+        assert!(!stopped);
+        assert_eq!(results[2], (Ok("started".to_string()), true));
+    }
+
+    #[test]
+    fn revert_preflight_requires_the_targets_own_runtime() {
+        let mut env = MlxEnvStatus::default();
+        assert!(require_serving_runtime(&env, MlxRuntime::MlxLm).is_err());
+        env.venv_exists = true;
+        env.mlx_lm_installed = true;
+        assert!(require_serving_runtime(&env, MlxRuntime::MlxLm).is_ok());
+        let err = require_serving_runtime(&env, MlxRuntime::MlxVlm).unwrap_err();
+        assert!(err.contains("mlx-vlm"));
+        env.mlx_vlm_installed = true;
+        assert!(require_serving_runtime(&env, MlxRuntime::MlxVlm).is_ok());
     }
 
     #[test]
@@ -3186,8 +3618,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// D48 structure guard: the manifest gate must run before the server is spawned, and the
-    /// revert path must reach it by re-entering `start_model_serving` (never spawning itself).
+    /// D48 structure guard: the manifest gate must run before the server is spawned.
     #[test]
     fn start_model_serving_gates_adapter_manifest_before_spawn() {
         let source = include_str!("mlx.rs");
@@ -3213,21 +3644,6 @@ mod tests {
         assert!(
             compact.contains("spawn_blocking(move||{services::mlx_artifacts::adapter_serving_gate"),
             "hashing must run on the blocking pool"
-        );
-        let revert = production
-            .split("pub async fn revert_to_last_serving(")
-            .nth(1)
-            .expect("revert_to_last_serving")
-            .split("\n}\n")
-            .next()
-            .unwrap();
-        assert!(revert.contains("start_model_serving("));
-        assert!(!revert.contains("Command::new"));
-        let revert_gate = revert.find("gate_serving_adapter(").expect("revert gate");
-        let revert_stop = revert.find("stop_model_serving(").expect("revert stop");
-        assert!(
-            revert_gate < revert_stop,
-            "gate must precede stopping the live server"
         );
     }
 
