@@ -1005,4 +1005,26 @@ mod tests {
         ]);
         assert!(reason.unwrap().contains("config.json missing"));
     }
+
+    /// D65: how the launcher's refusal reaches the app, as measured on real servers with the
+    /// adapter deliberately dropped. 0.31.3 loses its thread; 0.32.2 catches that and answers.
+    #[test]
+    fn a_refused_adapter_load_is_reported_on_both_mlx_lm_shapes() {
+        let mut watch = GenerationThreadWatch::default();
+        let reason = [
+            "Exception in thread Thread-1 (_generate):",
+            "Traceback (most recent call last):",
+            "    raise RuntimeError(",
+            "    ...<2 lines>...",
+            "    )",
+            "RuntimeError: KubeMetal: mlx-lm loaded the model without the adapter /a/mine",
+        ]
+        .iter()
+        .find_map(|line| watch.observe(line));
+        assert!(reason.unwrap().contains("without the adapter /a/mine"));
+        assert!(matches!(
+            classify_completion(404, r#"{"error": "generation thread died"}"#),
+            ModelLoad::Failed(_)
+        ));
+    }
 }

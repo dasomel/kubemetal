@@ -91,6 +91,16 @@ pub struct OrphanScan {
     pub unreadable: Vec<UnreadableMarker>,
 }
 
+/// Scripts the app runs as MLX processes, matched as whole trailing path components.
+const MLX_SCRIPTS: [&str; 2] = [
+    "scripts/mlx/finetune_wrapper.py",
+    "scripts/mlx/serve_mlx_lm.py", // D65: serving with an adapter
+];
+
+fn is_mlx_script(script: &Path) -> bool {
+    MLX_SCRIPTS.iter().any(|suffix| script.ends_with(suffix))
+}
+
 /// 명령줄의 MLX 프로세스 여부 판정 결과.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CmdlineVerification {
@@ -169,7 +179,7 @@ pub async fn remove_pid_marker(base_dir: &Path, kind: &str, pid: u32) {
 ///   이거나, macOS Homebrew/python.org 프레임워크 파이썬의 재실행(re-exec) 경로
 ///   (`.../Python.app/Contents/MacOS/Python`)이고,
 /// - argv 토큰에서 `-m` 바로 다음 토큰이 `mlx_lm`, `mlx_vlm`, 또는 `mlx_lm.`/`mlx_vlm.`으로 시작하는 모듈명
-/// - 또는 KubeMetal이 직접 기동하는 `scripts/mlx/finetune_wrapper.py` 스크립트
+/// - 또는 KubeMetal이 직접 기동하는 `MLX_SCRIPTS`의 스크립트
 ///
 /// 프레임워크 파이썬(venv에서 `python`/`python3`가 심볼릭 링크로 가리키는 Homebrew
 /// `python@3.x` 등)은 spawn 직후 자기 자신을 `.../Python.framework/.../Python.app/Contents/
@@ -229,7 +239,7 @@ pub fn classify_mlx_cmdline(raw_cmdline: Option<&str>) -> CmdlineVerification {
                 .filter(|part| part.starts_with('/'))
                 .count()
                 <= 1
-            && Path::new(script).ends_with("scripts/mlx/finetune_wrapper.py")
+            && is_mlx_script(Path::new(script))
         {
             return CmdlineVerification::Mlx(trimmed.to_string());
         }
@@ -430,7 +440,8 @@ const VALUELESS_INTERPRETER_FLAGS: [&str; 8] = ["-u", "-B", "-E", "-I", "-s", "-
 /// cannot distinguish a spaced wrapper path from a script mentioning that path.
 ///
 /// Recognises the wrapper the app spawns (`python <abs>/scripts/mlx/finetune_wrapper.py`),
-/// the servers (`python -m mlx_lm server`, `python -m mlx_vlm.server`) and the trainers the
+/// the servers (`python -m mlx_lm server`, `python -m mlx_vlm.server`, and with an adapter
+/// `python <abs>/scripts/mlx/serve_mlx_lm.py`) and the trainers the
 /// wrapper spawns (`python -u -m mlx_lm lora`, `python -u -m mlx_vlm.train`). The trainers
 /// matter after a stop: when SIGTERM ended the wrapper but its trainer survives, the trainer
 /// is the pre-TERM group witness that authorizes the SIGKILL (`surviving_training_group_witness`).
@@ -456,7 +467,7 @@ pub fn classify_mlx_argv(argv: &[String]) -> CmdlineVerification {
                 .any(|prefix| module == *prefix || module.starts_with(&format!("{prefix}.")))
         });
     let script = Path::new(first_arg);
-    if is_module || (script.is_absolute() && script.ends_with("scripts/mlx/finetune_wrapper.py")) {
+    if is_module || (script.is_absolute() && is_mlx_script(script)) {
         CmdlineVerification::Mlx(argv.join(" "))
     } else {
         CmdlineVerification::NotMlx
