@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-deps-actions",
+  "task": "Update the actions/setup-node and step-security/harden-runner pins (#326, #328)",
+  "changeContext": {
+    "paths": [
+      ".github/workflows/**",
+      ".github/workflows/ci.yml",
+      ".github/workflows/release.yml",
+      ".github/workflows/supply-chain-fixture.yml",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-deps-actions.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is two action pins: actions/setup-node 7.1.0 -> 7.2.0 in ci.yml and release.yml (Dependabot #328), and step-security/harden-runner 2.23.0 -> 2.24.0 in supply-chain-fixture.yml (#326). No permission, input, trigger or runner change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Both Dependabot PRs were blocked by the missing operational trace. The supply-chain failure on #328 came from the yanked serde 1.0.229, already replaced on main by #325."
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Updated the pins together with this trace. Both full commit SHAs equal the upstream release tags v7.2.0 and v2.24.0, resolved through the GitHub API."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "The mutable-input guard and every part of make verify passed locally. setup-node 7.2.0 ran on GitHub in the CI of #328, whose verify job passed.",
+      "scope": "Local macOS worktree; GitHub macos-15 runner for the #328 run, on an older base commit",
+      "evidence": [
+        "policy:check-mutable-inputs passed for 9 files",
+        "ci:run-48590045789 verify job success with setup-node 8fccf151 (the run as a whole failed in supply-chain on the yanked serde)",
+        "test:every make verify part exit 0; cargo test 805 passed, 13 ignored"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Dispatched the egress fixture on this branch and on main. With harden-runner 2.24.0 the permitted github.com stayed reachable and the build probe confirmed example.com was blocked, the same result as 2.23.0 on main.",
+      "scope": "GitHub macos-15 runner, workflow_dispatch",
+      "evidence": [
+        "ci:run-51139547220 success on deps/actions-2026-12-23 with harden-runner a0aec960",
+        "ci:run-51139553458 success on main with harden-runner aebdcf61"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "environment_limit",
+      "summary": "release.yml runs only on a version tag, so setup-node 7.2.0 has not been exercised there."
+    },
+    {
+      "id": "e7",
+      "type": "completion_claim",
+      "summary": "Both pins match upstream releases and work in the workflows that could be run. The release workflow remains unexercised until the next release.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "task_outcome",
+      "summary": "Action updates ready to merge.",
+      "state": "A"
+    }
+  ]
+}
