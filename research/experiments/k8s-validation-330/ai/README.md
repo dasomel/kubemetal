@@ -6,14 +6,15 @@ inputs and task text. `a1`, `a2`: no skill. `b1`, `b2`: with
 `34f93c1e409156958cc7c410ab1aa88ab512f10f`, read from a temporary copy. No KubeShark text is
 stored here.
 
-| Run | Tokens | Seconds | Tool calls |
+| Run | Final context (tokens) | Seconds | Tool calls |
 |---|---|---|---|
 | a1 | 70,925 | 45 | 4 |
 | a2 | 70,449 | 42 | 4 |
 | b1 | 112,314 | 64 | 9 |
 | b2 | 112,022 | 63 | 11 |
 
-Tokens are the totals the harness reported, including the context every subagent starts with.
+The token figure is the context at the end of the run plus its output, as the harness reported it, not
+consumption. About 45k of each was there at the start. Cumulative input of the b runs was about 2.2x the a runs.
 Both b runs read SKILL.md and the same nine reference files.
 
 ## Rerun
@@ -46,10 +47,12 @@ references it points to, and let the task, allowed files and output format take 
 
 ## Limits
 
-- **Not fully blind.** The harness preloads this repository's `AGENTS.md`, which states the
-  ExternalName rule behind cases 23 and 26. Both arms had it. b1 reported this itself.
+- **Not fully blind.** The harness preloads this repository's `AGENTS.md` and recent commit titles. They
+  state or hint at the rules behind cases 1, 19, 23, 25 and 26, and relate to 22. All runs had them, so the
+  comparison between arms holds, but absolute scores may be inflated. b1 reported part of this itself.
 - **Ceiling.** Without the skill, 17 of 18 were already found, so this corpus cannot show a
   small benefit. A diff also points at the change; reviewing whole files would be harder.
 - One model, two runs per arm.
-- `wildcard` is the key's word for case 24. a2 and b1 described the defect without it, so the
-  shared rule scores them as missed. The key was not changed after seeing this.
+- The inputs do not say whether 192.168.56.1 is the host, so a1's alarm on control case 26 is a fair question.
+- a2 and b1 described the wildcard RBAC defect (case 24) in words the key's pattern does not cover, so
+  the shared rule scores them as missed. The key was not changed after seeing this.

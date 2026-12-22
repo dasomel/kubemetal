@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 
 EXPERIMENT = Path(__file__).resolve().parents[2] / "research/experiments/k8s-validation-330"
-sys.path.insert(0, str(EXPERIMENT))
-sys.path.insert(0, str(EXPERIMENT / "ai"))
+_PATH = list(sys.path)
+sys.path[:0] = [str(EXPERIMENT), str(EXPERIMENT / "ai")]
 
 import corpus  # noqa: E402
 import crosscheck  # noqa: E402
@@ -18,6 +18,9 @@ import inputs  # noqa: E402
 import miniyaml  # noqa: E402
 import score  # noqa: E402
 import score_ai  # noqa: E402
+
+# The modules have generic names: do not leave their directories importable for other tests.
+sys.path[:] = _PATH
 
 BASE = (EXPERIMENT / "base.yaml").read_text()
 
