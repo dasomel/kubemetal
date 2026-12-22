@@ -87,6 +87,8 @@ pub fn spawn_heartbeat(app: tauri::AppHandle) {
                     state
                         .serving_needs_reverification
                         .store(true, std::sync::atomic::Ordering::SeqCst);
+                    app.state::<crate::services::mlx_lifecycle::serving_watchdog::ServingWatchdogState>()
+                        .note_wake();
                 }
                 crate::services::mlx_lifecycle::scan_report::scan_and_record(
                     &app,

@@ -69,10 +69,16 @@ async fn check_health(url: &str) -> String {
 /// 두드려야 해서 재사용한다 — 별도 사본을 두면 판정 기준이 갈라질 때 한쪽만 고쳐지는
 /// 사고가 난다(AGENTS.md "같은 사실 두 곳 금지"; 2026-09-23 리뷰로 통합).
 pub(crate) async fn check_serving_health(base_url: &str) -> String {
-    let mut cmd = match external_command("curl") {
-        Ok(c) => c,
-        Err(_) => return "unreachable".into(),
-    };
+    probe_serving_health(base_url)
+        .await
+        .unwrap_or_else(|_| "unreachable".into())
+}
+
+/// `check_serving_health`와 같은 판정이지만, curl 자체를 실행하지 못한 경우는 `Err`로
+/// 구분한다 — 서빙 워치독(D62)이 이를 서버 실패로 세지 않기 위함(D22).
+pub(crate) async fn probe_serving_health(base_url: &str) -> Result<String, String> {
+    let mut cmd =
+        external_command("curl").map_err(|e| format!("curl executable not found: {e}"))?;
     let url = format!("{base_url}/models");
     let output = cmd
         .args([
@@ -88,8 +94,9 @@ pub(crate) async fn check_serving_health(base_url: &str) -> String {
         .output()
         .await;
     match output {
-        Ok(out) if String::from_utf8_lossy(&out.stdout) == "200" => "ok".into(),
-        _ => "unreachable".into(),
+        Ok(out) if String::from_utf8_lossy(&out.stdout) == "200" => Ok("ok".into()),
+        Ok(_) => Ok("unreachable".into()),
+        Err(e) => Err(format!("curl execution failed: {e}")),
     }
 }
 

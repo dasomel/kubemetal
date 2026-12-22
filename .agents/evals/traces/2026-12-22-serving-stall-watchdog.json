@@ -6,6 +6,8 @@
   "changeContext": {
     "paths": [
       "src-tauri/**",
+      "src-tauri/src/services/mlx_lifecycle/wake.rs",
+      "src-tauri/src/commands/access.rs",
       "src-tauri/src/lib.rs",
       "src-tauri/src/ipc_types_drift.rs",
       "src-tauri/src/services/mlx_lifecycle/mod.rs",
@@ -27,7 +29,7 @@
     {
       "id": "e1",
       "type": "scope_check",
-      "summary": "Owner approved on 2026-12-22 the read-only get_serving_watchdog_status IPC and D62 notify-only entry (no automatic restart/SIGTERM, no chat in-flight IPC). Scope strictly follows disjoint E1 file ownership with src-tauri/src/commands/mlx.rs left untouched."
+      "summary": "Owner approved on 2026-12-22 the read-only get_serving_watchdog_status IPC and D62 notify-only entry (no automatic restart/SIGTERM, no chat in-flight IPC). Scope strictly follows disjoint E1 file ownership with src-tauri/src/commands/mlx.rs left untouched. Review fixes additionally touch commands/access.rs and wake.rs."
     },
     {
       "id": "e2",
@@ -70,12 +72,30 @@
       ]
     },
     {
+      "id": "e8",
+      "type": "bug_fix",
+      "summary": "Review fixes: probe after a 3-tick grace period while serving_needs_reverification stays set; reset the failure streak on wake (an already unresponsive PID keeps state and count); do not count probe-execution errors as server failures (last_error only; check_serving_health behaviour unchanged for other callers); document the >60s startup blind spot in D62."
+    },
+    {
+      "id": "e9",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Three new tests failed against no-op stubs (10 passed, 3 failed) and pass with the fix.",
+      "scope": "Unit and SSR tests on macOS; no live app or mlx_lm.server run, wake.rs call site not unit-tested",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib serving_watchdog: 13 passed, 0 failed",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib recovery_events: 7 passed, 0 failed",
+        "test:make test-frontend: 124 passed, 0 failed"
+      ]
+    },
+    {
       "id": "e6",
       "type": "completion_claim",
       "summary": "Post-ready notify-only serving stall watchdog (E1, D62) is implemented and passes all targeted tests and make verify. Not verified: live macOS/Tauri app runtime and real mlx_lm.server kill -STOP / kill -CONT ~45s stall and recovery cycle.",
       "evidence": [
         "e4",
-        "e5"
+        "e5",
+        "e9"
       ]
     },
     {
