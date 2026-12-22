@@ -1,0 +1,109 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-manifest-crosscheck",
+  "task": "Add a gate to make verify that fails when the shipped stack's Kubernetes objects do not fit together (#354, D67)",
+  "changeContext": {
+    "paths": [
+      "scripts/ci/check_manifests.py",
+      "scripts/ci/manifest_fields.py",
+      "scripts/ci/manifest_model.py",
+      "scripts/ci/manifest_netpol.py",
+      "scripts/ci/manifest_rules.py",
+      "scripts/ci/manifest_yaml.py",
+      "scripts/ci/test_check_manifests.py",
+      "Makefile",
+      "docs/build-target-map.md",
+      "docs/03-mvp-design.md",
+      "docs/22-k8s-manifest-validation-evaluation.md",
+      "research/experiments/k8s-validation-330/README.md",
+      ".agents/evals/traces/2026-12-manifest-crosscheck.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #354: a standard-library checker, its tests, the lint wiring, D67 and docs. No manifest, render.sh, application code or cluster change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "While writing the checker, four added unit tests failed against its first version: a commented-out shell URL counted as traffic, a Job sharing a Service's labels was required to expose the port, a selector-only egress rule toward an external host was undecidable instead of blocked, and a ' #' inside quotes in a plain scalar was kept.",
+      "evidence": [
+        "test:python3 -B scripts/ci/test_check_manifests.py before the fix: Ran 51 tests, 4 failures"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Fixed the four cases in the new checker before the first commit."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the final code, independent parts in parallel and test_simulated_gpu.sh in the foreground.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
+      "evidence": [
+        "test:cargo test --locked --lib: 808 passed, 0 failed, 13 ignored",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle 4, scripts/ci 63: all OK",
+        "test:pnpm test:frontend: 151 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests, test_check_manifests (51), license self-test and check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "The checker reports nothing on the sources and on real render.sh output for colima, an external IP bridge and an external DNS bridge. Ten one-line mutations of the colima render: nine produced the expected finding and one that removes an unused label produced none. With kubectl removed from PATH the skip is printed.",
+      "scope": "kubectl 1.38 client-side kustomize only; no cluster",
+      "evidence": [
+        "test:check_manifests.py with and without kubectl on PATH: exit 0, NOT CHECKED line without it",
+        "test:one-off mutation sweep over render.sh --namespace default --keep-bridge"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "reproduction",
+      "summary": "An independent review of 3207651 reported four medium defects (ExternalName egress undecidable, IP literals passing unjudged, misspelled fields passing, run-time hosts exiting 2) and several low ones. Tests written for them failed before the fix.",
+      "evidence": [
+        "test:python3 -B scripts/ci/test_check_manifests.py with the new tests, before the fix: Ran 64 tests, failing"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "bug_fix",
+      "summary": "Fixed those, added NOT CHECKED as a third outcome, and removed the RoleBinding and Endpoints handling; those kinds are now refused. A second review of 00f32c1 found that NOT CHECKED hid egress blocked by selector-only rules; its tests failed first and that is fixed too."
+    },
+    {
+      "id": "e9",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify again on the code after the review fixes; test_simulated_gpu.sh in the foreground.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14",
+      "evidence": [
+        "test:cargo fmt, clippy -D warnings, cargo test --locked --lib: 808 passed, 0 failed, 13 ignored",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, scripts/ci 77, airgap bundle 4: all OK",
+        "test:pnpm test:frontend: 151 passed; tsc, design.md lint, lint scripts, check_manifests, license checks, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "completion_claim",
+      "summary": "make lint runs the cross-check. The lead ran a held-out evaluation on commit 3207651: 26/26 defects, 5/5 uninterpretable inputs refused, 0 false findings, 3 of 22 valid controls refused as unsupported YAML. The same set scored the same on 00f32c1 and on the code of the final commit. The reviewer's 41 new cases scored 34 on 00f32c1; four of the seven misses were the selector-only block, fixed since. Not verified: CI runners and a live cluster.",
+      "evidence": [
+        "e9"
+      ]
+    },
+    {
+      "id": "e10",
+      "type": "task_outcome",
+      "summary": "Review findings fixed on test/manifest-crosscheck-354; ready for the pull request.",
+      "state": "A"
+    }
+  ]
+}

@@ -4,6 +4,10 @@ Compares ways of finding manifest defects before anything is adopted. Nothing he
 gate, touches product code, or contacts a cluster. Conclusions:
 `docs/22-k8s-manifest-validation-evaluation.md`. AI review arms: `ai/README.md`.
 
+> **Never apply `cases/` to a cluster.** The files are deliberately broken and insecure
+> manifests, including cluster-wide wildcard RBAC. They carry no marker of their own, to keep
+> reviewers blind.
+
 Location: `research/README.md` reserves `research/experiments/<experiment-id>/` for this.
 `evidence/` holds product-run artifacts and `docs/` numbering is for design documents. No row
 was added to `research/evidence/*.jsonl`: its validator requires a revision already on `main`.
