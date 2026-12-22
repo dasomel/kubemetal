@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-training-stop-state",
+  "task": "Fix #357: a training run counts as over only when its process is known to be gone (D68)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "src-tauri/src/commands/cumetal.rs",
+      "src-tauri/src/commands/guardrails.rs",
+      "src-tauri/src/commands/metrics/admission_tests.rs",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/commands/mlx/training_staging.rs",
+      "src-tauri/src/commands/mlx/training_staging/tests.rs",
+      "src-tauri/src/commands/mlx/training_staging/tests/safety.rs",
+      "src-tauri/src/commands/mlx/training_staging/tests/stop.rs",
+      "src-tauri/src/services/gpu_benchmark/tests.rs",
+      "src-tauri/src/services/mlx_lifecycle/admission.rs",
+      "src-tauri/src/services/mlx_lifecycle/admission/tests.rs",
+      "src-tauri/src/services/mlx_lifecycle/session/tests.rs",
+      "src/components/mlx/MlxFineTuneCard.tsx",
+      "src/components/pipeline/PipelineView.tsx",
+      "src/i18n/translations.ts",
+      "src/lib/trainingStatus.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/training-status.test.mjs",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-training-stop-state.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #357: the training stop path, terminate_pid, guardrail pause/resume, the status shown in the UI, D68 and docs. The other #13 defects are not touched. No app start, no real training, nothing done in ~/.kubemetal; tests signal only child processes they start."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "With test seams added and behaviour unchanged, the new tests failed on the old logic.",
+      "evidence": [
+        "test:cargo test --locked --lib before the fix: 810 passed, 12 failed",
+        "test:pnpm test:frontend before the fix: 151 passed, 2 failed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Stop holds a non-terminal stopping status until the exit is confirmed; a failed stop returns to the real state with stop_error; pause and resume signal under the slot lock; terminate_pid treats a gone process as success and still refuses a live unverifiable one."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the committed code, independent parts in parallel and test_simulated_gpu.sh in the foreground.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
+      "evidence": [
+        "test:cargo test --locked --lib: 822 passed, 0 failed, 13 ignored",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 153 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Repeated the previously flaky paused-group stop test and the stop-related tests under CPU load. A repeated full-suite loop under 24 busy processes is not counted as passing: its first run failed two tests outside this change (cumetal setup and harness), and the second was stopped unfinished after failing two (hung benchmark timeout and the cumetal harness test).",
+      "scope": "Same host, other work running",
+      "evidence": [
+        "test:terminate_pid_lets_a_paused_group_run_its_sigterm_handler under 24 yes processes: 100 passed, 0 failed",
+        "test:93 stop, terminate, guardrail and staging tests under 14 yes processes: 15 of 15 runs passed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "A run is reported over only after its process is confirmed gone. Not verified: the running Tauri app and its UI, a real MLX training run, a real guardrail pause during a stop.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #357 on branch fix/training-stop-state; app-level runtime check remains.",
+      "state": "A"
+    }
+  ]
+}
