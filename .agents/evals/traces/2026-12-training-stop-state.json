@@ -13,6 +13,7 @@
       "src-tauri/src/commands/guardrails.rs",
       "src-tauri/src/commands/metrics/admission_tests.rs",
       "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/commands/mlx/stop_tests.rs",
       "src-tauri/src/commands/mlx/training_staging.rs",
       "src-tauri/src/commands/mlx/training_staging/tests.rs",
       "src-tauri/src/commands/mlx/training_staging/tests/safety.rs",
@@ -20,9 +21,11 @@
       "src-tauri/src/services/gpu_benchmark/tests.rs",
       "src-tauri/src/services/mlx_lifecycle/admission.rs",
       "src-tauri/src/services/mlx_lifecycle/admission/tests.rs",
+      "src-tauri/src/services/mlx_lifecycle/recovery_events.rs",
       "src-tauri/src/services/mlx_lifecycle/session/tests.rs",
       "src/components/mlx/MlxFineTuneCard.tsx",
       "src/components/pipeline/PipelineView.tsx",
+      "src/hooks/useMlx.ts",
       "src/i18n/translations.ts",
       "src/lib/trainingStatus.ts",
       "src/types/ipc.ts",
@@ -43,13 +46,14 @@
       "summary": "With test seams added and behaviour unchanged, the new tests failed on the old logic.",
       "evidence": [
         "test:cargo test --locked --lib before the fix: 810 passed, 12 failed",
-        "test:pnpm test:frontend before the fix: 151 passed, 2 failed"
+        "test:pnpm test:frontend before the fix: 151 passed, 2 failed",
+        "test:after review, cargo test --locked --lib before the second fix: the new stop, unreaped-child, foreign-process and retention tests failed; pnpm test:frontend 152 passed, 1 failed"
       ]
     },
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "Stop holds a non-terminal stopping status until the exit is confirmed; a failed stop returns to the real state with stop_error; pause and resume signal under the slot lock; terminate_pid treats a gone process as success and still refuses a live unverifiable one."
+      "summary": "Stop holds a non-terminal stopping status until the exit is confirmed; a failed stop returns to the real state with stop_error; pause and resume signal under the slot lock; terminate_pid treats a target that is gone after the request, including an unreaped exited child, as success and still refuses a live unverifiable one. After review: an accepted stop intent is never cleared, a run that finished before any stop is left to complete, and training Stop signals only our own unreaped child."
     },
     {
       "id": "e4",
@@ -58,7 +62,7 @@
       "summary": "Ran every part of make verify on the committed code, independent parts in parallel and test_simulated_gpu.sh in the foreground.",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
       "evidence": [
-        "test:cargo test --locked --lib: 822 passed, 0 failed, 13 ignored",
+        "test:cargo test --locked --lib three times: 832 passed, 0 failed, 13 ignored each",
         "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
         "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
         "test:pnpm test:frontend: 153 passed, 0 failed",
@@ -70,11 +74,12 @@
       "id": "e5",
       "type": "verification",
       "status": "passed",
-      "summary": "Repeated the previously flaky paused-group stop test and the stop-related tests under CPU load. A repeated full-suite loop under 24 busy processes is not counted as passing: its first run failed two tests outside this change (cumetal setup and harness), and the second was stopped unfinished after failing two (hung benchmark timeout and the cumetal harness test).",
+      "summary": "Repeated the previously flaky paused-group stop test and stop-related tests under CPU load. After review it still failed 3 of 348 runs: the child was alive and its handler had never run, a race in the test child, fixed by short sleeps. An earlier full-suite loop under 24 busy processes is not counted as passing: its first run failed two tests outside this change and the second was stopped unfinished.",
       "scope": "Same host, other work running",
       "evidence": [
-        "test:terminate_pid_lets_a_paused_group_run_its_sigterm_handler under 24 yes processes: 100 passed, 0 failed",
-        "test:93 stop, terminate, guardrail and staging tests under 14 yes processes: 15 of 15 runs passed"
+        "test:terminate_pid_lets_a_paused_group_run_its_sigterm_handler on the final test under 14 yes processes: 349 runs, 0 failed",
+        "test:85 stop, terminate, guardrail and staging tests under 14 yes processes: 10 of 10 runs passed",
+        "test:mutating the kill path, the Start guard, the post-SIGKILL wait, the reuse check, the EPERM branch, the finished probe, zombie handling and the recorded start time each made a test fail"
       ]
     },
     {
