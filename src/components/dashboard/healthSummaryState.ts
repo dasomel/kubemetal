@@ -1,5 +1,50 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { SystemHealthSummary } from '../../types/ipc';
+import type { HealthState, SystemHealthSummary } from '../../types/ipc';
+
+export interface HealthStateVisuals {
+  dotClass: string;
+  badgeClass: string;
+  causeClass: string;
+}
+
+// D63: maps each of the 6 structured states exclusively to DESIGN.md color tokens.
+// Stale snapshots after a failed refresh always collapse to muted `unknown` tokens (D22).
+const HEALTH_STATE_VISUALS: Record<HealthState, HealthStateVisuals> = {
+  ready: {
+    dotClass: 'bg-success',
+    badgeClass: 'bg-success/10 text-success',
+    causeClass: 'text-inkMuted',
+  },
+  pending: {
+    dotClass: 'bg-primary',
+    badgeClass: 'bg-primary/10 text-primary',
+    causeClass: 'text-primary',
+  },
+  warning: {
+    dotClass: 'bg-warning',
+    badgeClass: 'bg-warning/10 text-warning',
+    causeClass: 'text-warning',
+  },
+  failed: {
+    dotClass: 'bg-danger',
+    badgeClass: 'bg-danger/10 text-danger',
+    causeClass: 'text-danger',
+  },
+  stopped: {
+    dotClass: 'bg-inkFaint',
+    badgeClass: 'bg-inkFaint/10 text-inkMuted',
+    causeClass: 'text-inkMuted',
+  },
+  unknown: {
+    dotClass: 'bg-inkFaint',
+    badgeClass: 'bg-inkFaint/10 text-inkFaint',
+    causeClass: 'text-inkFaint',
+  },
+};
+
+export function getHealthStateVisuals(status: HealthState, stale = false): HealthStateVisuals {
+  return stale ? HEALTH_STATE_VISUALS.unknown : HEALTH_STATE_VISUALS[status];
+}
 
 export interface HealthSummaryState {
   summary: SystemHealthSummary | null;

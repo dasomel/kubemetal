@@ -35,7 +35,8 @@ use crate::commands::{
     prefect, rag,
 };
 use crate::services::{
-    cumetal, deploy_operation, mlx_lifecycle, model_download, support_bundle, training_dataset,
+    cumetal, deploy_operation, health_classification, mlx_lifecycle, model_download,
+    support_bundle, training_dataset,
 };
 
 const HAND_WRITTEN_TS: &str = include_str!("../../src/types/ipc.ts");
@@ -58,6 +59,9 @@ fn rust_types() -> specta::Types {
         .register::<guardrails::GuardrailStatus>()
         .register::<health::DeployTargetHealth>()
         .register::<health::SystemHealthSummary>()
+        .register::<health_classification::ComponentHealth>()
+        .register::<health_classification::HealthComponents>()
+        .register::<health_classification::HealthState>()
         .register::<kagent::KagentDiagnosticReport>()
         .register::<kagent::KagentModelConfigSummary>()
         .register::<kagent::KagentModelStatus>()
@@ -890,7 +894,7 @@ fn registered_rust_ipc_types_all_have_a_same_named_ts_twin() {
         .collect();
     assert_eq!(
         types.roots().len(),
-        55,
+        58,
         "root count changed — update the expectation with the list"
     );
     assert!(
@@ -903,7 +907,7 @@ fn registered_rust_ipc_types_all_have_a_same_named_ts_twin() {
 fn ipc_ts_matches_rust_ipc_types() {
     let (shared, errors) = drift_report(&rust_side_typescript(), HAND_WRITTEN_TS);
     assert!(
-        shared.len() >= 55,
+        shared.len() >= 58,
         "only {} shared types compared: {shared:?}",
         shared.len()
     );

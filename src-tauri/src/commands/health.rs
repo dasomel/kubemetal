@@ -12,6 +12,9 @@ use crate::commands::deploy_target::load_deploy_target;
 use crate::commands::guardrails::{get_guardrail_status, GuardrailStatus};
 use crate::commands::kagent::{get_kagent_diagnostics, KagentDiagnosticReport};
 use crate::services::deploy_target::IntegrationLevel;
+use crate::services::health_classification::{
+    classify_system_health, ComponentHealth, DeployTargetObservation, HealthComponents,
+};
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(specta::Type))]
@@ -32,6 +35,10 @@ pub struct SystemHealthSummary {
     pub deploy_target_error: Option<String>,
     /// "healthy" | "degraded" | "unknown" — `derive_overall_status_with_target`가 매기는 최소 판정.
     pub overall: String,
+    /// D63: 6-상태 전체 판정(`ready`/`pending`/`warning`/`failed`/`stopped`/`unknown`)과 대표 원인.
+    pub overall_detail: ComponentHealth,
+    /// D63: 컴포넌트별 구조화된 상태 및 안정 원인 코드(D31).
+    pub components: HealthComponents,
 }
 
 /// 외부 배포 대상의 헬스(#17). D30: 외부 클러스터 기본은 L1 에이전트 온리이고, L2
@@ -128,6 +135,20 @@ pub async fn get_system_health_summary(
         kagent.as_ref(),
         target_check,
     );
+    let target_obs = match (&deploy_target, deploy_target_error.as_deref()) {
+        (_, Some(err)) => DeployTargetObservation::LoadFailed(err),
+        (Some(target), None) => DeployTargetObservation::External(target),
+        (None, None) => DeployTargetObservation::Colima,
+    };
+    let (overall_detail, components) = classify_system_health(
+        colima.as_ref(),
+        colima_error.as_deref(),
+        guardrails.as_ref(),
+        guardrails_error.as_deref(),
+        kagent.as_ref(),
+        kagent_error.as_deref(),
+        target_obs,
+    );
 
     let snapshot = crate::services::support_bundle::health_snapshot::HealthSnapshot::new()?;
     let summary = SystemHealthSummary {
@@ -142,6 +163,8 @@ pub async fn get_system_health_summary(
         deploy_target,
         deploy_target_error,
         overall,
+        overall_detail,
+        components,
     };
     crate::services::support_bundle::health_snapshot::retain_summary(&summary)?;
     Ok(summary)
@@ -284,6 +307,10 @@ mod tests {
             mlflow_ready: true,
             seaweedfs_ready: true,
             artifact_store_wired: true,
+            mlflow_progressing: false,
+            seaweedfs_progressing: false,
+            stack_provisioned: true,
+            stack_probe_error: None,
         }
     }
 
@@ -307,6 +334,9 @@ mod tests {
             kagent_ready: true,
             kagent_installed: true,
             pod_issues_count: 0,
+            kagent_pending_pods: 0,
+            stack_pending_pods: 0,
+            kagent_starting: false,
             recent_diagnosis: "ok".to_string(),
             recommended_action: "none".to_string(),
             active_agents: vec![],
@@ -611,5 +641,116 @@ mod tests {
         assert_eq!(json["kagent_error"], "kubectl timed out");
         let json = serde_json::to_value(external(IntegrationLevel::FullStack, None)).unwrap();
         assert_eq!(json["integration_level"], "full-stack");
+    }
+
+    #[test]
+    fn expanded_health_summary_preserves_support_bundle_snapshot_and_verifiers() {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut colima = healthy_colima();
+        colima.is_running = false;
+        colima.kubernetes_active = false;
+        colima.mlflow_ready = false;
+        colima.seaweedfs_ready = false;
+        colima.stack_provisioned = false;
+        let guardrails = healthy_guardrails();
+        let mut kagent = healthy_kagent();
+        kagent.kagent_installed = false;
+        kagent.kagent_ready = false;
+
+        let (overall_detail, components) = classify_system_health(
+            Some(&colima),
+            None,
+            Some(&guardrails),
+            None,
+            Some(&kagent),
+            None,
+            DeployTargetObservation::Colima,
+        );
+        let snapshot =
+            crate::services::support_bundle::health_snapshot::HealthSnapshot::new().unwrap();
+        let summary = SystemHealthSummary {
+            correlation_id: snapshot.correlation_id.clone(),
+            observed_at: snapshot.observed_at.clone(),
+            overall: derive_overall_status_with_target(
+                Some(&colima),
+                Some(&guardrails),
+                Some(&kagent),
+                TargetCheck::Colima,
+            ),
+            colima: Some(colima),
+            colima_error: None,
+            guardrails: Some(guardrails),
+            guardrails_error: None,
+            kagent: Some(kagent),
+            kagent_error: None,
+            deploy_target: None,
+            deploy_target_error: None,
+            overall_detail,
+            components,
+        };
+
+        assert_eq!(summary.overall, "degraded");
+        assert_eq!(
+            summary.overall_detail.status,
+            crate::services::health_classification::HealthState::Stopped
+        );
+        assert_eq!(
+            summary.overall_detail.cause_code.as_deref(),
+            Some("colima_stopped")
+        );
+
+        crate::services::support_bundle::health_snapshot::retain_summary(&summary).unwrap();
+        let retained_json =
+            crate::services::support_bundle::health_snapshot::retained(&summary.correlation_id)
+                .unwrap();
+        assert_eq!(
+            crate::services::support_bundle::health_snapshot::from_json(retained_json.as_bytes()),
+            Some(snapshot)
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "kubemetal-health-e3-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bundle = crate::services::support_bundle::generate_support_bundle(
+            &dir,
+            None,
+            Some(retained_json),
+            crate::services::support_bundle::collect_app_os_version_info(None),
+            vec![],
+        )
+        .unwrap();
+        let rust_report = crate::services::support_bundle::verify_support_bundle_dir(
+            std::path::Path::new(&bundle.bundle_dir),
+            None,
+        )
+        .unwrap();
+        assert!(rust_report.verified);
+        assert_eq!(
+            rust_report.health_link_status,
+            crate::services::support_bundle::HealthLinkStatus::Linked
+        );
+
+        let verifier = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .join("scripts/support/verify_support_bundle.py");
+        let python = crate::services::process::resolve_cli_path("python3").unwrap();
+        let out = std::process::Command::new(python)
+            .arg(&verifier)
+            .arg(&bundle.bundle_dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "verify_support_bundle.py failed: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("RESULT: OK"));
+        assert!(stdout.contains("health snapshot: linked"));
     }
 }
