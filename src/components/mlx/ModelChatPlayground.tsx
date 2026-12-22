@@ -21,66 +21,37 @@ import {
 import type { RagQueryResponse, RagSearchResult, MlxRuntime } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
 import {
+  MIN_BASELINE_SAMPLES,
+  buildLatencyModelKey,
+  getModelLatencyHistory,
+  resetModelLatencyBaseline,
+} from '../../lib/inferenceLatency';
+import {
   DEFAULT_IDLE_TIMEOUT_SEC,
+  DEFAULT_TOTAL_TIMEOUT_SEC,
   DEFAULT_TTFT_TIMEOUT_SEC,
   MAX_IDLE_TIMEOUT_SEC,
+  MAX_TOTAL_TIMEOUT_SEC,
   MAX_TTFT_TIMEOUT_SEC,
-  MIN_BASELINE_SAMPLES,
   MIN_IDLE_TIMEOUT_SEC,
+  MIN_TOTAL_TIMEOUT_SEC,
   MIN_TTFT_TIMEOUT_SEC,
-  buildLatencyModelKey,
   clampIdleTimeoutSec,
+  clampTotalTimeoutSec,
   clampTtftTimeoutSec,
-  classifyPlaygroundAbort,
   createRequestTimeoutGuard,
-  getModelLatencyHistory,
-  recordLatencySample,
-  resetModelLatencyBaseline,
-  type LatencyEvaluation,
-  type LatencyMetricKind,
+  runPlaygroundRequest,
+  type MessagePerf,
   type RequestTimeoutGuard,
-} from '../../lib/inferenceLatency';
-
-/**
- * 서빙 품질 계측. 스트리밍은 TTFT·처리량을, 비스트리밍은 총 응답 시간(totalMs)을 기록한다.
- * 측정되지 않은 항목은 생략해 0과 미측정을 혼동하지 않는다(D22).
- *
- * `exactTokens`가 왜 필요한가: 토큰 수의 정확한 출처는 서버가 보내는 `usage.completion_tokens`
- * 뿐이다. mlx_lm.server가 스트리밍에서 usage를 안 보내는 경우가 있어, 그때는 content delta
- * 청크 수로 근사한다. 근사값을 tok/s라고 단정해 표시하면 안 되므로 플래그로 구분한다.
- */
-export interface MessagePerf {
-  /** 스트리밍 전용: 요청 전송부터 첫 content delta까지(ms). */
-  ttftMs?: number;
-  /** 요청 전송부터 응답 완료까지 총 소요 시간(ms). */
-  totalMs?: number;
-  /** 첫 토큰 이후 생성 구간의 처리량 — TTFT를 포함하면 짧은 응답에서 값이 왜곡된다. */
-  tokensPerSec?: number;
-  tokens?: number;
-  exactTokens?: boolean;
-  /**
-   * tok/s가 서버 보고값인가. mlx-vlm 서버는 매 청크 `timings.predicted_per_second`를
-   * 보낸다(실측 0.6.7) — 서버가 직접 잰 값이라 클라이언트 근사보다 정확하므로 우선한다.
-   */
-  serverTps?: boolean;
-  /** 로컬 모델 기준선 대비 지연 판정(Playground 요청 전용). */
-  latency?: {
-    modelKey: string;
-    kind: LatencyMetricKind;
-    metricMs: number;
-    evaluation: LatencyEvaluation;
-  };
-}
+} from '../../lib/playgroundRequest';
 
 export interface ModelChatPerfBarProps {
   perf: MessagePerf;
-  canResetBaseline?: boolean;
   onResetBaseline?: () => void;
 }
 
 export const ModelChatPerfBar: React.FC<ModelChatPerfBarProps> = ({
   perf,
-  canResetBaseline = false,
   onResetBaseline,
 }) => {
   const { t } = useTranslation();
@@ -128,7 +99,7 @@ export const ModelChatPerfBar: React.FC<ModelChatPerfBarProps> = ({
           className="text-inkFaint"
         >
           {t('chat.latency.collectingBadge', {
-            count: evaluation.sampleCount,
+            count: latency.storedCount,
             min: MIN_BASELINE_SAMPLES,
           })}
         </span>
@@ -176,7 +147,7 @@ export const ModelChatPerfBar: React.FC<ModelChatPerfBarProps> = ({
           </span>
         )}
 
-      {latency && canResetBaseline && onResetBaseline && (
+      {latency && onResetBaseline && (
         <button
           type="button"
           onClick={onResetBaseline}
@@ -259,6 +230,7 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
   const [showSettings, setShowSettings] = useState(initialShowSettings);
   const [ttftTimeoutInput, setTtftTimeoutInput] = useState(String(DEFAULT_TTFT_TIMEOUT_SEC));
   const [idleTimeoutInput, setIdleTimeoutInput] = useState(String(DEFAULT_IDLE_TIMEOUT_SEC));
+  const [totalTimeoutInput, setTotalTimeoutInput] = useState(String(DEFAULT_TOTAL_TIMEOUT_SEC));
 
   // RAG state
   const [ragEnabled, setRagEnabled] = useState(true);
@@ -268,7 +240,7 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
   // Generation & local latency baseline state
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [baselineSampleCounts, setBaselineSampleCounts] = useState<Record<string, number>>({});
+  const [baselineSaveFailed, setBaselineSaveFailed] = useState(false);
   const [baselineCorruptedNotice, setBaselineCorruptedNotice] = useState(false);
   // 첨부 대기 이미지(data URL). VLM 런타임에서만 채워진다.
   const [pendingImages, setPendingImages] = useState<string[]>([]);
@@ -290,11 +262,9 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
   }, [messages, loading]);
 
   useEffect(() => {
-    const { samples, corrupted } = getModelLatencyHistory(currentModelKey);
-    setBaselineSampleCounts((prev) => ({ ...prev, [currentModelKey]: samples.length }));
-    if (corrupted) {
-      setBaselineCorruptedNotice(true);
-    }
+    const { corrupted, saved } = getModelLatencyHistory(currentModelKey);
+    if (corrupted) setBaselineCorruptedNotice(true);
+    if (!saved) setBaselineSaveFailed(true);
   }, [currentModelKey]);
 
   // 언마운트 시 진행 중인 스트림/요청과 타이머를 함께 중단한다.
@@ -373,8 +343,9 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
   };
 
   const handleResetBaseline = (targetModelKey: string) => {
-    resetModelLatencyBaseline(targetModelKey);
-    setBaselineSampleCounts((prev) => ({ ...prev, [targetModelKey]: 0 }));
+    const { saved } = resetModelLatencyBaseline(targetModelKey);
+    setBaselineSaveFailed(!saved);
+    if (!saved) return;
     setBaselineCorruptedNotice(false);
     setMessages((prev) =>
       prev.map((msg) =>
@@ -464,13 +435,16 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
 
     const effectiveTtftSec = clampTtftTimeoutSec(ttftTimeoutInput);
     const effectiveIdleSec = clampIdleTimeoutSec(idleTimeoutInput);
+    const effectiveTotalSec = clampTotalTimeoutSec(totalTimeoutInput);
     setTtftTimeoutInput(String(effectiveTtftSec));
+    setTotalTimeoutInput(String(effectiveTotalSec));
     setIdleTimeoutInput(String(effectiveIdleSec));
 
     const requestModelKey = currentModelKey;
     const timeoutGuard = createRequestTimeoutGuard({
       ttftTimeoutSec: effectiveTtftSec,
       idleTimeoutSec: effectiveIdleSec,
+      totalTimeoutSec: effectiveTotalSec,
       isStreaming,
     });
     timeoutGuardRef.current = timeoutGuard;
@@ -494,273 +468,74 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
       { role: 'user', content: userContent },
     ];
 
-    const endpoint = `http://127.0.0.1:${port}/v1/chat/completions`;
+    const updateAssistant = (update: (msg: Message) => Partial<Message>) => {
+      setMessages((prev) =>
+        prev.map((msg) => (msg.id === assistantMsgId ? { ...msg, ...update(msg) } : msg)),
+      );
+    };
+    const appendNotice = (notice: string) => {
+      updateAssistant((msg) => ({
+        content: msg.content ? `${msg.content}\n\n${notice}` : notice,
+      }));
+    };
+    const showError = (message: string) => {
+      updateAssistant(() => ({
+        content: t('chat.err.unexpected', {
+          message: message || t('chat.err.unexpectedFallback'),
+        }),
+      }));
+    };
 
     try {
-      if (isStreaming) {
-        const t0 = performance.now();
-        let tFirstToken: number | null = null;
-        let deltaChunks = 0;
-        let usageTokens: number | null = null;
-        let serverTps: number | null = null;
+      const outcome = await runPlaygroundRequest({
+        endpoint: `http://127.0.0.1:${port}/v1/chat/completions`,
+        body: {
+          model: modelPath || 'default',
+          messages: apiMessages,
+          temperature,
+          max_tokens: maxTokens,
+        },
+        stream: isStreaming,
+        guard: timeoutGuard,
+        modelKey: requestModelKey,
+        onContent: (content) => updateAssistant(() => ({ content })),
+      });
 
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: modelPath || 'default',
-            messages: apiMessages,
-            temperature,
-            max_tokens: maxTokens,
-            stream: true,
-          }),
-          signal: timeoutGuard.signal,
-        });
-
-        if (!response.ok) {
-          const errText = await response.text();
-          throw new Error(t('chat.err.serverResponse', { status: response.status, error: errText }));
-        }
-
-        if (!response.body) {
-          throw new Error(t('chat.err.streamUnavailable'));
-        }
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let accumulated = '';
-        let buffer = '';
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed || trimmed.startsWith(':')) continue;
-            if (trimmed === 'data: [DONE]') continue;
-
-            if (trimmed.startsWith('data: ')) {
-              const jsonStr = trimmed.slice(6);
-              try {
-                const parsed = JSON.parse(jsonStr);
-                // 서버가 usage를 실어 보내면 그게 토큰 수의 정확한 출처다.
-                if (typeof parsed.usage?.completion_tokens === 'number') {
-                  usageTokens = parsed.usage.completion_tokens;
-                }
-                // 마지막 청크의 값이 전체 생성 구간을 가장 잘 대표한다 — 계속 덮어쓴다.
-                if (typeof parsed.timings?.predicted_per_second === 'number') {
-                  serverTps = parsed.timings.predicted_per_second;
-                }
-                const delta = parsed.choices?.[0]?.delta?.content;
-                if (delta) {
-                  if (tFirstToken === null) {
-                    tFirstToken = performance.now();
-                    timeoutGuard.markFirstToken();
-                  } else {
-                    timeoutGuard.markStreamActivity();
-                  }
-                  deltaChunks += 1;
-                  accumulated += delta;
-                  setMessages((prev) =>
-                    prev.map((msg) =>
-                      msg.id === assistantMsgId ? { ...msg, content: accumulated } : msg,
-                    ),
-                  );
-                }
-              } catch (e) {
-                // 스트림 분할로 인한 JSON 파싱 생략
-              }
-            }
-          }
-        }
-
-        // 남은 버퍼 처리
-        if (buffer.trim() && buffer.trim().startsWith('data: ') && buffer.trim() !== 'data: [DONE]') {
-          try {
-            const parsed = JSON.parse(buffer.trim().slice(6));
-            const delta = parsed.choices?.[0]?.delta?.content;
-            if (delta) {
-              if (tFirstToken === null) {
-                tFirstToken = performance.now();
-                timeoutGuard.markFirstToken();
-              } else {
-                timeoutGuard.markStreamActivity();
-              }
-              deltaChunks += 1;
-              accumulated += delta;
-              setMessages((prev) =>
-                prev.map((msg) =>
-                  msg.id === assistantMsgId ? { ...msg, content: accumulated } : msg,
-                ),
-              );
-            }
-          } catch (e) {
-            // ignore
-          }
-        }
-
-        // 계측 확정. 토큰이 하나도 안 온 응답은 계측할 게 없으므로 perf를 붙이지 않고 기준선에도 적재하지 않는다 —
-        // 0 tok/s를 표시하면 "느리다"로 읽히지만 실제로는 "측정 불가"다(D22).
-        if (tFirstToken !== null) {
-          const nowPerf = performance.now();
-          const ttftMs = Math.round(tFirstToken - t0);
-          const totalMs = Math.round(nowPerf - t0);
-          const genMs = nowPerf - tFirstToken;
-          const tokens = usageTokens ?? deltaChunks;
-          const recorded = recordLatencySample(requestModelKey, {
-            kind: 'ttft',
-            ms: ttftMs,
-            timestamp: Date.now(),
-          });
-          setBaselineSampleCounts((prev) => ({
-            ...prev,
-            [requestModelKey]: recorded.samples.length,
+      switch (outcome.status) {
+        case 'completed':
+          updateAssistant(() => ({
+            content: outcome.content || t('chat.emptyResponse'),
+            perf: outcome.perf,
           }));
-          if (recorded.corrupted) {
-            setBaselineCorruptedNotice(true);
+          if (outcome.corrupted) setBaselineCorruptedNotice(true);
+          if (outcome.saveFailed) setBaselineSaveFailed(true);
+          break;
+        case 'truncated':
+          appendNotice(t('chat.err.truncated'));
+          break;
+        case 'aborted':
+          if (outcome.reason === 'timeout_ttft') {
+            appendNotice(t('chat.err.timeoutTtft', { seconds: effectiveTtftSec }));
+          } else if (outcome.reason === 'timeout_idle') {
+            appendNotice(t('chat.err.timeoutIdle', { seconds: effectiveIdleSec }));
+          } else if (outcome.reason === 'timeout_total') {
+            appendNotice(t('chat.err.timeoutTotal', { seconds: effectiveTotalSec }));
+          } else {
+            updateAssistant((msg) => ({ content: msg.content + t('chat.abortedSuffix') }));
           }
-
-          setMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === assistantMsgId
-                ? {
-                    ...msg,
-                    perf: {
-                      ttftMs,
-                      totalMs,
-                      tokens,
-                      // 서버 보고값이 있으면 그것이 정답이다. 없을 때만 클라이언트 근사 —
-                      // 첫 토큰은 생성 구간 밖이므로 tokens-1을 genMs로 나눈다.
-                      tokensPerSec:
-                        serverTps !== null
-                          ? Math.round(serverTps * 10) / 10
-                          : genMs > 0 && tokens > 1
-                            ? Math.round(((tokens - 1) / (genMs / 1000)) * 10) / 10
-                            : 0,
-                      exactTokens: usageTokens !== null,
-                      serverTps: serverTps !== null,
-                      latency: {
-                        modelKey: requestModelKey,
-                        kind: 'ttft',
-                        metricMs: ttftMs,
-                        evaluation: recorded.evaluation,
-                      },
-                    },
-                  }
-                : msg,
-            ),
+          break;
+        case 'http_error':
+          showError(
+            t('chat.err.serverResponse', { status: outcome.httpStatus, error: outcome.body }),
           );
-        }
-      } else {
-        // Non-streaming fallback — totalMs를 측정하고 정상 완료 시 비스트리밍 기준선에 적재한다.
-        const t0 = performance.now();
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: modelPath || 'default',
-            messages: apiMessages,
-            temperature,
-            max_tokens: maxTokens,
-            stream: false,
-          }),
-          signal: timeoutGuard.signal,
-        });
-
-        if (!response.ok) {
-          const errText = await response.text();
-          throw new Error(t('chat.err.serverResponse', { status: response.status, error: errText }));
-        }
-
-        const data = await response.json();
-        const totalMs = Math.round(performance.now() - t0);
-        const rawContent: unknown = data.choices?.[0]?.message?.content;
-        const hasContent = typeof rawContent === 'string' && rawContent.length > 0;
-        const content = hasContent ? rawContent : t('chat.emptyResponse');
-        const usageTokens =
-          typeof data.usage?.completion_tokens === 'number'
-            ? data.usage.completion_tokens
-            : undefined;
-
-        let perf: MessagePerf | undefined;
-        if (hasContent) {
-          const recorded = recordLatencySample(requestModelKey, {
-            kind: 'total',
-            ms: totalMs,
-            timestamp: Date.now(),
-          });
-          setBaselineSampleCounts((prev) => ({
-            ...prev,
-            [requestModelKey]: recorded.samples.length,
-          }));
-          if (recorded.corrupted) {
-            setBaselineCorruptedNotice(true);
-          }
-          perf = {
-            totalMs,
-            tokens: usageTokens,
-            exactTokens: usageTokens !== undefined ? true : undefined,
-            latency: {
-              modelKey: requestModelKey,
-              kind: 'total',
-              metricMs: totalMs,
-              evaluation: recorded.evaluation,
-            },
-          };
-        }
-
-        setMessages((prev) =>
-          prev.map((msg) => (msg.id === assistantMsgId ? { ...msg, content, perf } : msg)),
-        );
-      }
-    } catch (err: unknown) {
-      const abortReason = classifyPlaygroundAbort(timeoutGuard.signal, err);
-      if (abortReason === 'timeout_ttft') {
-        const errMsg = t('chat.err.timeoutTtft', { seconds: effectiveTtftSec });
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantMsgId
-              ? { ...msg, content: msg.content ? `${msg.content}\n\n${errMsg}` : errMsg }
-              : msg,
-          ),
-        );
-      } else if (abortReason === 'timeout_idle') {
-        const errMsg = t('chat.err.timeoutIdle', { seconds: effectiveIdleSec });
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantMsgId
-              ? { ...msg, content: msg.content ? `${msg.content}\n\n${errMsg}` : errMsg }
-              : msg,
-          ),
-        );
-      } else if (abortReason === 'user') {
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantMsgId
-              ? { ...msg, content: msg.content + t('chat.abortedSuffix') }
-              : msg,
-          ),
-        );
-      } else {
-        const errMessage = err instanceof Error ? err.message : '';
-        console.error('Chat error:', err);
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantMsgId
-              ? {
-                  ...msg,
-                  content: t('chat.err.unexpected', {
-                    message: errMessage || t('chat.err.unexpectedFallback'),
-                  }),
-                }
-              : msg,
-          ),
-        );
+          break;
+        case 'no_stream':
+          showError(t('chat.err.streamUnavailable'));
+          break;
+        case 'failed':
+          console.error('Chat error:', outcome.error);
+          showError(outcome.error instanceof Error ? outcome.error.message : '');
+          break;
       }
     } finally {
       timeoutGuard.dispose();
@@ -930,8 +705,12 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
           </div>
 
           {/* Request Timeouts */}
-          <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <label className="flex items-center justify-between gap-2 bg-surface p-2 rounded-md border border-hairline/8">
+          <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <label
+              className={`flex items-center justify-between gap-2 bg-surface p-2 rounded-md border border-hairline/8 ${
+                !isStreaming ? 'opacity-60' : ''
+              }`}
+            >
               <div className="min-w-0">
                 <div className="text-ink truncate">{t('chat.timeout.ttftLabel')}</div>
                 <div className="text-[10px] text-inkFaint">{t('chat.timeout.ttftRangeHint')}</div>
@@ -943,9 +722,10 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
                   max={MAX_TTFT_TIMEOUT_SEC}
                   step={5}
                   value={ttftTimeoutInput}
+                  disabled={!isStreaming}
                   onChange={(e) => setTtftTimeoutInput(e.target.value)}
                   onBlur={() => setTtftTimeoutInput(String(clampTtftTimeoutSec(ttftTimeoutInput)))}
-                  className="w-16 px-2 py-0.5 rounded-md bg-surfaceRaised text-ink text-caption text-right border border-hairline/8 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                  className="w-16 px-2 py-0.5 rounded-md bg-surfaceRaised text-ink text-caption text-right border border-hairline/8 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary disabled:cursor-not-allowed"
                 />
                 <span className="text-inkFaint">{t('chat.timeout.secondsUnit')}</span>
               </div>
@@ -975,7 +755,48 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
                 <span className="text-inkFaint">{t('chat.timeout.secondsUnit')}</span>
               </div>
             </label>
+
+            <label
+              className={`flex items-center justify-between gap-2 bg-surface p-2 rounded-md border border-hairline/8 ${
+                isStreaming ? 'opacity-60' : ''
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-ink truncate">{t('chat.timeout.totalLabel')}</div>
+                <div className="text-[10px] text-inkFaint">{t('chat.timeout.totalRangeHint')}</div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <input
+                  type="number"
+                  min={MIN_TOTAL_TIMEOUT_SEC}
+                  max={MAX_TOTAL_TIMEOUT_SEC}
+                  step={30}
+                  value={totalTimeoutInput}
+                  disabled={isStreaming}
+                  onChange={(e) => setTotalTimeoutInput(e.target.value)}
+                  onBlur={() => setTotalTimeoutInput(String(clampTotalTimeoutSec(totalTimeoutInput)))}
+                  className="w-16 px-2 py-0.5 rounded-md bg-surfaceRaised text-ink text-caption text-right border border-hairline/8 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary disabled:cursor-not-allowed"
+                />
+                <span className="text-inkFaint">{t('chat.timeout.secondsUnit')}</span>
+              </div>
+            </label>
           </div>
+        </div>
+      )}
+
+      {baselineSaveFailed && (
+        <div
+          role="alert"
+          className="px-4 py-1.5 bg-warning/10 border-b border-hairline/8 flex items-center justify-between gap-2 text-caption text-warning shrink-0"
+        >
+          <span>{t('chat.latency.saveFailedNotice')}</span>
+          <button
+            type="button"
+            onClick={() => setBaselineSaveFailed(false)}
+            className="text-inkMuted hover:text-ink underline-offset-2 hover:underline shrink-0"
+          >
+            {t('chat.latency.dismissNotice')}
+          </button>
         </div>
       )}
 
@@ -1145,10 +966,6 @@ export const ModelChatPlayground: React.FC<ModelChatPlaygroundProps> = ({
                       {msg.perf && (
                         <ModelChatPerfBar
                           perf={msg.perf}
-                          canResetBaseline={
-                            !!msg.perf.latency &&
-                            (baselineSampleCounts[msg.perf.latency.modelKey] ?? 0) > 0
-                          }
                           onResetBaseline={
                             msg.perf.latency
                               ? () => handleResetBaseline(msg.perf!.latency!.modelKey)

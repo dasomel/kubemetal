@@ -24,19 +24,24 @@ const {
   MIN_BASELINE_SAMPLES,
   MAX_SAMPLES_PER_MODEL,
   MAX_MODELS,
-  DEFAULT_TTFT_TIMEOUT_SEC,
-  DEFAULT_IDLE_TIMEOUT_SEC,
-  clampTtftTimeoutSec,
-  clampIdleTimeoutSec,
   buildLatencyModelKey,
   evaluateLatencySample,
   loadLatencyStore,
   getModelLatencyHistory,
   recordLatencySample,
   resetModelLatencyBaseline,
-  classifyPlaygroundAbort,
-  createRequestTimeoutGuard,
 } = latencyModule;
+
+const {
+  DEFAULT_TTFT_TIMEOUT_SEC,
+  DEFAULT_IDLE_TIMEOUT_SEC,
+  DEFAULT_TOTAL_TIMEOUT_SEC,
+  clampTtftTimeoutSec,
+  clampIdleTimeoutSec,
+  clampTotalTimeoutSec,
+  createRequestTimeoutGuard,
+  runPlaygroundRequest,
+} = await import(new URL('lib/playgroundRequest.js', output));
 
 const { translations } = await import(new URL('i18n/translations.js', output));
 const { I18nContext } = await import(new URL('i18n/i18nContext.js', output));
@@ -57,12 +62,6 @@ function createMemoryStorage(initial = {}) {
     },
     setItem(key, value) {
       map.set(key, String(value));
-    },
-    removeItem(key) {
-      map.delete(key);
-    },
-    dump() {
-      return Object.fromEntries(map.entries());
     },
   };
 }
@@ -196,23 +195,25 @@ test('evaluateLatencySample stays in collecting state while n < 5 without false 
 
 test('evaluateLatencySample enforces exact boundaries for 2.5x p50, 1.5x p95, and p50 + 500ms floor', () => {
   // 1) 2.5 * p50 boundary when p50=1000, p95=1000 (threshold > 2500 AND >= 1500)
-  const steady1000 = [1000, 1000, 1000, 1000, 1000];
-  assert.equal(evaluateLatencySample(steady1000, 2500).status, 'normal');
-  assert.equal(evaluateLatencySample(steady1000, 2501).status, 'slow');
+  const ms = (...values) => values.map((value) => ({ ms: value }));
+  const evaluate = (history, value) => evaluateLatencySample(history, { ms: value });
+  const steady1000 = ms(1000, 1000, 1000, 1000, 1000);
+  assert.equal(evaluate(steady1000, 2500).status, 'normal');
+  assert.equal(evaluate(steady1000, 2501).status, 'slow');
 
   // 2) 1.5 * p95 boundary when p50=1000 (2.5x = 2500), p95=2000 (1.5x = 3000 dominates)
-  const wideTail = [...Array.from({ length: 19 }, () => 1000), 2000, 2000];
-  const at2800 = evaluateLatencySample(wideTail, 2800);
+  const wideTail = ms(...Array.from({ length: 19 }, () => 1000), 2000, 2000);
+  const at2800 = evaluate(wideTail, 2800);
   assert.equal(at2800.medianMs, 1000);
   assert.equal(at2800.p95Ms, 2000);
   assert.equal(at2800.status, 'normal', '2800 > 2.5*p50 but <= 1.5*p95');
-  assert.equal(evaluateLatencySample(wideTail, 3000).status, 'normal', 'exact 1.5*p95 is not >');
-  assert.equal(evaluateLatencySample(wideTail, 3001).status, 'slow', '3001 > 1.5*p95');
+  assert.equal(evaluate(wideTail, 3000).status, 'normal', 'exact 1.5*p95 is not >');
+  assert.equal(evaluate(wideTail, 3001).status, 'slow', '3001 > 1.5*p95');
 
   // 3) p50 + 500ms floor boundary when p50=100, p95=100 (max(250, 150)=250, floor=600 dominates)
-  const fast100 = [100, 100, 100, 100, 100];
-  assert.equal(evaluateLatencySample(fast100, 599).status, 'normal', 'below p50 + 500 floor');
-  assert.equal(evaluateLatencySample(fast100, 600).status, 'slow', 'meets >= p50 + 500 floor');
+  const fast100 = ms(100, 100, 100, 100, 100);
+  assert.equal(evaluate(fast100, 599).status, 'normal', 'below p50 + 500 floor');
+  assert.equal(evaluate(fast100, 600).status, 'slow', 'meets >= p50 + 500 floor');
 
   // 4) Streaming (ttft) and non-streaming (total) samples in same model history do not cross-pollinate
   const mixedHistory = [
@@ -231,8 +232,8 @@ test('evaluateLatencySample enforces exact boundaries for 2.5x p50, 1.5x p95, an
   );
 
   // 5) Ratio & count formatting for slow badge (4200ms vs median 1100ms, n=12 -> 3.8x)
-  const twelve1100 = [1000, 1000, 1050, 1050, 1100, 1100, 1100, 1100, 1150, 1150, 1200, 1200];
-  const slowEval = evaluateLatencySample(twelve1100, 4200);
+  const twelve1100 = ms(1000, 1000, 1050, 1050, 1100, 1100, 1100, 1100, 1150, 1150, 1200, 1200);
+  const slowEval = evaluate(twelve1100, 4200);
   assert.deepEqual(slowEval, {
     status: 'slow',
     medianMs: 1100,
@@ -315,78 +316,185 @@ test('corrupted localStorage JSON resets cleanly and returns corrupted=true warn
   assert.equal(loadLatencyStore(freshStorage).corrupted, false);
 });
 
-test('request timeout guard distinguishes timeout_ttft, timeout_idle, and user aborts without recording aborted/errored samples', () => {
-  // 1) TTFT timeout fires before first token
-  const timers1 = createFakeTimers();
-  const guard1 = createRequestTimeoutGuard({
-    ttftTimeoutSec: 10,
-    idleTimeoutSec: 5,
-    isStreaming: true,
-    setTimer: timers1.setTimer,
-    clearTimer: timers1.clearTimer,
-  });
-  timers1.advance(9999);
-  assert.equal(guard1.signal.aborted, false);
-  timers1.advance(1);
-  assert.equal(guard1.signal.aborted, true);
-  assert.equal(classifyPlaygroundAbort(guard1.signal, guard1.signal.reason), 'timeout_ttft');
-  assert.equal(timers1.pendingCount(), 0);
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const sse = (delta, finish = null) =>
+  `data: ${JSON.stringify({ choices: [{ delta, finish_reason: finish }] })}\n\n`;
 
-  // 2) First token transitions from TTFT timer to stream idle timer, and activity extends idle deadline
-  const timers2 = createFakeTimers();
-  const guard2 = createRequestTimeoutGuard({
+/** Starts a request against a mocked fetch whose body/JSON the test drives by hand. */
+function startRequest({ stream = true, storage = createMemoryStorage(), status = 200 } = {}) {
+  const timers = createFakeTimers();
+  const guard = createRequestTimeoutGuard({
     ttftTimeoutSec: 10,
     idleTimeoutSec: 6,
-    isStreaming: true,
-    setTimer: timers2.setTimer,
-    clearTimer: timers2.clearTimer,
+    totalTimeoutSec: 100,
+    isStreaming: stream,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
   });
-  timers2.advance(8000);
-  guard2.markFirstToken();
-  timers2.advance(4000); // 12s total (>10s TTFT), 4s idle (<6s idle) -> still alive
-  assert.equal(guard2.signal.aborted, false);
-  guard2.markStreamActivity(); // resets 6s idle clock
-  timers2.advance(5999);
-  assert.equal(guard2.signal.aborted, false);
-  timers2.advance(1);
-  assert.equal(guard2.signal.aborted, true);
-  assert.equal(classifyPlaygroundAbort(guard2.signal, guard2.signal.reason), 'timeout_idle');
-
-  // 3) User stop aborts with 'user' and clears timers
-  const timers3 = createFakeTimers();
-  const guard3 = createRequestTimeoutGuard({
-    ttftTimeoutSec: 60,
-    idleTimeoutSec: 30,
-    isStreaming: true,
-    setTimer: timers3.setTimer,
-    clearTimer: timers3.clearTimer,
+  let body;
+  let resolveJson;
+  const shown = [];
+  const fetchImpl = async (_url, init) => {
+    assert.equal(JSON.parse(init.body).stream, stream);
+    const readable = new ReadableStream({
+      start(controller) {
+        body = controller;
+      },
+    });
+    const json = new Promise((resolve, reject) => {
+      resolveJson = resolve;
+      init.signal.addEventListener('abort', () => reject(init.signal.reason));
+    });
+    json.catch(() => {});
+    init.signal.addEventListener('abort', () => body.error(init.signal.reason));
+    return { ok: status === 200, status, body: readable, json: () => json, text: async () => 'boom' };
+  };
+  const result = runPlaygroundRequest({
+    endpoint: 'http://127.0.0.1:8080/v1/chat/completions',
+    body: { model: 'm' },
+    stream,
+    guard,
+    modelKey: 'k',
+    storage,
+    fetchImpl,
+    onContent: (content) => shown.push(content),
   });
-  guard3.abortByUser();
-  assert.equal(guard3.signal.aborted, true);
-  assert.equal(classifyPlaygroundAbort(guard3.signal, guard3.signal.reason), 'user');
-  assert.equal(timers3.pendingCount(), 0);
+  return {
+    result,
+    guard,
+    timers,
+    shown,
+    storage,
+    async send(text) {
+      body.enqueue(new TextEncoder().encode(text));
+      await tick();
+    },
+    end: () => body.close(),
+    respond: (data) => resolveJson(data),
+    stored: () => getModelLatencyHistory('k', storage).samples,
+  };
+}
 
-  // 4) Non-abort network/HTTP errors return null from classifyPlaygroundAbort
-  const cleanController = new AbortController();
-  assert.equal(classifyPlaygroundAbort(cleanController.signal, new Error('HTTP 500')), null);
+test('reasoning-only and tool_calls deltas keep a stream alive past both timeouts', async () => {
+  const req = startRequest();
+  await tick();
+  req.timers.advance(9000);
+  await req.send(sse({ reasoning: 'thinking' }));
+  for (const delta of [{ reasoning: 'more' }, { tool_calls: [{ index: 0 }] }, { reasoning: 'end' }]) {
+    req.timers.advance(5000);
+    await req.send(sse(delta));
+  }
+  assert.equal(req.guard.signal.aborted, false);
+  req.timers.advance(5000);
+  await req.send(sse({ content: 'answer' }, 'stop'));
+  req.end();
+  const outcome = await req.result;
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.content, 'answer');
+  assert.equal(outcome.perf.tokens, 5);
+  assert.equal(outcome.perf.latency.storedCount, 1, 'badge counts the sample just stored');
+  assert.deepEqual(req.shown, ['answer']);
+  assert.equal(req.stored().length, 1);
+});
 
-  // 5) Invalid/non-finite samples are rejected from storage, and Playground calls recordLatencySample
-  //    only on normal completion paths (never inside catch/error/abort handlers).
+test('a final [DONE] line without trailing newline completes the stream', async () => {
+  const req = startRequest();
+  await tick();
+  await req.send(`${sse({ content: 'a' })}data: [DONE]`);
+  req.end();
+  assert.equal((await req.result).status, 'completed');
+});
+
+test('timeouts and user cancel are distinguished and record nothing', async () => {
+  const ttft = startRequest();
+  await tick();
+  ttft.timers.advance(10000);
+  assert.deepEqual(await ttft.result, { status: 'aborted', reason: 'timeout_ttft' });
+
+  const idle = startRequest();
+  await tick();
+  await idle.send(sse({ content: 'a' }));
+  idle.timers.advance(6000);
+  assert.deepEqual(await idle.result, { status: 'aborted', reason: 'timeout_idle' });
+
+  const user = startRequest();
+  await tick();
+  await user.send(sse({ content: 'a' }));
+  user.guard.abortByUser();
+  assert.deepEqual(await user.result, { status: 'aborted', reason: 'user' });
+  assert.equal(user.timers.pendingCount(), 0);
+
+  for (const req of [ttft, idle, user]) assert.equal(req.stored().length, 0);
+});
+
+test('non-streaming is bounded only by its own total timeout', async () => {
+  assert.equal(DEFAULT_TOTAL_TIMEOUT_SEC, 600);
+  assert.equal(clampTotalTimeoutSec(''), 600);
+  assert.equal(clampTotalTimeoutSec(1), 5);
+  assert.equal(clampTotalTimeoutSec(99999), 3600);
+
+  const long = startRequest({ stream: false });
+  await tick();
+  long.timers.advance(99999); // well past the 10s TTFT and 6s idle limits
+  assert.equal(long.guard.signal.aborted, false);
+  long.respond({ choices: [{ message: { content: 'done' } }] });
+  assert.equal((await long.result).status, 'completed');
+  assert.equal(long.stored()[0].kind, 'total');
+
+  const hung = startRequest({ stream: false });
+  await tick();
+  hung.timers.advance(100000);
+  assert.deepEqual(await hung.result, { status: 'aborted', reason: 'timeout_total' });
+  assert.equal(hung.stored().length, 0);
+});
+
+test('truncated streams and HTTP or network errors record nothing', async () => {
+  const cut = startRequest();
+  await tick();
+  await cut.send(sse({ content: 'partial' }));
+  cut.end();
+  const truncated = await cut.result;
+  assert.equal(truncated.status, 'truncated');
+  assert.equal(truncated.content, 'partial');
+  assert.equal(cut.stored().length, 0);
+
+  const http = startRequest({ status: 500 });
+  assert.deepEqual(await http.result, { status: 'http_error', httpStatus: 500, body: 'boom' });
+  assert.equal(http.stored().length, 0);
+
   const storage = createMemoryStorage();
-  const key = 'mlx-lm|/models/test|';
-  recordLatencySample(key, { kind: 'ttft', ms: Number.NaN, timestamp: 1 }, storage);
-  recordLatencySample(key, { kind: 'ttft', ms: -10, timestamp: 2 }, storage);
-  assert.equal(getModelLatencyHistory(key, storage).samples.length, 0);
+  const guard = createRequestTimeoutGuard({ isStreaming: true });
+  const failed = await runPlaygroundRequest({
+    endpoint: 'x',
+    body: {},
+    stream: true,
+    guard,
+    modelKey: 'k',
+    storage,
+    fetchImpl: async () => {
+      throw new TypeError('network down');
+    },
+  });
+  guard.dispose();
+  assert.equal(failed.status, 'failed');
+  assert.equal(getModelLatencyHistory('k', storage).samples.length, 0);
+  assert.equal(DEFAULT_TTFT_TIMEOUT_SEC, 60);
+  assert.equal(DEFAULT_IDLE_TIMEOUT_SEC, 30);
+});
 
-  const catchSection = playgroundSource.split('} catch (err: unknown) {')[1] ?? '';
-  assert.ok(catchSection.length > 0, 'expected catch block in ModelChatPlayground.tsx');
-  assert.equal(
-    catchSection.includes('recordLatencySample'),
-    false,
-    'aborted/timed-out/errored requests must never record latency samples',
-  );
-  const recordCalls = [...playgroundSource.matchAll(/recordLatencySample\(/g)];
-  assert.equal(recordCalls.length, 2, 'exactly streaming and non-streaming completion branches record');
+test('storage write failures are reported, not presented as success', async () => {
+  const storage = createMemoryStorage();
+  storage.setItem = () => {
+    throw new Error('quota');
+  };
+  const req = startRequest({ storage });
+  await tick();
+  await req.send(sse({ content: 'a' }, 'stop'));
+  req.end();
+  const outcome = await req.result;
+  assert.equal(outcome.saveFailed, true);
+  assert.equal(outcome.perf.latency.storedCount, 0);
+  assert.equal(resetModelLatencyBaseline('k', storage).saved, false);
 });
 
 test('every chat.* translation key exists in ko and en with matching placeholders and no leaked spec IDs', () => {
@@ -447,7 +555,6 @@ test('ModelChatPerfBar and ModelChatPlayground render slow, collecting, and non-
   const enSlowHtml = renderWithLang(
     React.createElement(ModelChatPerfBar, {
       perf: slowStreamingPerf,
-      canResetBaseline: true,
       onResetBaseline() {},
     }),
     'en',
@@ -462,7 +569,6 @@ test('ModelChatPerfBar and ModelChatPlayground render slow, collecting, and non-
   const koSlowHtml = renderWithLang(
     React.createElement(ModelChatPerfBar, {
       perf: slowStreamingPerf,
-      canResetBaseline: true,
       onResetBaseline() {},
     }),
     'ko',
@@ -487,6 +593,7 @@ test('ModelChatPerfBar and ModelChatPlayground render slow, collecting, and non-
       modelKey: 'mlx-lm|/models/qwen|',
       kind: 'ttft',
       metricMs: 5200,
+      storedCount: 4,
       evaluation: {
         status: 'collecting',
         medianMs: 900,
@@ -503,7 +610,7 @@ test('ModelChatPerfBar and ModelChatPlayground render slow, collecting, and non-
     );
     assert.ok(html.includes('data-latency-status="collecting"'));
     assert.ok(!html.includes('data-latency-status="slow"'));
-    assert.ok(html.includes('3/5'));
+    assert.ok(html.includes('4/5'), 'shows the stored count, not the prior count');
   }
 
   // 3) Non-streaming totalMs renders without fabricating TTFT or 0 tok/s
@@ -559,6 +666,7 @@ test('ModelChatPerfBar and ModelChatPlayground render slow, collecting, and non-
     );
     assert.ok(settingsHtml.includes(translations[lang]['chat.timeout.ttftLabel']));
     assert.ok(settingsHtml.includes(translations[lang]['chat.timeout.idleLabel']));
+    assert.ok(settingsHtml.includes(translations[lang]['chat.timeout.totalLabel']));
     assert.ok(settingsHtml.includes('min="5"'));
     assert.ok(settingsHtml.includes('max="600"'));
     assert.ok(settingsHtml.includes('max="300"'));

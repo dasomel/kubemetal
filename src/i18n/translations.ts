@@ -806,6 +806,16 @@ export const translations: Record<Language, Record<string, string>> = {
     'chat.latency.resetTooltip':
       '현재 모델의 로컬 지연 기준선을 초기화합니다 · Playground 요청만 측정(외부/파드 트래픽 제외)',
     'chat.latency.corruptedNotice': '저장된 로컬 지연 기준선 데이터가 손상되어 초기화했습니다.',
+    'chat.timeout.totalLabel':
+      '비스트리밍 총 응답 타임아웃',
+    'chat.timeout.totalRangeHint':
+      '5–3600초 (기본 600초)',
+    'chat.err.timeoutTotal':
+      '⚠️ 총 응답 타임아웃 ({seconds}초): 비스트리밍 응답이 제한 시간 내에 끝나지 않아 요청을 중단했습니다.',
+    'chat.err.truncated':
+      '⚠️ 응답 잘림: 완료 신호 없이 스트림이 끝났습니다. 지연 기준선에 기록하지 않았습니다.',
+    'chat.latency.saveFailedNotice':
+      '로컬 지연 기준선을 저장하지 못했습니다. 이번 변경은 반영되지 않았습니다.',
     'chat.latency.dismissNotice': '닫기',
 
     // Cluster control toasts/errors (hooks/useColima)
@@ -2114,6 +2124,16 @@ export const translations: Record<Language, Record<string, string>> = {
       'Reset local latency baseline for this model · Measures Playground requests only (excludes external/pod traffic)',
     'chat.latency.corruptedNotice':
       'Saved local latency baseline data was corrupted and has been reset.',
+    'chat.timeout.totalLabel':
+      'Non-streaming total timeout',
+    'chat.timeout.totalRangeHint':
+      '5–3600s (default 600s)',
+    'chat.err.timeoutTotal':
+      '⚠️ Total response timeout ({seconds}s): Request aborted because the non-streaming response did not finish in time.',
+    'chat.err.truncated':
+      '⚠️ Truncated response: The stream ended without a completion signal. Not recorded in the latency baseline.',
+    'chat.latency.saveFailedNotice':
+      'Could not save the local latency baseline. This change was not stored.',
     'chat.latency.dismissNotice': 'Dismiss',
 
     // Cluster control toasts/errors (hooks/useColima)
