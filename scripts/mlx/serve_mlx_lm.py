@@ -7,12 +7,21 @@ path. Both answer with the base model and report nothing. Takes the same flags a
 """
 
 import inspect
+import os
 
 
 def _refuse(reason):
     raise SystemExit(
         f"KubeMetal: {reason}. This mlx-lm version cannot be shown to apply the adapter. "
         "Refusing to serve."
+    )
+
+
+def _same_model(requested, served):
+    """`/v1/models` reports the resolved path, so a symlinked `--model` has two spellings."""
+    return requested == served or (
+        None not in (requested, served)
+        and os.path.realpath(requested) == os.path.realpath(served)
     )
 
 
@@ -53,7 +62,7 @@ def install(server):
         use_cli = (
             cli.adapter_path is not None
             and adapter_path is None
-            and self._model_map.get(model_path, model_path) == cli.model
+            and _same_model(self._model_map.get(model_path, model_path), cli.model)
         )
         if use_cli:
             adapter_path = cli.adapter_path

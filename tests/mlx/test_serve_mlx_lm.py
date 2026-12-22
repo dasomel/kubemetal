@@ -2,9 +2,13 @@
 
 import argparse
 import importlib.util
+import os
+import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "mlx" / "serve_mlx_lm.py"
 MODEL = "/models/base"
@@ -93,6 +97,46 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(
                     served(provider(order), "/models/else"), ("/models/else", None)
                 )
+
+    def test_other_spellings_of_the_served_path_get_the_adapter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real, link = os.path.join(tmp, "real"), os.path.join(tmp, "link")
+            os.mkdir(real)
+            os.symlink(real, link)
+            for order in ("0.31.3", "0.32.2"):
+                for name in (link + "/", os.path.realpath(link)):
+                    with self.subTest(order=order, model=name):
+                        server = fake_server(order)
+                        load_launcher().install(server)
+                        p = server.ModelProvider(
+                            argparse.Namespace(model=link, adapter_path=ADAPTER)
+                        )
+                        self.assertEqual(served(p, name), (name, ADAPTER))
+
+    def test_load_passes_the_draft_model_and_result_through(self):
+        p = provider("0.31.3")
+        self.assertEqual(p.load(MODEL, None, "/models/draft"), ("model", "tokenizer"))
+        self.assertEqual(p.model_key, (MODEL, ADAPTER, "/models/draft"))
+
+    def test_main_serves_through_the_wrapped_provider(self):
+        for order in ("0.31.3", "0.32.2"):
+            with self.subTest(order=order):
+                server = fake_server(order)
+                keys = []
+
+                def upstream_main(server=server, keys=keys):
+                    p = server.ModelProvider(
+                        argparse.Namespace(model=MODEL, adapter_path=ADAPTER)
+                    )
+                    keys.append(served(p, MODEL))
+
+                server.main = upstream_main
+                package = types.SimpleNamespace(server=server)
+                with mock.patch.dict(
+                    sys.modules, {"mlx_lm": package, "mlx_lm.server": server}
+                ):
+                    load_launcher().main()
+                self.assertEqual(keys, [(MODEL, ADAPTER)])
 
     def test_without_a_cli_adapter_nothing_is_added(self):
         for order in ("0.31.3", "0.32.2"):

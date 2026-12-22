@@ -46,12 +46,12 @@
       "id": "e4",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "Ran every part of make verify on the final code, independent parts in parallel. test_simulated_gpu.sh failed its SIGINT case when run as a background job (SIGINT ignored there) and passed rerun in the foreground.",
+      "summary": "Ran every part of make verify on the final code, including the review follow-up (main() wiring, pass-through and path-spelling tests), independent parts in parallel. test_simulated_gpu.sh failed its SIGINT case when run as a background job (SIGINT ignored there) and passed rerun in the foreground.",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.12 for the Python suites",
       "evidence": [
         "test:cargo test --locked --lib: 794 passed, 0 failed, 13 ignored",
         "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
-        "test:unittest rag 155, mlx 71, support 31 (1 skipped), cumetal 60, kagent 6: all OK",
+        "test:unittest rag 155, mlx 74, support 31 (1 skipped), cumetal 60, kagent 6: all OK",
         "test:pnpm test:frontend: 151 passed, 0 failed",
         "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, license self-test and check, pnpm build: exit 0",
         "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port: exit 0; test_simulated_gpu foreground: exit 0"
