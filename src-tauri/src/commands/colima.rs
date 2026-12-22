@@ -446,7 +446,8 @@ fn images_from_manifests(manifest_dir: &std::path::Path) -> Vec<String> {
             if trimmed.starts_with('#') {
                 continue;
             }
-            if let Some(rest) = trimmed.strip_prefix("image:") {
+            let key = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+            if let Some(rest) = key.strip_prefix("image:") {
                 let image = rest.trim().trim_matches('"').trim_matches('\'');
                 if !image.is_empty() && !images.iter().any(|i| i == image) {
                     images.push(image.to_string());
@@ -764,6 +765,22 @@ mod tests {
                 "{image}: no tag — cannot reproduce in an air-gapped environment"
             );
         }
+    }
+
+    /// kustomize sorts keys, so a container with no `args`/`command`/`env` renders as
+    /// `- image:` in the bundle's stack file (#352).
+    #[test]
+    fn images_from_manifests_reads_image_as_first_list_key() {
+        let dir = std::env::temp_dir().join(format!("km-images-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(
+            dir.join("kubemetal-stack.yaml"),
+            "      containers:\n      - image: example.invalid/a:1\n        name: a\n",
+        )
+        .expect("write fixture");
+        let images = images_from_manifests(&dir);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+        assert_eq!(images, ["example.invalid/a:1"]);
     }
 
     fn repo_images_helm_txt() -> std::path::PathBuf {
