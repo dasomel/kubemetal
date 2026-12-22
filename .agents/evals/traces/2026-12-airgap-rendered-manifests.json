@@ -1,0 +1,85 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-airgap-rendered-manifests",
+  "task": "Fix #352: the air-gap install must apply exactly what make provision applies and refuse an old bundle",
+  "changeContext": {
+    "paths": [
+      "Makefile",
+      "scripts/**",
+      "scripts/airgap/download_airgap_bundle.sh",
+      "scripts/airgap/install_from_airgap.sh",
+      "scripts/airgap/lib.sh",
+      "scripts/airgap/test_bundle_manifests.py",
+      "scripts/airgap/test_digest_lock.sh",
+      "scripts/airgap/test_sbom.sh",
+      "src-tauri/**",
+      "src-tauri/src/commands/colima.rs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/build-target-map.md",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-airgap-rendered-manifests.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #352: bundle manifest collection and apply, their tests, the image-line parser that reads the bundle, and docs. Image lists, render.sh, CI and the frontend unchanged. No real cluster or colima change, ~/.kubemetal not modified, no image or chart downloaded."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "A real kubectl against a loopback stub API server: applying a copy of scripts/k8s/*.yaml exited 1 and still created 15 objects, two of them outside the stack. The new tests failed against the old scripts.",
+      "evidence": [
+        "test:kubectl apply -f <copy of scripts/k8s yaml>/ : exit 1, 15 objects including Deployment/e2e-broken-nginx and Agent/security-agent",
+        "test:test_bundle_manifests.py before the fix: FAILED (failures=4)",
+        "test:test_digest_lock.sh before the fix: installer applied the manifests directory"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "The downloader writes one file, manifests/kubemetal-stack.yaml, from render.sh --namespace default --keep-bridge via .part. The installer applies only that file and refuses before any image load or helm call when it is missing. The status parser also reads '- image:' lines."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the final code, independent parts in parallel and test_simulated_gpu.sh on its own.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites, kubectl 1.38.0",
+      "evidence": [
+        "test:cargo test --locked --lib: 806 passed, 0 failed, 13 ignored; fmt --check and clippy -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 6, scripts/ci 12, test_bundle_manifests 4: all OK",
+        "test:pnpm test:frontend: 151 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, license self-test and check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "The rendered stack file applied with a real kubectl to the stub API server: exit 0 and exactly the 13 stack objects. With kubectl removed from PATH the other bundle tests pass and the real-kubectl test reports itself skipped.",
+      "scope": "Loopback stub API server only; installer tested with shimmed docker, helm and kubectl",
+      "evidence": [
+        "test:kubectl apply -f kubemetal-stack.yaml: exit 0, 13 objects",
+        "test:test_bundle_manifests.py without kubectl on PATH: OK (skipped=1)"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The bundle applies the same object set as make provision and an old bundle is refused. Not verified: a real cluster, a real bundle download, the running Tauri app or a bundled .app, the CI runner.",
+      "evidence": ["e4", "e5"]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #352 on branch fix/airgap-manifests; app and real-cluster runtime checks remain.",
+      "state": "A"
+    }
+  ]
+}
