@@ -1499,7 +1499,7 @@ fn own_child_exited(pid: u32) -> Option<bool> {
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     let result = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
-    (result == 0).then(|| info.si_pid != 0)
+    (result == 0).then_some(info.si_pid != 0)
 }
 
 /// D68: Stop signals a training run only while its leader is our unreaped child, carries the
@@ -1812,8 +1812,16 @@ where
     if let Some(seam) = seams.after_grace {
         seam();
     }
-    let before_sigkill = seams.before_sigkill;
-    let sigkill = seams.sigkill;
+    let (before_sigkill, replaced_sigkill) = (seams.before_sigkill, seams.sigkill);
+    let sigkill = Box::new(move |target| {
+        if let Some(seam) = before_sigkill {
+            seam();
+        }
+        match replaced_sigkill {
+            Some(seam) => seam(target),
+            None => unsafe { libc::kill(target, libc::SIGKILL) },
+        }
+    });
     let start_time = seams
         .start_time
         .unwrap_or_else(|| Arc::new(services::process::process_start_time));
@@ -1825,7 +1833,6 @@ where
         expected_start_time,
         observed_start,
         &members,
-        before_sigkill,
         sigkill,
         start_time.clone(),
     )
@@ -1851,8 +1858,7 @@ async fn sigkill_verified(
     expected_start_time: Option<u64>,
     observed_start: Option<u64>,
     members: &[(u32, u64)],
-    before_sigkill: Option<Box<dyn FnOnce() + Send>>,
-    sigkill: Option<Box<dyn FnOnce(i32) -> i32 + Send>>,
+    sigkill: Box<dyn FnOnce(i32) -> i32 + Send>,
     start_time_of: StartTimeLookup,
 ) -> Result<(), String> {
     let lookup = start_time_of.clone();
@@ -1904,13 +1910,7 @@ async fn sigkill_verified(
                 "Process identity changed before SIGKILL",
             ));
         }
-        if let Some(seam) = before_sigkill {
-            seam();
-        }
-        let kill_result = match sigkill {
-            Some(seam) => seam(target),
-            None => unsafe { libc::kill(target, libc::SIGKILL) },
-        };
+        let kill_result = sigkill(target);
         if kill_result != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -4369,11 +4369,13 @@ mod tests {
                 .as_nanos()
         ));
         let ready = marker.with_extension("ready");
+        // Short sleeps: CPython runs a handler between bytecodes, and a signal landing just
+        // before one long sleep would wait it out (observed: alive, handler never ran).
         let script = "import os,signal,sys,time\n\
             def stop(s,f):\n open(sys.argv[1],'w').close()\n signal.signal(s,signal.SIG_DFL)\n os.kill(os.getpid(),s)\n\
             signal.signal(signal.SIGTERM,stop)\n\
             open(sys.argv[2],'w').close()\n\
-            time.sleep(30)\n";
+            for _ in range(3000): time.sleep(.01)\n";
         let mut leader = std::process::Command::new(resolve_cli_path("python3").unwrap())
             .arg("-c")
             .arg(script)

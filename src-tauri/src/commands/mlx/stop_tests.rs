@@ -230,7 +230,7 @@ async fn an_exited_but_unreaped_child_counts_as_gone() {
     // The flaky case: a paused group whose leader handles SIGTERM.
     let run = Run::start(
         "def stop(s,f):\n signal.signal(s,signal.SIG_DFL)\n os.kill(os.getpid(),s)\n\
-         signal.signal(signal.SIGTERM,stop)\nready()\ntime.sleep(30)",
+         signal.signal(signal.SIGTERM,stop)\nready()\nfor _ in range(3000): time.sleep(.01)",
     );
     assert_eq!(unsafe { libc::kill(-(run.pid() as i32), libc::SIGSTOP) }, 0);
     assert_eq!(terminate_pid(run.pid(), true, None).await, Ok(()), "paused");
