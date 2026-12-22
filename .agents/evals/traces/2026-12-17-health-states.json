@@ -69,6 +69,26 @@
       ]
     },
     {
+      "id": "r1",
+      "type": "reproduction",
+      "summary": "Review findings reproduced by new tests failing before the fix: unconfirmed colima status read as stopped, restarted stack read as failed, init-container pull failure uncounted, L2 pending stack pods read ready, no source component in the headline.",
+      "evidence": [
+        "test:cargo-test-lib",
+        "test:make-test-frontend"
+      ]
+    },
+    {
+      "id": "r2",
+      "type": "bug_fix",
+      "summary": "Stopped now requires colima's own not-running message (status_probe_error otherwise); pod startup evidence counts as pending; init statuses counted; L2 pending pods block ready; headline names its source.",
+      "evidence": [
+        "artifact:src-tauri/src/commands/colima.rs",
+        "artifact:src-tauri/src/commands/kagent.rs",
+        "artifact:src-tauri/src/services/health_classification.rs",
+        "artifact:src/components/dashboard/HealthSummaryPanel.tsx"
+      ]
+    },
+    {
       "id": "e6",
       "type": "completion_claim",
       "summary": "Structured health states implemented within the verified scope; runtime UI behavior unobserved."

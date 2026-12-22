@@ -8,20 +8,12 @@ use crate::services::process::{
 };
 
 /// colima 0.10.x `status --json` 실측 스키마: 기동 중일 때만 exit 0 + stdout에
-/// 평면 JSON({"kubernetes":true,...})을 출력하고, 미기동이면 exit 1 + stdout 없음.
-/// "status" 필드는 존재하지 않는다 — 기동 여부는 파싱 성공 자체로 판별한다.
+/// 평면 JSON({"kubernetes":true,...})을 출력하고, 미기동이면 exit 1 + stdout 없음 +
+/// stderr에 "colima [profile=…] is not running". "status" 필드는 존재하지 않는다.
 #[derive(Debug, Deserialize)]
 struct ColimaStatusRaw {
     #[serde(default)]
     kubernetes: bool,
-}
-
-fn parse_profile_status(success: bool, stdout: &[u8]) -> Option<ColimaStatusRaw> {
-    if success {
-        serde_json::from_slice(stdout).ok()
-    } else {
-        None
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -38,6 +30,9 @@ pub struct ClusterStatus {
     /// D63: `kubectl get deploy`가 실패했거나 응답을 읽을 수 없을 때의 실제 에러. 값이 있으면
     /// 위 스택 필드는 관측값이 아니다 — "미배포"로 읽으면 안 된다(D22).
     pub stack_probe_error: Option<String>,
+    /// D63: `colima status`가 "미기동"을 확인해 주지 않고 실패했거나 출력을 읽을 수 없을 때의
+    /// 에러. 값이 있으면 `is_running: false`를 포함한 위 필드는 관측값이 아니다(D22).
+    pub status_probe_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -120,6 +115,44 @@ fn parse_stack_deployments(json: &serde_json::Value) -> StackDeployments {
     }
 }
 
+/// VM이 기동 중으로 관측되지 않았을 때의 상태. 스택은 조회하지 않았다.
+fn not_running_status(status_probe_error: Option<String>) -> ClusterStatus {
+    ClusterStatus {
+        is_running: false,
+        kubernetes_active: false,
+        mlflow_ready: false,
+        seaweedfs_ready: false,
+        artifact_store_wired: false,
+        mlflow_progressing: false,
+        seaweedfs_progressing: false,
+        stack_provisioned: false,
+        stack_probe_error: None,
+        status_probe_error,
+    }
+}
+
+/// `colima status --json` 결과 해석. `Err`는 기동 중으로 읽지 못한 상태이며, colima가
+/// "is not running"이라고 말한 경우만 `status_probe_error` 없이 중지로 본다(D22/D63).
+fn read_colima_status(
+    success: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<ColimaStatusRaw, ClusterStatus> {
+    if success {
+        return serde_json::from_slice(stdout).map_err(|e| {
+            not_running_status(Some(format!("colima status returned unreadable JSON: {e}")))
+        });
+    }
+    let stderr = String::from_utf8_lossy(stderr);
+    // "docker daemon is not running" 같은 다른 구성요소의 실패는 VM 중지의 증거가 아니다.
+    let confirmed_stopped = stderr.lines().any(|line| {
+        line.contains("colima") && line.contains("is not running") && !line.contains("daemon")
+    });
+    Err(not_running_status((!confirmed_stopped).then(|| {
+        format!("colima status failed: {}", stderr.trim())
+    })))
+}
+
 #[tauri::command]
 pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
     let output = colima_command()?
@@ -128,20 +161,9 @@ pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
         .await
         .map_err(|e| format!("colima execution failed: {e}"))?;
 
-    let raw = parse_profile_status(output.status.success(), &output.stdout);
-
-    let Some(raw) = raw else {
-        return Ok(ClusterStatus {
-            is_running: false,
-            kubernetes_active: false,
-            mlflow_ready: false,
-            seaweedfs_ready: false,
-            artifact_store_wired: false,
-            mlflow_progressing: false,
-            seaweedfs_progressing: false,
-            stack_provisioned: false,
-            stack_probe_error: None,
-        });
+    let raw = match read_colima_status(output.status.success(), &output.stdout, &output.stderr) {
+        Ok(raw) => raw,
+        Err(status) => return Ok(status),
     };
 
     let is_running = true; // exit 0 + JSON 출력 = 기동 중 (미기동은 위에서 조기 반환)
@@ -188,6 +210,7 @@ pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
         seaweedfs_progressing: stack.seaweedfs_progressing,
         stack_provisioned: stack.stack_provisioned,
         stack_probe_error,
+        status_probe_error: None,
     })
 }
 
@@ -703,11 +726,12 @@ mod tests {
 
     #[test]
     fn absent_dedicated_profile_never_uses_another_profiles_json() {
-        assert!(parse_profile_status(false, br#"{"kubernetes":true}"#).is_none());
-        assert!(parse_profile_status(false, b"").is_none());
-        assert!(parse_profile_status(true, b"").is_none());
+        assert!(read_colima_status(false, br#"{"kubernetes":true}"#, b"").is_err());
+        assert!(read_colima_status(false, b"", b"").is_err());
+        assert!(read_colima_status(true, b"", b"").is_err());
         assert!(
-            parse_profile_status(true, br#"{"kubernetes":true}"#)
+            read_colima_status(true, br#"{"kubernetes":true}"#, b"")
+                .ok()
                 .unwrap()
                 .kubernetes
         );
@@ -883,5 +907,39 @@ mod tests {
         assert!(!settled.mlflow_progressing);
         assert!(!settled.seaweedfs_ready);
         assert!(!settled.seaweedfs_progressing);
+    }
+
+    #[test]
+    fn only_a_confirmed_not_running_colima_classifies_as_stopped() {
+        use crate::services::health_classification::{classify_colima, HealthState};
+
+        let classify = |success: bool, stdout: &[u8], stderr: &[u8]| {
+            let status =
+                read_colima_status(success, stdout, stderr).expect_err("not observed as running");
+            classify_colima(Some(&status), None, None, None)
+        };
+        let stopped = classify(
+            false,
+            b"",
+            br#"time="t" level=fatal msg="colima [profile=kubemetal] is not running""#,
+        );
+        assert_eq!(stopped.status, HealthState::Stopped);
+        assert_eq!(stopped.cause_code.as_deref(), Some("colima_stopped"));
+
+        for (success, stdout, stderr) in [
+            (
+                false,
+                "",
+                "level=fatal msg=\"error retrieving current runtime\"",
+            ),
+            (false, "", ""),
+            (false, "", "Cannot connect: docker daemon is not running"),
+            (true, "not json", ""),
+            (true, "", ""),
+        ] {
+            let h = classify(success, stdout.as_bytes(), stderr.as_bytes());
+            assert_eq!(h.status, HealthState::Failed, "{success} {stdout} {stderr}");
+            assert_eq!(h.cause_code.as_deref(), Some("probe_failed"));
+        }
     }
 }

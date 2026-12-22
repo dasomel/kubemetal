@@ -56,6 +56,7 @@ const makeSummary = (patch = {}) => ({
     seaweedfs_progressing: false,
     stack_provisioned: true,
     stack_probe_error: null,
+    status_probe_error: null,
   },
   colima_error: null,
   guardrails: {
@@ -77,6 +78,7 @@ const makeSummary = (patch = {}) => ({
     pod_issues_count: 0,
     kagent_pending_pods: 0,
     stack_pending_pods: 0,
+    stack_starting: false,
     kagent_starting: false,
     recent_diagnosis: 'all ok',
     recommended_action: 'none',
@@ -436,6 +438,7 @@ test('external deploy target section renders L1/L2 details and its errors in bot
     pod_issues_count: 4,
     kagent_pending_pods: 2,
     stack_pending_pods: 0,
+    stack_starting: false,
     kagent_starting: true,
     recent_diagnosis: 'pending',
     recommended_action: 'wait',
@@ -556,6 +559,7 @@ test('colima stopped regression: stopped cluster never renders bg-success on col
     seaweedfs_progressing: false,
     stack_provisioned: false,
     stack_probe_error: null,
+    status_probe_error: null,
   };
   const optInKagent = {
     target_context: 'colima',
@@ -564,6 +568,7 @@ test('colima stopped regression: stopped cluster never renders bg-success on col
     pod_issues_count: 0,
     kagent_pending_pods: 0,
     stack_pending_pods: 0,
+    stack_starting: false,
     recent_diagnosis: 'not installed',
     recommended_action: 'none',
     active_agents: [],
@@ -673,5 +678,32 @@ test('a failed stack query shows the probe error and no stack readiness claims',
     assert.ok(!card.includes(translations[lang]['health.colima.stackProvisioned']));
     assert.ok(!card.includes(translations[lang]['health.colima.mlflow']));
     assert.ok(!card.includes('bg-success'));
+  }
+});
+
+test('the overall headline names the component that caused it', () => {
+  const summary = makeSummary({
+    overall: 'degraded',
+    overall_detail: componentHealth('failed', 'probe_failed', 'kubectl timeout'),
+    components: { kagent: componentHealth('failed', 'probe_failed', 'kubectl timeout') },
+  });
+  for (const lang of ['ko', 'en']) {
+    const html = render({ ...initialHealthSummaryState, summary }, lang);
+    const expected = translations[lang]['health.source']?.replace('{component}', translations[lang]['health.component.kagent']);
+    assert.ok(expected && html.includes(expected), `missing source component for ${lang}`);
+  }
+});
+
+test('a failed colima status query shows the error and no running or stack claims', () => {
+  const base = makeSummary();
+  const summary = makeSummary({
+    colima: { ...base.colima, is_running: false, kubernetes_active: false, status_probe_error: 'colima status exited 1' },
+    components: { colima: componentHealth('failed', 'probe_failed', 'colima status exited 1') },
+  });
+  for (const lang of ['ko', 'en']) {
+    const card = extractCardHtml(render({ ...initialHealthSummaryState, summary }, lang), 'cluster');
+    assert.ok(card.includes('colima status exited 1'));
+    assert.ok(!card.includes(translations[lang]['health.colima.running']));
+    assert.ok(!card.includes(translations[lang]['health.colima.kubernetes']));
   }
 });

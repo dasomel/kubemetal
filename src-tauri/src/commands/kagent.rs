@@ -58,6 +58,8 @@ pub struct KagentDiagnosticReport {
     /// D63: 설치됐지만 미준비이며, 준비 안 된 파드가 **전부** 정상 기동 대기일 때만 true.
     /// 하나라도 장애 파드가 섞이면 false다 — 장애를 "기동 중"으로 가리지 않는다(D22).
     pub kagent_starting: bool,
+    /// D63: 스택 네임스페이스의 미준비 파드가 전부 기동 대기 상태인가(`kagent_starting`과 같은 규칙).
+    pub stack_starting: bool,
     pub recent_diagnosis: String,
     pub recommended_action: String,
     pub active_agents: Vec<String>,
@@ -197,6 +199,54 @@ fn all_unready_pods_are_starting(items: &[serde_json::Value]) -> bool {
             .all(|pod| pod_is_ready(pod) || pod_is_pending_startup(pod))
 }
 
+/// 스택 네임스페이스 파드 장애 수와 사유.
+fn stack_pod_issues(items: &[serde_json::Value]) -> (usize, Vec<String>) {
+    let mut pod_issues_count = 0usize;
+    let mut issue_details: Vec<String> = Vec::new();
+
+    for pod in items {
+        let pod_name = pod["metadata"]["name"].as_str().unwrap_or("unknown");
+        let phase = pod["status"]["phase"].as_str().unwrap_or("");
+        let mut has_issue = phase_is_failing(phase);
+        // `Pending`은 그 자체로 장애가 아니다 — 갓 생성된 파드는 전부 Pending이다. 다만
+        // 스케줄되지 못한 Pending은 진짜 장애이고 컨테이너 상태로는 드러나지 않으므로
+        // (컨테이너가 아직 없다) 조건을 따로 본다.
+        if let Some(reason) = unschedulable_reason(pod) {
+            has_issue = true;
+            issue_details.push(format!("Pod [{pod_name}] {reason}"));
+        }
+
+        for key in ["initContainerStatuses", "containerStatuses"] {
+            for cs in pod["status"][key].as_array().into_iter().flatten() {
+                if let Some(waiting) = cs["state"]["waiting"].as_object() {
+                    let reason = waiting.get("reason").and_then(|r| r.as_str()).unwrap_or("");
+                    if reason.is_empty()
+                        || reason == "ContainerCreating"
+                        || reason == "PodInitializing"
+                    {
+                        continue;
+                    }
+                    has_issue = true;
+                    let message = waiting
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("(no message)");
+                    issue_details.push(format!("Pod [{pod_name}] {reason}: {message}"));
+                }
+            }
+        }
+
+        if has_issue {
+            pod_issues_count += 1;
+            if issue_details.is_empty() || !issue_details.iter().any(|d| d.contains(pod_name)) {
+                issue_details.push(format!("Pod [{pod_name}] phase={phase}"));
+            }
+        }
+    }
+
+    (pod_issues_count, issue_details)
+}
+
 /// 진단 결과는 전부 kubectl 실측에서만 파생한다. 조회에 실패하면 에러로 올린다 —
 /// "정상"으로 폴백하면 장애를 정상으로 위장하게 된다.
 #[tauri::command]
@@ -256,49 +306,9 @@ pub async fn get_kagent_diagnostics(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let stack_pending_pods = count_pending_pods(default_items);
+    let stack_starting = all_unready_pods_are_starting(default_items);
 
-    let mut pod_issues_count = 0usize;
-    let mut issue_details: Vec<String> = Vec::new();
-
-    for pod in default_items {
-        let pod_name = pod["metadata"]["name"].as_str().unwrap_or("unknown");
-        let phase = pod["status"]["phase"].as_str().unwrap_or("");
-        let mut has_issue = phase_is_failing(phase);
-        // `Pending`은 그 자체로 장애가 아니다 — 갓 생성된 파드는 전부 Pending이다. 다만
-        // 스케줄되지 못한 Pending은 진짜 장애이고 컨테이너 상태로는 드러나지 않으므로
-        // (컨테이너가 아직 없다) 조건을 따로 본다.
-        if let Some(reason) = unschedulable_reason(pod) {
-            has_issue = true;
-            issue_details.push(format!("Pod [{pod_name}] {reason}"));
-        }
-
-        if let Some(cs_list) = pod["status"]["containerStatuses"].as_array() {
-            for cs in cs_list {
-                if let Some(waiting) = cs["state"]["waiting"].as_object() {
-                    let reason = waiting.get("reason").and_then(|r| r.as_str()).unwrap_or("");
-                    if reason.is_empty()
-                        || reason == "ContainerCreating"
-                        || reason == "PodInitializing"
-                    {
-                        continue;
-                    }
-                    has_issue = true;
-                    let message = waiting
-                        .get("message")
-                        .and_then(|m| m.as_str())
-                        .unwrap_or("(no message)");
-                    issue_details.push(format!("Pod [{pod_name}] {reason}: {message}"));
-                }
-            }
-        }
-
-        if has_issue {
-            pod_issues_count += 1;
-            if issue_details.is_empty() || !issue_details.iter().any(|d| d.contains(pod_name)) {
-                issue_details.push(format!("Pod [{pod_name}] phase={phase}"));
-            }
-        }
-    }
+    let (pod_issues_count, issue_details) = stack_pod_issues(default_items);
 
     let recent_diagnosis = if pod_issues_count == 0 {
         format!("kubectl measured: context [{target_ctx}] default namespace — no issues among {} pod(s).", default_items.len())
@@ -330,6 +340,7 @@ pub async fn get_kagent_diagnostics(
         kagent_pending_pods,
         stack_pending_pods,
         kagent_starting,
+        stack_starting,
         recent_diagnosis,
         recommended_action,
         active_agents,
@@ -1053,5 +1064,18 @@ mod tests {
         ]));
         assert!(!all_unready_pods_are_starting(&pods[7..8]));
         assert!(!all_unready_pods_are_starting(&[]));
+    }
+
+    #[test]
+    fn failing_init_container_counts_as_a_stack_pod_issue() {
+        let pod = serde_json::json!({
+            "metadata": {"name": "mlflow-0"},
+            "status": {"phase": "Pending", "initContainerStatuses": [
+                {"state": {"waiting": {"reason": "ImagePullBackOff", "message": "no image"}}}
+            ]}
+        });
+        let (count, details) = stack_pod_issues(std::slice::from_ref(&pod));
+        assert_eq!(count, 1);
+        assert!(details[0].contains("ImagePullBackOff"), "{details:?}");
     }
 }

@@ -90,6 +90,18 @@ export const HealthSummaryView: React.FC<{
         const overallDetail = state.summary.overall_detail;
         const overallVisuals = getHealthStateVisuals(overallDetail.status, state.stale);
         const deployTargetHealth = state.summary.components.deploy_target ?? UNKNOWN_COMPONENT_HEALTH;
+        const { components } = state.summary;
+        // The backend copies the worst component's verdict, so the first equal one is its source.
+        const source = ([
+          ['health.component.colima', components.colima],
+          ['health.component.guardrails', components.guardrails],
+          ['health.component.kagent', components.kagent],
+          [state.summary.deploy_target ? 'health.component.deployTarget' : 'health.component.deployTargetUnknown', components.deploy_target],
+        ] as const).find(([, health]) => health != null
+          && overallDetail.cause_code != null
+          && health.status === overallDetail.status
+          && health.cause_code === overallDetail.cause_code
+          && health.cause_detail === overallDetail.cause_detail)?.[0];
         return (
           <>
             <div
@@ -105,6 +117,7 @@ export const HealthSummaryView: React.FC<{
                     {t(`health.state.${overallDetail.status}`)}
                   </span>
                   <StatusBadge status={overallDetail.status} />
+                  {source && <span>{t('health.source', { component: t(source) })}</span>}
                   {overallDetail.cause_code && (
                     <span className={overallVisuals.causeClass}>
                       {t(`health.cause.${overallDetail.cause_code}`)}
@@ -126,7 +139,7 @@ export const HealthSummaryView: React.FC<{
                 error={state.summary.colima_error}
                 stale={state.stale}
               >
-                {state.summary.colima && (
+                {state.summary.colima && !state.summary.colima.status_probe_error && (
                   <StatusLines lines={[
                     [t('health.colima.running'), state.summary.colima.is_running],
                     [t('health.colima.kubernetes'), state.summary.colima.kubernetes_active],

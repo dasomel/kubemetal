@@ -128,6 +128,10 @@ pub fn classify_colima(
         };
     };
 
+    if let Some(err) = &c.status_probe_error {
+        return ComponentHealth::with_cause(HealthState::Failed, "probe_failed", Some(err.clone()));
+    }
+
     if !c.is_running {
         return ComponentHealth::with_cause(HealthState::Stopped, "colima_stopped", None);
     }
@@ -166,8 +170,9 @@ pub fn classify_colima(
         "mlflow_ready={}, seaweedfs_ready={}",
         c.mlflow_ready, c.seaweedfs_ready
     );
+    // A restarted stack keeps `NewReplicaSetAvailable`, so starting pods are evidence too.
     match colima_kagent {
-        Some(k) if every_unready_progressing && k.pod_issues_count == 0 => {
+        Some(k) if (every_unready_progressing || k.stack_starting) && k.pod_issues_count == 0 => {
             ComponentHealth::with_cause(
                 HealthState::Pending,
                 "stack_starting",
@@ -281,6 +286,9 @@ pub fn classify_kagent(
                 "kagent_not_installed_l1",
                 Some(format!("context={}", k.target_context)),
             ),
+            KagentScope::External(IntegrationLevel::FullStack) if k.stack_pending_pods > 0 => {
+                stack_pending(k)
+            }
             KagentScope::Colima | KagentScope::External(IntegrationLevel::FullStack) => {
                 ComponentHealth::with_cause(HealthState::Stopped, "kagent_not_installed", None)
             }
@@ -303,7 +311,20 @@ pub fn classify_kagent(
         };
     }
 
+    if scope == KagentScope::External(IntegrationLevel::FullStack) && k.stack_pending_pods > 0 {
+        return stack_pending(k);
+    }
+
     ComponentHealth::ready()
+}
+
+/// An L2 target with stack pods still pending is not ready, whatever kagent says (D63).
+fn stack_pending(k: &KagentDiagnosticReport) -> ComponentHealth {
+    ComponentHealth::with_cause(
+        HealthState::Pending,
+        "stack_starting",
+        Some(format!("pending_pods={}", k.stack_pending_pods)),
+    )
 }
 
 pub fn classify_deploy_target(target: DeployTargetObservation<'_>) -> Option<ComponentHealth> {
@@ -336,11 +357,13 @@ pub fn classify_system_health(
     let kagent_health = match (colima, kagent, kagent_error) {
         // An observed-stopped VM is why the in-cluster probe failed; without this every stopped
         // cluster would read `failed`, never `stopped`.
-        (Some(c), None, Some(err)) if !c.is_running => ComponentHealth::with_cause(
-            HealthState::Stopped,
-            "colima_stopped",
-            Some(err.to_string()),
-        ),
+        (Some(c), None, Some(err)) if !c.is_running && c.status_probe_error.is_none() => {
+            ComponentHealth::with_cause(
+                HealthState::Stopped,
+                "colima_stopped",
+                Some(err.to_string()),
+            )
+        }
         _ => classify_kagent(kagent, kagent_error, KagentScope::Colima),
     };
     let deploy_target_health = classify_deploy_target(target);
@@ -429,6 +452,7 @@ mod tests {
             seaweedfs_progressing: false,
             stack_provisioned: true,
             stack_probe_error: None,
+            status_probe_error: None,
         }
     }
 
@@ -455,6 +479,7 @@ mod tests {
             kagent_pending_pods: 0,
             stack_pending_pods: 0,
             kagent_starting: false,
+            stack_starting: false,
             recent_diagnosis: "kubectl measured: no issues".to_string(),
             recommended_action: "none".to_string(),
             active_agents: vec!["k8s-agent".to_string()],
@@ -921,5 +946,71 @@ mod tests {
                 "missing English key {needle} in translations.ts"
             );
         }
+    }
+
+    #[test]
+    fn a_colima_stopped_by_evidence_takes_its_kagent_error_with_it_but_a_probe_error_does_not() {
+        let mut c = ready_colima();
+        c.is_running = false;
+        c.kubernetes_active = false;
+        c.status_probe_error = Some("colima status exited 1: boom".into());
+        let (overall, components) = classify_system_health(
+            Some(&c),
+            None,
+            None,
+            None,
+            None,
+            Some("kubectl timeout"),
+            DeployTargetObservation::Colima,
+        );
+        assert_eq!(components.colima.status, HealthState::Failed);
+        assert_eq!(
+            components.colima.cause_code.as_deref(),
+            Some("probe_failed")
+        );
+        assert_eq!(components.kagent.status, HealthState::Failed);
+        assert_eq!(
+            components.kagent.cause_code.as_deref(),
+            Some("probe_failed")
+        );
+        assert_eq!(overall.status, HealthState::Failed);
+    }
+
+    #[test]
+    fn restarted_stack_with_completed_rollout_is_pending_while_pods_start() {
+        let mut c = ready_colima();
+        c.mlflow_ready = false;
+        c.seaweedfs_ready = false;
+        let mut k = ready_kagent();
+        k.stack_pending_pods = 2;
+        k.stack_starting = true;
+        let h = classify_colima(Some(&c), None, Some(&k), None);
+        assert_eq!(h.status, HealthState::Pending);
+        assert_eq!(h.cause_code.as_deref(), Some("stack_starting"));
+
+        k.pod_issues_count = 1;
+        let h = classify_colima(Some(&c), None, Some(&k), None);
+        assert_eq!(h.status, HealthState::Failed);
+    }
+
+    #[test]
+    fn full_stack_target_with_pending_stack_pods_is_never_ready() {
+        let full = KagentScope::External(IntegrationLevel::FullStack);
+        for installed in [true, false] {
+            let mut k = ready_kagent();
+            k.kagent_installed = installed;
+            k.kagent_ready = installed;
+            k.stack_pending_pods = 1;
+            let h = classify_kagent(Some(&k), None, full);
+            assert_eq!(h.status, HealthState::Pending, "installed={installed}");
+            assert_eq!(h.cause_code.as_deref(), Some("stack_starting"));
+        }
+        let mut k = ready_kagent();
+        k.stack_pending_pods = 1;
+        let l1 = KagentScope::External(IntegrationLevel::AgentOnly);
+        assert_eq!(
+            classify_kagent(Some(&k), None, l1).status,
+            HealthState::Ready
+        );
     }
 }
