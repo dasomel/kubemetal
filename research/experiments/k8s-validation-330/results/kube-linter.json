@@ -1,0 +1,1752 @@
+{
+  "arm": "kube-linter",
+  "tools": {
+    "kube-linter": "0.8.3",
+    "sha256": "662277a6a267ba2cb1371b56539a371872ef142b196fa0d87195e4213773cdf8",
+    "flags": [],
+    "network": "not used"
+  },
+  "arm_wall_seconds": 0.604,
+  "cases": {
+    "case-01": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.022
+    },
+    "case-02": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.021
+    },
+    "case-03": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.022
+    },
+    "case-04": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "dangling-service",
+          "kind": "Service",
+          "name": "mlflow",
+          "message": "no pods found matching service labels (map[app:mlflow-server])",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.022
+    },
+    "case-05": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.028
+    },
+    "case-06": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.023
+    },
+    "case-07": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "readiness-port",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" does not expose port 4201 for the HTTPGet",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.026
+    },
+    "case-08": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.021
+    },
+    "case-09": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.022
+    },
+    "case-10": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.022
+    },
+    "case-11": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.023
+    },
+    "case-12": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.021
+    },
+    "case-13": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.023
+    },
+    "case-14": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.02
+    },
+    "case-15": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.022
+    },
+    "case-16": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.021
+    },
+    "case-17": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.021
+    },
+    "case-18": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.023
+    },
+    "case-19": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "no-read-only-root-fs",
+          "kind": "Deployment",
+          "name": "nginx-scratch",
+          "message": "container \"nginx\" does not have a read-only root file system",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "nginx-scratch",
+          "message": "container \"nginx\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "nginx-scratch",
+          "message": "container \"nginx\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "nginx-scratch",
+          "message": "container \"nginx\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.021
+    },
+    "case-20": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.026
+    },
+    "case-21": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.021
+    },
+    "case-22": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.023
+    },
+    "case-23": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.024
+    },
+    "case-24": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.02
+    },
+    "case-25": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "no-read-only-root-fs",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" does not have a read-only root file system",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.021
+    },
+    "case-26": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "dangling-service",
+          "kind": "Service",
+          "name": "mac-gpu-service",
+          "message": "service has no selector specified",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"mlflow\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "run-as-non-root",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"prefect\" has cpu request 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-memory-requirements",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "container \"volume-permissions\" has memory limit 0",
+          "title": ""
+        },
+        {
+          "rule": "unset-cpu-requirements",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "container \"seaweedfs\" has cpu request 0",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.022
+    }
+  },
+  "baseline_findings": [
+    {
+      "rule": "unset-cpu-requirements",
+      "kind": "Deployment",
+      "name": "mlflow",
+      "message": "container \"ensure-artifact-bucket\" has cpu request 0",
+      "title": ""
+    },
+    {
+      "rule": "unset-cpu-requirements",
+      "kind": "Deployment",
+      "name": "mlflow",
+      "message": "container \"mlflow\" has cpu request 0",
+      "title": ""
+    },
+    {
+      "rule": "unset-memory-requirements",
+      "kind": "Deployment",
+      "name": "mlflow",
+      "message": "container \"ensure-artifact-bucket\" has memory limit 0",
+      "title": ""
+    },
+    {
+      "rule": "run-as-non-root",
+      "kind": "Deployment",
+      "name": "prefect",
+      "message": "container \"volume-permissions\" is not set to runAsNonRoot",
+      "title": ""
+    },
+    {
+      "rule": "unset-cpu-requirements",
+      "kind": "Deployment",
+      "name": "prefect",
+      "message": "container \"volume-permissions\" has cpu request 0",
+      "title": ""
+    },
+    {
+      "rule": "unset-cpu-requirements",
+      "kind": "Deployment",
+      "name": "prefect",
+      "message": "container \"prefect\" has cpu request 0",
+      "title": ""
+    },
+    {
+      "rule": "unset-memory-requirements",
+      "kind": "Deployment",
+      "name": "prefect",
+      "message": "container \"volume-permissions\" has memory limit 0",
+      "title": ""
+    },
+    {
+      "rule": "unset-cpu-requirements",
+      "kind": "Deployment",
+      "name": "seaweedfs",
+      "message": "container \"seaweedfs\" has cpu request 0",
+      "title": ""
+    }
+  ]
+}

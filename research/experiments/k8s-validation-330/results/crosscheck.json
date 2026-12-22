@@ -1,0 +1,217 @@
+{
+  "arm": "crosscheck",
+  "tools": {
+    "python": "3.14.11",
+    "sha256": "a21ae114fae9c2380e62e83a1af1356e19ae6b3ea70abfc71d7b4dbd02e9da86"
+  },
+  "arm_wall_seconds": 0.035,
+  "cases": {
+    "case-01": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "externalname-ports",
+          "kind": "Service",
+          "name": "mac-gpu-service",
+          "message": "ports have no effect on an ExternalName Service"
+        }
+      ],
+      "wall_seconds": 0.004
+    },
+    "case-02": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.002
+    },
+    "case-03": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "rollingupdate-rwo",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "RollingUpdate with ReadWriteOnce claim seaweedfs-data"
+        }
+      ],
+      "wall_seconds": 0.001
+    },
+    "case-04": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "service-selects-nothing",
+          "kind": "Service",
+          "name": "mlflow",
+          "message": "selector {'app': 'mlflow-server'} matches no pods"
+        }
+      ],
+      "wall_seconds": 0.001
+    },
+    "case-05": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-06": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "secret-missing",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "Secret seaweedfs-credentials not found"
+        },
+        {
+          "rule": "secret-missing",
+          "kind": "Deployment",
+          "name": "mlflow",
+          "message": "Secret seaweedfs-credentials not found"
+        }
+      ],
+      "wall_seconds": 0.001
+    },
+    "case-07": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "probe-port",
+          "kind": "Deployment",
+          "name": "prefect",
+          "message": "readinessProbe port 4201 is not a declared container port"
+        }
+      ],
+      "wall_seconds": 0.001
+    },
+    "case-08": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.002
+    },
+    "case-09": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "claim-missing",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "PersistentVolumeClaim seaweedfs-storage not found"
+        }
+      ],
+      "wall_seconds": 0.001
+    },
+    "case-10": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "storageclass-missing",
+          "kind": "PersistentVolumeClaim",
+          "name": "seaweedfs-data",
+          "message": "StorageClass fast-ssd does not exist"
+        }
+      ],
+      "wall_seconds": 0.001
+    },
+    "case-11": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-12": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "netpol-selects-nothing",
+          "kind": "NetworkPolicy",
+          "name": "seaweedfs-netpol",
+          "message": "podSelector {'app': 'seaweed'} matches no pods"
+        }
+      ],
+      "wall_seconds": 0.001
+    },
+    "case-13": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-14": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-15": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-16": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-17": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "netpol-blocks-dependency",
+          "kind": "NetworkPolicy",
+          "name": "seaweedfs-netpol",
+          "message": "Ingress blocks mlflow -> seaweedfs port 8333"
+        }
+      ],
+      "wall_seconds": 0.003
+    },
+    "case-18": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-19": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-20": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-21": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-22": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-23": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "externalname-ip",
+          "kind": "Service",
+          "name": "mac-gpu-service",
+          "message": "externalName is an IP address, not a DNS name"
+        }
+      ],
+      "wall_seconds": 0.001
+    },
+    "case-24": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-25": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    },
+    "case-26": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.001
+    }
+  },
+  "baseline_findings": []
+}

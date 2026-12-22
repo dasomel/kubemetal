@@ -1,0 +1,222 @@
+{
+  "arm": "existing",
+  "tools": {
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+    "note": "wall time includes compiling each extracted test"
+  },
+  "arm_wall_seconds": 3.29,
+  "cases": {
+    "case-01": {
+      "status": "ran",
+      "checks": [
+        "bridge_externalname_service_declares_no_ports"
+      ],
+      "findings": [
+        {
+          "rule": "bridge_externalname_service_declares_no_ports",
+          "kind": "Service",
+          "name": "mac-gpu-service",
+          "message": "D10 broken \u2014 ExternalName bridge Service must not declare `ports`",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.365
+    },
+    "case-02": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-03": {
+      "status": "ran",
+      "checks": [
+        "seaweedfs_gomemlimit_stays_below_its_memory_limit"
+      ],
+      "findings": [],
+      "wall_seconds": 0.361
+    },
+    "case-04": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-05": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-06": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-07": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-08": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-09": {
+      "status": "ran",
+      "checks": [
+        "seaweedfs_gomemlimit_stays_below_its_memory_limit"
+      ],
+      "findings": [],
+      "wall_seconds": 0.346
+    },
+    "case-10": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-11": {
+      "status": "ran",
+      "checks": [
+        "seaweedfs_gomemlimit_stays_below_its_memory_limit"
+      ],
+      "findings": [
+        {
+          "rule": "seaweedfs_gomemlimit_stays_below_its_memory_limit",
+          "kind": "Deployment",
+          "name": "seaweedfs",
+          "message": "GOMEMLIMIT 384MiB must be below the 256Mi limit",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.359
+    },
+    "case-12": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-13": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-14": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-15": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-16": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-17": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-18": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-19": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-20": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-21": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-22": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-23": {
+      "status": "ran",
+      "checks": [
+        "bridge_externalname_service_declares_no_ports"
+      ],
+      "findings": [],
+      "wall_seconds": 0.362
+    },
+    "case-24": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    },
+    "case-25": {
+      "status": "ran",
+      "checks": [
+        "seaweedfs_gomemlimit_stays_below_its_memory_limit"
+      ],
+      "findings": [],
+      "wall_seconds": 0.362
+    },
+    "case-26": {
+      "status": "not_applicable",
+      "checks": [],
+      "findings": [],
+      "reason": "no repo test reads an object this case changes",
+      "wall_seconds": 0.0
+    }
+  },
+  "baseline_findings": [],
+  "excluded_checks": {
+    "provision.rs kustomization_keeps_d13_secret_first_order / _excludes_non_stack_manifests": "read the repo's source kustomization.yaml, not the manifests being applied",
+    "scripts/airgap/test_bundle_manifests.py": "builds its bundle from the repo tree",
+    "colima.rs images_from_manifests_reads_real_manifests": "asserts image tags only; reads the repo tree",
+    "make lint, scripts/k8s/test_*.sh": "no assertion over the stack manifests",
+    "kubectl --dry-run=server": "needs a cluster; out of scope here"
+  }
+}

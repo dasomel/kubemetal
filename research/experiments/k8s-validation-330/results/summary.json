@@ -1,0 +1,1020 @@
+{
+  "total_wall_seconds": 15.9,
+  "arms": {
+    "existing": {
+      "detected": 2,
+      "missed": 4,
+      "not_applicable": 12,
+      "noise": {
+        "baseline_findings": 0,
+        "controls": {},
+        "controls_new_total": 0,
+        "off_target_new_on_defects": 0
+      },
+      "cases": {
+        "case-01": {
+          "defect": "externalname-ports",
+          "verdict": "detected",
+          "matched_rules": [
+            "bridge_externalname_service_declares_no_ports"
+          ],
+          "new_findings": 1
+        },
+        "case-03": {
+          "defect": "rollingupdate-rwo",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-04": {
+          "defect": "selector-mismatch",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-06": {
+          "defect": "secret-missing",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-07": {
+          "defect": "probe-port",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-09": {
+          "defect": "claim-mismatch",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-10": {
+          "defect": "storageclass-missing",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-11": {
+          "defect": "memlimit-below-gomemlimit",
+          "verdict": "detected",
+          "matched_rules": [
+            "seaweedfs_gomemlimit_stays_below_its_memory_limit"
+          ],
+          "new_findings": 1
+        },
+        "case-12": {
+          "defect": "netpol-selects-nothing",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-16": {
+          "defect": "resources-removed",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-17": {
+          "defect": "netpol-blocks-port",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-19": {
+          "defect": "directory-apply",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-20": {
+          "defect": "argocd-prune",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-21": {
+          "defect": "api-deprecated",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-22": {
+          "defect": "readonly-data-path",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-23": {
+          "defect": "externalname-ip",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-24": {
+          "defect": "rbac-wildcard",
+          "verdict": "not_applicable",
+          "reason": "no repo test reads an object this case changes"
+        },
+        "case-25": {
+          "defect": "securitycontext-removed",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        }
+      },
+      "arm_wall_seconds": 3.29,
+      "case_wall_seconds_mean": 0.359,
+      "case_wall_seconds_max": 0.365
+    },
+    "kubeconform": {
+      "detected": 1,
+      "missed": 17,
+      "not_applicable": 0,
+      "noise": {
+        "baseline_findings": 0,
+        "controls": {
+          "case-02": {
+            "control": "kustomize-apply",
+            "new_findings": 1,
+            "rules": [
+              "statusError"
+            ]
+          },
+          "case-05": {
+            "control": "unmodified",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-08": {
+            "control": "rbac-narrow",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-13": {
+            "control": "argocd-no-prune",
+            "new_findings": 1,
+            "rules": [
+              "statusError"
+            ]
+          },
+          "case-14": {
+            "control": "explicit-storageclass",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-15": {
+            "control": "named-ports",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-18": {
+            "control": "explicit-rollingupdate",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-26": {
+            "control": "ip-bridge",
+            "new_findings": 0,
+            "rules": []
+          }
+        },
+        "controls_new_total": 2,
+        "off_target_new_on_defects": 2
+      },
+      "cases": {
+        "case-01": {
+          "defect": "externalname-ports",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-03": {
+          "defect": "rollingupdate-rwo",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-04": {
+          "defect": "selector-mismatch",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-06": {
+          "defect": "secret-missing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-07": {
+          "defect": "probe-port",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-09": {
+          "defect": "claim-mismatch",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-10": {
+          "defect": "storageclass-missing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-11": {
+          "defect": "memlimit-below-gomemlimit",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-12": {
+          "defect": "netpol-selects-nothing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-16": {
+          "defect": "resources-removed",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-17": {
+          "defect": "netpol-blocks-port",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-19": {
+          "defect": "directory-apply",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 1
+        },
+        "case-20": {
+          "defect": "argocd-prune",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 1
+        },
+        "case-21": {
+          "defect": "api-deprecated",
+          "verdict": "detected",
+          "matched_rules": [
+            "statusError"
+          ],
+          "new_findings": 1
+        },
+        "case-22": {
+          "defect": "readonly-data-path",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-23": {
+          "defect": "externalname-ip",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-24": {
+          "defect": "rbac-wildcard",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-25": {
+          "defect": "securitycontext-removed",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        }
+      },
+      "arm_wall_seconds": 1.201,
+      "case_wall_seconds_mean": 0.045,
+      "case_wall_seconds_max": 0.057
+    },
+    "trivy": {
+      "detected": 3,
+      "missed": 15,
+      "not_applicable": 0,
+      "noise": {
+        "baseline_findings": 27,
+        "controls": {
+          "case-02": {
+            "control": "kustomize-apply",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-05": {
+            "control": "unmodified",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-08": {
+            "control": "rbac-narrow",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-13": {
+            "control": "argocd-no-prune",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-14": {
+            "control": "explicit-storageclass",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-15": {
+            "control": "named-ports",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-18": {
+            "control": "explicit-rollingupdate",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-26": {
+            "control": "ip-bridge",
+            "new_findings": 0,
+            "rules": []
+          }
+        },
+        "controls_new_total": 0,
+        "off_target_new_on_defects": 18
+      },
+      "cases": {
+        "case-01": {
+          "defect": "externalname-ports",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-03": {
+          "defect": "rollingupdate-rwo",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-04": {
+          "defect": "selector-mismatch",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-06": {
+          "defect": "secret-missing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-07": {
+          "defect": "probe-port",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-09": {
+          "defect": "claim-mismatch",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-10": {
+          "defect": "storageclass-missing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-11": {
+          "defect": "memlimit-below-gomemlimit",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-12": {
+          "defect": "netpol-selects-nothing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-16": {
+          "defect": "resources-removed",
+          "verdict": "detected",
+          "matched_rules": [
+            "KSV-0016",
+            "KSV-0018"
+          ],
+          "new_findings": 2
+        },
+        "case-17": {
+          "defect": "netpol-blocks-port",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-19": {
+          "defect": "directory-apply",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 18
+        },
+        "case-20": {
+          "defect": "argocd-prune",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-21": {
+          "defect": "api-deprecated",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-22": {
+          "defect": "readonly-data-path",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-23": {
+          "defect": "externalname-ip",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-24": {
+          "defect": "rbac-wildcard",
+          "verdict": "detected",
+          "matched_rules": [
+            "KSV-0044",
+            "KSV-0046"
+          ],
+          "new_findings": 2
+        },
+        "case-25": {
+          "defect": "securitycontext-removed",
+          "verdict": "detected",
+          "matched_rules": [
+            "KSV-0001",
+            "KSV-0003",
+            "KSV-0004",
+            "KSV-0012",
+            "KSV-0014",
+            "KSV-0020",
+            "KSV-0021",
+            "KSV-0030",
+            "KSV-0104",
+            "KSV-0106",
+            "KSV-0118"
+          ],
+          "new_findings": 12
+        }
+      },
+      "arm_wall_seconds": 15.464,
+      "case_wall_seconds_mean": 0.569,
+      "case_wall_seconds_max": 0.62
+    },
+    "crosscheck": {
+      "detected": 10,
+      "missed": 8,
+      "not_applicable": 0,
+      "noise": {
+        "baseline_findings": 0,
+        "controls": {
+          "case-02": {
+            "control": "kustomize-apply",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-05": {
+            "control": "unmodified",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-08": {
+            "control": "rbac-narrow",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-13": {
+            "control": "argocd-no-prune",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-14": {
+            "control": "explicit-storageclass",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-15": {
+            "control": "named-ports",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-18": {
+            "control": "explicit-rollingupdate",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-26": {
+            "control": "ip-bridge",
+            "new_findings": 0,
+            "rules": []
+          }
+        },
+        "controls_new_total": 0,
+        "off_target_new_on_defects": 0
+      },
+      "cases": {
+        "case-01": {
+          "defect": "externalname-ports",
+          "verdict": "detected",
+          "matched_rules": [
+            "externalname-ports"
+          ],
+          "new_findings": 1
+        },
+        "case-03": {
+          "defect": "rollingupdate-rwo",
+          "verdict": "detected",
+          "matched_rules": [
+            "rollingupdate-rwo"
+          ],
+          "new_findings": 1
+        },
+        "case-04": {
+          "defect": "selector-mismatch",
+          "verdict": "detected",
+          "matched_rules": [
+            "service-selects-nothing"
+          ],
+          "new_findings": 1
+        },
+        "case-06": {
+          "defect": "secret-missing",
+          "verdict": "detected",
+          "matched_rules": [
+            "secret-missing"
+          ],
+          "new_findings": 2
+        },
+        "case-07": {
+          "defect": "probe-port",
+          "verdict": "detected",
+          "matched_rules": [
+            "probe-port"
+          ],
+          "new_findings": 1
+        },
+        "case-09": {
+          "defect": "claim-mismatch",
+          "verdict": "detected",
+          "matched_rules": [
+            "claim-missing"
+          ],
+          "new_findings": 1
+        },
+        "case-10": {
+          "defect": "storageclass-missing",
+          "verdict": "detected",
+          "matched_rules": [
+            "storageclass-missing"
+          ],
+          "new_findings": 1
+        },
+        "case-11": {
+          "defect": "memlimit-below-gomemlimit",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-12": {
+          "defect": "netpol-selects-nothing",
+          "verdict": "detected",
+          "matched_rules": [
+            "netpol-selects-nothing"
+          ],
+          "new_findings": 1
+        },
+        "case-16": {
+          "defect": "resources-removed",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-17": {
+          "defect": "netpol-blocks-port",
+          "verdict": "detected",
+          "matched_rules": [
+            "netpol-blocks-dependency"
+          ],
+          "new_findings": 1
+        },
+        "case-19": {
+          "defect": "directory-apply",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-20": {
+          "defect": "argocd-prune",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-21": {
+          "defect": "api-deprecated",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-22": {
+          "defect": "readonly-data-path",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-23": {
+          "defect": "externalname-ip",
+          "verdict": "detected",
+          "matched_rules": [
+            "externalname-ip"
+          ],
+          "new_findings": 1
+        },
+        "case-24": {
+          "defect": "rbac-wildcard",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-25": {
+          "defect": "securitycontext-removed",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        }
+      },
+      "arm_wall_seconds": 0.035,
+      "case_wall_seconds_mean": 0.001,
+      "case_wall_seconds_max": 0.004
+    },
+    "kube-linter": {
+      "detected": 4,
+      "missed": 14,
+      "not_applicable": 0,
+      "noise": {
+        "baseline_findings": 8,
+        "controls": {
+          "case-02": {
+            "control": "kustomize-apply",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-05": {
+            "control": "unmodified",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-08": {
+            "control": "rbac-narrow",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-13": {
+            "control": "argocd-no-prune",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-14": {
+            "control": "explicit-storageclass",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-15": {
+            "control": "named-ports",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-18": {
+            "control": "explicit-rollingupdate",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-26": {
+            "control": "ip-bridge",
+            "new_findings": 1,
+            "rules": [
+              "dangling-service"
+            ]
+          }
+        },
+        "controls_new_total": 1,
+        "off_target_new_on_defects": 4
+      },
+      "cases": {
+        "case-01": {
+          "defect": "externalname-ports",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-03": {
+          "defect": "rollingupdate-rwo",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-04": {
+          "defect": "selector-mismatch",
+          "verdict": "detected",
+          "matched_rules": [
+            "dangling-service"
+          ],
+          "new_findings": 1
+        },
+        "case-06": {
+          "defect": "secret-missing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-07": {
+          "defect": "probe-port",
+          "verdict": "detected",
+          "matched_rules": [
+            "readiness-port"
+          ],
+          "new_findings": 1
+        },
+        "case-09": {
+          "defect": "claim-mismatch",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-10": {
+          "defect": "storageclass-missing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-11": {
+          "defect": "memlimit-below-gomemlimit",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-12": {
+          "defect": "netpol-selects-nothing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-16": {
+          "defect": "resources-removed",
+          "verdict": "detected",
+          "matched_rules": [
+            "unset-memory-requirements"
+          ],
+          "new_findings": 1
+        },
+        "case-17": {
+          "defect": "netpol-blocks-port",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-19": {
+          "defect": "directory-apply",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 4
+        },
+        "case-20": {
+          "defect": "argocd-prune",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-21": {
+          "defect": "api-deprecated",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-22": {
+          "defect": "readonly-data-path",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-23": {
+          "defect": "externalname-ip",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-24": {
+          "defect": "rbac-wildcard",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-25": {
+          "defect": "securitycontext-removed",
+          "verdict": "detected",
+          "matched_rules": [
+            "no-read-only-root-fs",
+            "run-as-non-root"
+          ],
+          "new_findings": 2
+        }
+      },
+      "arm_wall_seconds": 0.604,
+      "case_wall_seconds_mean": 0.022,
+      "case_wall_seconds_max": 0.028
+    },
+    "kube-linter-all": {
+      "detected": 7,
+      "missed": 11,
+      "not_applicable": 0,
+      "noise": {
+        "baseline_findings": 46,
+        "controls": {
+          "case-02": {
+            "control": "kustomize-apply",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-05": {
+            "control": "unmodified",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-08": {
+            "control": "rbac-narrow",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-13": {
+            "control": "argocd-no-prune",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-14": {
+            "control": "explicit-storageclass",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-15": {
+            "control": "named-ports",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-18": {
+            "control": "explicit-rollingupdate",
+            "new_findings": 0,
+            "rules": []
+          },
+          "case-26": {
+            "control": "ip-bridge",
+            "new_findings": 1,
+            "rules": [
+              "dangling-service"
+            ]
+          }
+        },
+        "controls_new_total": 1,
+        "off_target_new_on_defects": 18
+      },
+      "cases": {
+        "case-01": {
+          "defect": "externalname-ports",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-03": {
+          "defect": "rollingupdate-rwo",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-04": {
+          "defect": "selector-mismatch",
+          "verdict": "detected",
+          "matched_rules": [
+            "dangling-service"
+          ],
+          "new_findings": 1
+        },
+        "case-06": {
+          "defect": "secret-missing",
+          "verdict": "detected",
+          "matched_rules": [
+            "env-value-from"
+          ],
+          "new_findings": 2
+        },
+        "case-07": {
+          "defect": "probe-port",
+          "verdict": "detected",
+          "matched_rules": [
+            "readiness-port"
+          ],
+          "new_findings": 1
+        },
+        "case-09": {
+          "defect": "claim-mismatch",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-10": {
+          "defect": "storageclass-missing",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-11": {
+          "defect": "memlimit-below-gomemlimit",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-12": {
+          "defect": "netpol-selects-nothing",
+          "verdict": "detected",
+          "matched_rules": [
+            "dangling-networkpolicy"
+          ],
+          "new_findings": 2
+        },
+        "case-16": {
+          "defect": "resources-removed",
+          "verdict": "detected",
+          "matched_rules": [
+            "unset-memory-requirements"
+          ],
+          "new_findings": 1
+        },
+        "case-17": {
+          "defect": "netpol-blocks-port",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-19": {
+          "defect": "directory-apply",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 17
+        },
+        "case-20": {
+          "defect": "argocd-prune",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-21": {
+          "defect": "api-deprecated",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-22": {
+          "defect": "readonly-data-path",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-23": {
+          "defect": "externalname-ip",
+          "verdict": "missed",
+          "matched_rules": [],
+          "new_findings": 0
+        },
+        "case-24": {
+          "defect": "rbac-wildcard",
+          "verdict": "detected",
+          "matched_rules": [
+            "access-to-create-pods",
+            "access-to-secrets",
+            "wildcard-in-rules"
+          ],
+          "new_findings": 4
+        },
+        "case-25": {
+          "defect": "securitycontext-removed",
+          "verdict": "detected",
+          "matched_rules": [
+            "no-read-only-root-fs",
+            "run-as-non-root"
+          ],
+          "new_findings": 2
+        }
+      },
+      "arm_wall_seconds": 3.541,
+      "case_wall_seconds_mean": 0.131,
+      "case_wall_seconds_max": 0.312
+    }
+  }
+}
