@@ -41,6 +41,8 @@ for index in range(2):
 (bundle / "digests.lock").write_text("".join(records))
 for chart in ["kagent", "kagent-crds"]:
     (bundle / "charts" / f"{chart}-0.9.12.tgz").write_text("fixture")
+# Without it the installer refuses first and the install rejections below prove nothing (#352).
+(bundle / "manifests" / "kubemetal-stack.yaml").write_text("kind: Fixture\n")
 PY
 
 cat > "$TEST_DIR/bin/syft" <<'SH'
