@@ -3,20 +3,19 @@ import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, RefreshCw, ShieldChe
 import { useTranslation } from '../../i18n/i18nContext';
 import { useSupportBundle } from '../../hooks/useSupportBundle';
 import { HealthCorrelation } from './HealthCorrelation';
-import type { SystemHealthSummary } from '../../types/ipc';
+import type { ComponentHealth, HealthState } from '../../types/ipc';
 import {
   createHealthSummaryController,
   defaultHealthSummarySource,
+  getHealthStateVisuals,
   type HealthSummaryState,
   initialHealthSummaryState,
 } from './healthSummaryState';
 
-type Tone = 'success' | 'warning' | 'muted';
-
-const overallTone: Record<SystemHealthSummary['overall'], Tone> = {
-  healthy: 'success',
-  degraded: 'warning',
-  unknown: 'muted',
+const UNKNOWN_COMPONENT_HEALTH: ComponentHealth = {
+  status: 'unknown',
+  cause_code: null,
+  cause_detail: null,
 };
 
 export const HealthSummaryPanel: React.FC = () => {
@@ -87,83 +86,144 @@ export const HealthSummaryView: React.FC<{
         </p>
       )}
 
-      {state.summary && (
-        <>
-          <div className="flex items-center gap-2 mb-3 text-caption text-inkMuted">
-            <StatusIndicator tone={state.stale ? 'muted' : overallTone[state.summary.overall]} />
-            <span className="text-bodyStrong text-ink">
-              {t(state.stale ? 'health.currentUnavailable' : `health.overall.${state.summary.overall}`)}
-            </span>
-            {state.fetchedAt && <span className="text-inkFaint">{t('health.fetchedAt', { time: state.fetchedAt })}</span>}
-          </div>
-          <HealthCorrelation snapshot={state.summary} />
-          {state.stale && <p className="text-caption text-inkMuted mb-3">{t('health.previousSnapshot')}</p>}
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-            <HealthComponent title={t('health.component.colima')} error={state.summary.colima_error} stale={state.stale}>
-              {state.summary.colima && (
-                <StatusLines lines={[
-                  [t('health.colima.running'), state.summary.colima.is_running],
-                  [t('health.colima.kubernetes'), state.summary.colima.kubernetes_active],
-                  [t('health.colima.mlflow'), state.summary.colima.mlflow_ready],
-                  [t('health.colima.seaweedfs'), state.summary.colima.seaweedfs_ready],
-                  [t('health.colima.artifactStore'), state.summary.colima.artifact_store_wired],
-                ]} valueLabel={valueLabel} />
-              )}
-            </HealthComponent>
-
-            <HealthComponent title={t('health.component.guardrails')} error={state.summary.guardrails_error} stale={state.stale}>
-              {state.summary.guardrails && (
-                <div className="space-y-1 text-caption text-inkMuted">
-                  <p>{t('health.guardrails.memoryPressure', { level: t(`health.memoryPressure.${state.summary.guardrails.memory_pressure_level}`) })}</p>
-                  <p>{t('health.guardrails.thermal', { state: state.summary.guardrails.thermal_state ? t(`health.thermal.${state.summary.guardrails.thermal_state}`) : unavailable })}</p>
-                </div>
-              )}
-            </HealthComponent>
-
-            <HealthComponent title={t('health.component.kagent')} error={state.summary.kagent_error} stale={state.stale}>
-              {state.summary.kagent && (
-                <div className="space-y-1 text-caption text-inkMuted">
-                  <p>{t('health.kagent.context', { context: state.summary.kagent.target_context })}</p>
-                  <p>{t('health.kagent.installed')}: {valueLabel(state.summary.kagent.kagent_installed)}</p>
-                  <p>{t('health.kagent.ready')}: {valueLabel(state.summary.kagent.kagent_ready)}</p>
-                  <p>{t('health.kagent.podIssues', { count: state.summary.kagent.pod_issues_count })}</p>
-                </div>
-              )}
-            </HealthComponent>
-          </div>
-
-          {state.summary.deploy_target_error != null && (
-            <div className="mt-3">
-              <HealthComponent title={t('health.component.deployTargetUnknown')} error={state.summary.deploy_target_error} stale={state.stale}>
-                {null}
-              </HealthComponent>
-            </div>
-          )}
-
-          {state.summary.deploy_target && (
-            <div className="mt-3">
-              <HealthComponent title={t('health.component.deployTarget')} error={state.summary.deploy_target.kagent_error} stale={state.stale}>
-                <div className="space-y-1 text-caption text-inkMuted">
-                  <p>{t('health.kagent.context', { context: state.summary.deploy_target.context })}</p>
-                  <p>{t('health.deployTarget.level', { level: t(`health.deployTarget.level.${state.summary.deploy_target.integration_level}`) })}</p>
-                  {state.summary.deploy_target.kagent && (
-                    <>
-                      <p>{t('health.kagent.installed')}: {valueLabel(state.summary.deploy_target.kagent.kagent_installed)}</p>
-                      <p>{t('health.kagent.ready')}: {valueLabel(state.summary.deploy_target.kagent.kagent_ready)}</p>
-                      {state.summary.deploy_target.integration_level === 'full-stack' ? (
-                        <p>{t('health.kagent.podIssues', { count: state.summary.deploy_target.kagent.pod_issues_count })}</p>
-                      ) : (
-                        <p className="text-inkFaint">{t('health.deployTarget.agentOnlyNote')}</p>
-                      )}
-                    </>
+      {state.summary && (() => {
+        const overallDetail = state.summary.overall_detail;
+        const overallVisuals = getHealthStateVisuals(overallDetail.status, state.stale);
+        const deployTargetHealth = state.summary.components.deploy_target ?? UNKNOWN_COMPONENT_HEALTH;
+        return (
+          <>
+            <div
+              className="flex flex-wrap items-center gap-2 mb-3 text-caption text-inkMuted"
+              data-health-overall={state.stale ? 'stale' : overallDetail.status}
+            >
+              <StatusIndicator dotClass={overallVisuals.dotClass} />
+              {state.stale ? (
+                <span className="text-bodyStrong text-ink">{t('health.currentUnavailable')}</span>
+              ) : (
+                <>
+                  <span className="text-bodyStrong text-ink">
+                    {t(`health.state.${overallDetail.status}`)}
+                  </span>
+                  <StatusBadge status={overallDetail.status} />
+                  {overallDetail.cause_code && (
+                    <span className={overallVisuals.causeClass}>
+                      {t(`health.cause.${overallDetail.cause_code}`)}
+                      {overallDetail.cause_detail ? ` · ${overallDetail.cause_detail}` : ''}
+                    </span>
                   )}
-                </div>
+                </>
+              )}
+              {state.fetchedAt && <span className="text-inkFaint">{t('health.fetchedAt', { time: state.fetchedAt })}</span>}
+            </div>
+            <HealthCorrelation snapshot={state.summary} />
+            {state.stale && <p className="text-caption text-inkMuted mb-3">{t('health.previousSnapshot')}</p>}
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+              <HealthComponent
+                componentId="cluster"
+                title={t('health.component.colima')}
+                health={state.summary.components.colima}
+                error={state.summary.colima_error}
+                stale={state.stale}
+              >
+                {state.summary.colima && (
+                  <StatusLines lines={[
+                    [t('health.colima.running'), state.summary.colima.is_running],
+                    [t('health.colima.kubernetes'), state.summary.colima.kubernetes_active],
+                    // D22: a failed deploy query observed nothing about the stack.
+                    ...(state.summary.colima.stack_probe_error ? [] : [
+                      [t('health.colima.stackProvisioned'), state.summary.colima.stack_provisioned],
+                      [t('health.colima.mlflow'), state.summary.colima.mlflow_ready],
+                      [t('health.colima.seaweedfs'), state.summary.colima.seaweedfs_ready],
+                      [t('health.colima.artifactStore'), state.summary.colima.artifact_store_wired],
+                    ] as [string, boolean][]),
+                  ]} valueLabel={valueLabel} />
+                )}
+              </HealthComponent>
+
+              <HealthComponent
+                componentId="guardrails"
+                title={t('health.component.guardrails')}
+                health={state.summary.components.guardrails}
+                error={state.summary.guardrails_error}
+                stale={state.stale}
+              >
+                {state.summary.guardrails && (
+                  <div className="space-y-1 text-caption text-inkMuted">
+                    <p>{t('health.guardrails.memoryPressure', { level: t(`health.memoryPressure.${state.summary.guardrails.memory_pressure_level}`) })}</p>
+                    <p>{t('health.guardrails.thermal', { state: state.summary.guardrails.thermal_state ? t(`health.thermal.${state.summary.guardrails.thermal_state}`) : unavailable })}</p>
+                  </div>
+                )}
+              </HealthComponent>
+
+              <HealthComponent
+                componentId="kagent"
+                title={t('health.component.kagent')}
+                health={state.summary.components.kagent}
+                error={state.summary.kagent_error}
+                stale={state.stale}
+              >
+                {state.summary.kagent && (
+                  <div className="space-y-1 text-caption text-inkMuted">
+                    <p>{t('health.kagent.context', { context: state.summary.kagent.target_context })}</p>
+                    <p>{t('health.kagent.installed')}: {valueLabel(state.summary.kagent.kagent_installed)}</p>
+                    <p>{t('health.kagent.ready')}: {valueLabel(state.summary.kagent.kagent_ready)}</p>
+                    <p>{t('health.kagent.podIssues', { count: state.summary.kagent.pod_issues_count })}</p>
+                    {state.summary.kagent.kagent_pending_pods > 0 && (
+                      <p>{t('health.kagent.pendingPods', { count: state.summary.kagent.kagent_pending_pods })}</p>
+                    )}
+                  </div>
+                )}
               </HealthComponent>
             </div>
-          )}
-        </>
-      )}
+
+            {state.summary.deploy_target_error != null && (
+              <div className="mt-3">
+                <HealthComponent
+                  componentId="deploy-target"
+                  title={t('health.component.deployTargetUnknown')}
+                  health={deployTargetHealth}
+                  error={state.summary.deploy_target_error}
+                  stale={state.stale}
+                >
+                  {null}
+                </HealthComponent>
+              </div>
+            )}
+
+            {state.summary.deploy_target && (
+              <div className="mt-3">
+                <HealthComponent
+                  componentId="deploy-target"
+                  title={t('health.component.deployTarget')}
+                  health={deployTargetHealth}
+                  error={state.summary.deploy_target.kagent_error}
+                  stale={state.stale}
+                >
+                  <div className="space-y-1 text-caption text-inkMuted">
+                    <p>{t('health.kagent.context', { context: state.summary.deploy_target.context })}</p>
+                    <p>{t('health.deployTarget.level', { level: t(`health.deployTarget.level.${state.summary.deploy_target.integration_level}`) })}</p>
+                    {state.summary.deploy_target.kagent && (
+                      <>
+                        <p>{t('health.kagent.installed')}: {valueLabel(state.summary.deploy_target.kagent.kagent_installed)}</p>
+                        <p>{t('health.kagent.ready')}: {valueLabel(state.summary.deploy_target.kagent.kagent_ready)}</p>
+                        {state.summary.deploy_target.kagent.kagent_pending_pods > 0 && (
+                          <p>{t('health.kagent.pendingPods', { count: state.summary.deploy_target.kagent.kagent_pending_pods })}</p>
+                        )}
+                        {state.summary.deploy_target.integration_level === 'full-stack' ? (
+                          <p>{t('health.kagent.podIssues', { count: state.summary.deploy_target.kagent.pod_issues_count })}</p>
+                        ) : (
+                          <p className="text-inkFaint">{t('health.deployTarget.agentOnlyNote')}</p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </HealthComponent>
+              </div>
+            )}
+          </>
+        );
+      })()}
 
       {!state.loading && (
         <React.Fragment key={state.summary?.correlation_id ?? 'unlinked'}>{children}</React.Fragment>
@@ -173,40 +233,53 @@ export const HealthSummaryView: React.FC<{
 };
 
 const HealthComponent: React.FC<{
+  componentId: string;
   title: string;
+  health: ComponentHealth;
   error: string | null;
   stale: boolean;
   children: React.ReactNode;
 }> = ({
+  componentId,
   title,
+  health,
   error,
   stale,
   children,
 }) => {
   const { t } = useTranslation();
+  const visuals = getHealthStateVisuals(health.status, stale);
+  const causeLabel = health.cause_code ? t(`health.cause.${health.cause_code}`) : null;
+  const detailText = error ?? health.cause_detail;
 
   return (
-    <div className="rounded-lg bg-surfaceRaised p-3 min-w-0">
-      <div className="flex items-center gap-1.5 mb-2">
-        <StatusIndicator tone={stale ? 'muted' : error ? 'warning' : 'success'} />
-        <h3 className="text-bodyStrong text-ink">{title}</h3>
+    <div
+      className="rounded-lg bg-surfaceRaised p-3 min-w-0"
+      data-health-component={componentId}
+      data-health-status={stale ? 'stale' : health.status}
+    >
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <StatusIndicator dotClass={visuals.dotClass} />
+          <h3 className="text-bodyStrong text-ink truncate">{title}</h3>
+        </div>
+        {!stale && <StatusBadge status={health.status} />}
       </div>
       {error ? (
-        <div className="text-caption text-danger">
-          <p className="font-medium">{t('health.probeFailed')}</p>
+        <div className={`text-caption ${health.status === 'failed' ? 'text-danger' : visuals.causeClass}`}>
+          <p className="font-medium">{causeLabel ?? t('health.probeFailed')}</p>
           <p className="mt-1 break-words">{error}</p>
         </div>
-      ) : children ? (
-        <>
-          {!stale && (
-            <p className="text-label text-success uppercase mb-1.5">
-              {t('health.probeSucceeded')}
-            </p>
-          )}
-          {children}
-        </>
       ) : (
-        <p className="text-caption text-inkFaint">{t('health.noResult')}</p>
+        <>
+          {!stale && (causeLabel || detailText) && (
+            <div className={`text-caption mb-1.5 ${visuals.causeClass}`}>
+              {causeLabel && <p className="font-medium">{causeLabel}</p>}
+              {detailText && <p className="mt-0.5 text-inkFaint break-words">{detailText}</p>}
+            </div>
+          )}
+          {children ?? <p className="text-caption text-inkFaint">{t('health.noResult')}</p>}
+        </>
       )}
     </div>
   );
@@ -221,9 +294,19 @@ const StatusLines: React.FC<{ lines: [string, boolean][]; valueLabel: (value: bo
   </div>
 );
 
-const StatusIndicator: React.FC<{ tone: Tone }> = ({ tone }) => (
-  <span className={`w-2 h-2 rounded-full shrink-0 ${tone === 'success' ? 'bg-success' : tone === 'warning' ? 'bg-warning' : 'bg-inkFaint'}`} />
+const StatusIndicator: React.FC<{ dotClass: string }> = ({ dotClass }) => (
+  <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
 );
+
+const StatusBadge: React.FC<{ status: HealthState }> = ({ status }) => {
+  const { t } = useTranslation();
+  const visuals = getHealthStateVisuals(status);
+  return (
+    <span className={`shrink-0 rounded-sm px-1.5 py-0.5 text-label uppercase ${visuals.badgeClass}`}>
+      {t(`health.state.${status}`)}
+    </span>
+  );
+};
 
 const SupportBundleSection: React.FC<{
   bundle: ReturnType<typeof useSupportBundle>;

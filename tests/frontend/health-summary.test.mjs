@@ -21,6 +21,7 @@ registerHooks({
 
 const {
   createHealthSummaryController,
+  getHealthStateVisuals,
   initialHealthSummaryState,
 } = await import(new URL('components/dashboard/healthSummaryState.js', output));
 const { HealthSummaryView } = await import(new URL('components/dashboard/HealthSummaryPanel.js', output));
@@ -37,6 +38,13 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
+const readyHealth = () => ({ status: 'ready', cause_code: null, cause_detail: null });
+const componentHealth = (status, cause_code = null, cause_detail = null) => ({
+  status,
+  cause_code,
+  cause_detail,
+});
+
 const makeSummary = (patch = {}) => ({
   colima: {
     is_running: true,
@@ -44,6 +52,10 @@ const makeSummary = (patch = {}) => ({
     mlflow_ready: true,
     seaweedfs_ready: true,
     artifact_store_wired: true,
+    mlflow_progressing: false,
+    seaweedfs_progressing: false,
+    stack_provisioned: true,
+    stack_probe_error: null,
   },
   colima_error: null,
   guardrails: {
@@ -63,14 +75,28 @@ const makeSummary = (patch = {}) => ({
     kagent_ready: true,
     kagent_installed: true,
     pod_issues_count: 0,
+    kagent_pending_pods: 0,
+    stack_pending_pods: 0,
+    kagent_starting: false,
     recent_diagnosis: 'all ok',
     recommended_action: 'none',
     active_agents: ['k8s-agent'],
     available_agents: ['k8s-agent'],
   },
   kagent_error: null,
+  deploy_target: null,
+  deploy_target_error: null,
   overall: 'healthy',
+  overall_detail: readyHealth(),
   ...patch,
+  // Verdicts are Rust's (health_classification.rs); fixtures state them instead of re-deriving.
+  components: {
+    colima: readyHealth(),
+    guardrails: readyHealth(),
+    kagent: readyHealth(),
+    deploy_target: null,
+    ...patch.components,
+  },
 });
 
 function render(state, language = 'en') {
@@ -98,6 +124,15 @@ function countOccurrences(haystack, needle) {
   return count;
 }
 
+function extractCardHtml(html, componentId) {
+  const marker = `data-health-component="${componentId}"`;
+  const start = html.indexOf(marker);
+  assert.notEqual(start, -1, `missing card ${componentId}`);
+  const divStart = html.lastIndexOf('<div', start);
+  const nextCard = html.indexOf('data-health-component="', start + marker.length);
+  return nextCard === -1 ? html.slice(divStart) : html.slice(divStart, html.lastIndexOf('<div', nextCard));
+}
+
 test('initial fetch failure surfaces error, leaves summary empty, and avoids false healthy/stale notices', async () => {
   const states = [];
   const source = {
@@ -122,7 +157,7 @@ test('initial fetch failure surfaces error, leaves summary empty, and avoids fal
     const html = render(state, lang);
     assert.ok(html.includes('role="alert"'));
     assert.ok(html.includes('Error: connection refused'));
-    assert.ok(!html.includes(translations[lang]['health.overall.healthy']));
+    assert.ok(!html.includes(translations[lang]['health.state.ready']));
     assert.ok(!html.includes(translations[lang]['health.previousSnapshot']));
     assert.ok(!html.includes('bg-success'));
   }
@@ -156,8 +191,7 @@ test('lifecycle: success -> failure -> retrying -> resuccess with timestamp rete
 
   for (const lang of ['ko', 'en']) {
     const html = render(state, lang);
-    assert.ok(html.includes(translations[lang]['health.overall.healthy']));
-    assert.ok(html.includes(translations[lang]['health.probeSucceeded']));
+    assert.ok(html.includes(translations[lang]['health.state.ready']));
     assert.ok(html.includes('bg-success'));
     assert.ok(html.includes('text-success'));
     assert.ok(!html.includes(translations[lang]['health.previousSnapshot']));
@@ -194,8 +228,7 @@ test('lifecycle: success -> failure -> retrying -> resuccess with timestamp rete
     assert.ok(!html.includes('bg-success'));
     assert.ok(!html.includes('text-success'));
     assert.ok(html.includes(`<span class="text-bodyStrong text-ink">${translations[lang]['health.currentUnavailable']}</span>`));
-    assert.ok(!html.includes(`<span class="text-bodyStrong text-ink">${translations[lang]['health.overall.healthy']}</span>`));
-    assert.ok(!html.includes(translations[lang]['health.probeSucceeded']));
+    assert.ok(!html.includes(`<span class="text-bodyStrong text-ink">${translations[lang]['health.state.ready']}</span>`));
   }
 
   // 3. Retry in progress while stale (must not flash green or clear error prematurely)
@@ -213,7 +246,7 @@ test('lifecycle: success -> failure -> retrying -> resuccess with timestamp rete
     assert.ok(!html.includes('bg-success'));
     assert.ok(!html.includes('text-success'));
     assert.ok(html.includes(`<span class="text-bodyStrong text-ink">${translations[lang]['health.currentUnavailable']}</span>`));
-    assert.ok(!html.includes(`<span class="text-bodyStrong text-ink">${translations[lang]['health.overall.healthy']}</span>`));
+    assert.ok(!html.includes(`<span class="text-bodyStrong text-ink">${translations[lang]['health.state.ready']}</span>`));
     assert.equal(countOccurrences(html, translations[lang]['health.previousSnapshot']), 1);
   }
 
@@ -232,8 +265,7 @@ test('lifecycle: success -> failure -> retrying -> resuccess with timestamp rete
   for (const lang of ['ko', 'en']) {
     const html = render(state, lang);
     assert.ok(!html.includes('role="alert"'));
-    assert.ok(html.includes(translations[lang]['health.overall.healthy']));
-    assert.ok(html.includes(translations[lang]['health.probeSucceeded']));
+    assert.ok(html.includes(translations[lang]['health.state.ready']));
     assert.ok(html.includes('bg-success'));
     assert.ok(html.includes('text-success'));
     assert.ok(!html.includes(translations[lang]['health.previousSnapshot']));
@@ -284,21 +316,16 @@ test('superseded slow response cannot overwrite a newer refresh result', async (
   };
   const controller = createHealthSummaryController(source, () => {});
 
-  // Start request 1
   void controller.fetch();
-  // Start request 2
   void controller.fetch();
 
-  // Request 2 completes first with success
   req2.resolve(makeSummary({ overall: 'healthy' }));
   await tick();
   assert.equal(controller.getState().loading, false);
   assert.equal(controller.getState().error, null);
 
-  // Request 1 completes later with failure
   req1.reject(new Error('slow failure'));
   await tick();
-  // State must NOT be overwritten by request 1
   assert.equal(controller.getState().error, null);
   assert.equal(controller.getState().summary?.overall, 'healthy');
 
@@ -330,12 +357,17 @@ test('disposal fences late resolution or rejection after unmount', async () => {
   assert.equal(updates.length, updatesBefore2);
 });
 
-test('component-level error in summary renders probeFailed correctly', () => {
+test('component-level error in summary renders probe_failed and failed badge correctly', () => {
   const summaryWithComponentErrors = makeSummary({
     colima: null,
     colima_error: 'colima daemon not running',
     kagent: null,
     kagent_error: 'kagent pods crashing',
+    overall_detail: componentHealth('failed', 'probe_failed'),
+    components: {
+      colima: componentHealth('failed', 'probe_failed'),
+      kagent: componentHealth('failed', 'probe_failed'),
+    },
     overall: 'degraded',
   });
 
@@ -346,10 +378,11 @@ test('component-level error in summary renders probeFailed correctly', () => {
 
   for (const lang of ['ko', 'en']) {
     const html = render(state, lang);
-    assert.ok(html.includes(translations[lang]['health.probeFailed']));
+    assert.ok(html.includes(translations[lang]['health.cause.probe_failed']));
     assert.ok(html.includes('colima daemon not running'));
     assert.ok(html.includes('kagent pods crashing'));
-    assert.ok(html.includes(translations[lang]['health.overall.degraded']));
+    assert.ok(html.includes(translations[lang]['health.state.failed']));
+    assert.ok(html.includes('bg-danger'));
   }
 });
 
@@ -401,12 +434,16 @@ test('external deploy target section renders L1/L2 details and its errors in bot
     kagent_ready: false,
     kagent_installed: true,
     pod_issues_count: 4,
+    kagent_pending_pods: 2,
+    stack_pending_pods: 0,
+    kagent_starting: true,
     recent_diagnosis: 'pending',
     recommended_action: 'wait',
     active_agents: [],
     available_agents: [],
   };
   const podIssues = count => lang => translations[lang]['health.kagent.podIssues'].replace('{count}', String(count));
+  const pendingPods = count => lang => translations[lang]['health.kagent.pendingPods'].replace('{count}', String(count));
   for (const lang of ['ko', 'en']) {
     const tr = translations[lang];
     const section = tr['health.component.deployTarget'];
@@ -417,25 +454,30 @@ test('external deploy target section renders L1/L2 details and its errors in bot
       summary: makeSummary({ deploy_target: null, deploy_target_error: null }) }, lang);
     assert.ok(!colimaOnly.includes(section));
 
-    // L1: context, level label, installed/ready, no pod-issue count (stack absence is normal).
+    // L1: context, level label, installed/ready, pending pods, no pod-issue count (stack absence is normal).
     const l1 = render({ ...initialHealthSummaryState, summary: makeSummary({
       deploy_target: { context: 'narwhal', integration_level: 'agent-only', kagent: externalKagent, kagent_error: null },
       deploy_target_error: null,
+      components: { deploy_target: componentHealth('pending', 'kagent_starting') },
       overall: 'degraded',
     }) }, lang);
     assert.ok(l1.includes(section));
     assert.ok(l1.includes('narwhal'));
     assert.ok(l1.includes(tr['health.deployTarget.level.agent-only']));
     assert.ok(l1.includes(tr['health.deployTarget.agentOnlyNote']));
+    assert.ok(l1.includes(pendingPods(2)(lang)));
+    assert.ok(l1.includes(tr['health.cause.kagent_starting']));
     assert.ok(!l1.includes(podIssues(4)(lang)));
 
-    // L2: pod issues are shown.
+    // L2: pod issues are shown and classify as failed(pod_issues).
     const l2 = render({ ...initialHealthSummaryState, summary: makeSummary({
       deploy_target: { context: 'narwhal', integration_level: 'full-stack', kagent: externalKagent, kagent_error: null },
       deploy_target_error: null,
+      components: { deploy_target: componentHealth('failed', 'pod_issues') },
     }) }, lang);
     assert.ok(l2.includes(tr['health.deployTarget.level.full-stack']));
     assert.ok(l2.includes(podIssues(4)(lang)));
+    assert.ok(l2.includes(tr['health.cause.pod_issues']));
     assert.ok(!l2.includes(tr['health.deployTarget.agentOnlyNote']));
 
     // External kagent lookup failure surfaces the real error, not a fabricated status.
@@ -453,11 +495,183 @@ test('external deploy target section renders L1/L2 details and its errors in bot
       deploy_target: null,
       deploy_target_error: 'failed to parse deploy-target.json',
       overall: 'degraded',
+      components: { deploy_target: componentHealth('failed', 'probe_failed') },
     }) }, lang);
-    // We do not know the target is external when loading failed — neutral title only.
     assert.ok(!loadFailed.includes(section));
     assert.ok(loadFailed.includes(tr['health.component.deployTargetUnknown']));
     assert.ok(loadFailed.includes('failed to parse deploy-target.json'));
     assert.ok(loadFailed.includes(tr['health.probeFailed']));
+  }
+});
+
+test('all 6 structured HealthStates render DESIGN.md tokens and ko/en labels', () => {
+  const expectedDots = {
+    ready: 'bg-success',
+    pending: 'bg-primary',
+    warning: 'bg-warning',
+    failed: 'bg-danger',
+    stopped: 'bg-inkFaint',
+    unknown: 'bg-inkFaint',
+  };
+
+  for (const [status, expectedDot] of Object.entries(expectedDots)) {
+    assert.equal(getHealthStateVisuals(status, false).dotClass, expectedDot);
+    assert.equal(getHealthStateVisuals(status, true).dotClass, 'bg-inkFaint');
+
+    const causeCode = status === 'ready' || status === 'unknown' ? null : 'stack_starting';
+    const summary = makeSummary({
+      overall: status === 'ready' ? 'healthy' : status === 'unknown' ? 'unknown' : 'degraded',
+      overall_detail: componentHealth(status, causeCode, causeCode ? 'mlflow_ready=false' : null),
+      components: {
+        colima: componentHealth(status, causeCode, causeCode ? 'mlflow_ready=false' : null),
+        guardrails: componentHealth(status),
+        kagent: componentHealth(status),
+        deploy_target: null,
+      },
+    });
+
+    for (const lang of ['ko', 'en']) {
+      const tr = translations[lang];
+      const html = render({ ...initialHealthSummaryState, summary }, lang);
+      assert.ok(html.includes(`data-health-overall="${status}"`), `${lang}/${status}`);
+      assert.ok(html.includes(`data-health-status="${status}"`), `${lang}/${status}`);
+      assert.ok(html.includes(expectedDot), `missing ${expectedDot} for ${lang}/${status}`);
+      assert.ok(html.includes(tr[`health.state.${status}`]), `missing label for ${lang}/${status}`);
+      if (status !== 'ready') {
+        assert.ok(!html.includes('bg-success'), `unexpected bg-success for ${lang}/${status}`);
+        assert.ok(!html.includes('text-success'), `unexpected text-success for ${lang}/${status}`);
+      }
+    }
+  }
+});
+
+test('colima stopped regression: stopped cluster never renders bg-success on colima card or overall', () => {
+  const stoppedColima = {
+    is_running: false,
+    kubernetes_active: false,
+    mlflow_ready: false,
+    seaweedfs_ready: false,
+    artifact_store_wired: false,
+    mlflow_progressing: false,
+    seaweedfs_progressing: false,
+    stack_provisioned: false,
+    stack_probe_error: null,
+  };
+  const optInKagent = {
+    target_context: 'colima',
+    kagent_ready: false,
+    kagent_installed: false,
+    pod_issues_count: 0,
+    kagent_pending_pods: 0,
+    stack_pending_pods: 0,
+    recent_diagnosis: 'not installed',
+    recommended_action: 'none',
+    active_agents: [],
+    available_agents: ['k8s-agent'],
+  };
+
+  // Case 1: Colima stopped while host guardrails are ready -> overall is stopped(colima_stopped),
+  // Colima card and Kagent card have zero bg-success/text-success.
+  const summaryWithReadyHost = makeSummary({
+    colima: stoppedColima,
+    kagent: optInKagent,
+    overall: 'degraded',
+    overall_detail: componentHealth('stopped', 'colima_stopped'),
+    components: {
+      colima: componentHealth('stopped', 'colima_stopped'),
+      kagent: componentHealth('stopped', 'kagent_not_installed'),
+    },
+  });
+  for (const lang of ['ko', 'en']) {
+    const tr = translations[lang];
+    const html = render({ ...initialHealthSummaryState, summary: summaryWithReadyHost }, lang);
+    assert.ok(html.includes('data-health-overall="stopped"'));
+    assert.ok(html.includes(tr['health.state.stopped']));
+    assert.ok(html.includes(tr['health.cause.colima_stopped']));
+    assert.ok(html.includes(tr['health.cause.kagent_not_installed']));
+
+    const colimaCard = extractCardHtml(html, 'cluster');
+    assert.ok(colimaCard.includes('data-health-status="stopped"'));
+    assert.ok(colimaCard.includes('bg-inkFaint'));
+    assert.ok(!colimaCard.includes('bg-success'));
+    assert.ok(!colimaCard.includes('text-success'));
+
+    const kagentCard = extractCardHtml(html, 'kagent');
+    assert.ok(kagentCard.includes('data-health-status="stopped"'));
+    assert.ok(!kagentCard.includes('bg-success'));
+  }
+
+  // Case 2: Colima stopped and guardrails in warning -> entire panel has zero bg-success.
+  const summaryNoReady = makeSummary({
+    colima: stoppedColima,
+    guardrails: {
+      memory_pressure_level: 'warn',
+      on_battery: false,
+      battery_pause_enabled: true,
+      training_paused: false,
+      caffeinate_active: false,
+      thermal_state: 'serious',
+      thermal_pause_enabled: true,
+      resume_overrides: [],
+      last_event: null,
+    },
+    kagent: optInKagent,
+    overall: 'degraded',
+    overall_detail: componentHealth('warning', 'memory_pressure_warn'),
+    components: {
+      colima: componentHealth('stopped', 'colima_stopped'),
+      guardrails: componentHealth('warning', 'memory_pressure_warn'),
+      kagent: componentHealth('stopped', 'kagent_not_installed'),
+    },
+  });
+  for (const lang of ['ko', 'en']) {
+    const html = render({ ...initialHealthSummaryState, summary: summaryNoReady }, lang);
+    assert.ok(!html.includes('bg-success'));
+    assert.ok(!html.includes('text-success'));
+  }
+});
+
+test('every D63 cause_code translates cleanly in ko and en and renders cause_detail without raw key leak', () => {
+  // Rust (`every_health_state_and_cause_code_is_translated_in_ko_and_en`) owns the emitted list.
+  const allCauseCodes = Object.keys(translations.en)
+    .filter(key => key.startsWith('health.cause.'))
+    .map(key => key.slice('health.cause.'.length));
+  assert.ok(allCauseCodes.length > 0);
+
+  for (const code of allCauseCodes) {
+    const summary = makeSummary({
+      overall: 'degraded',
+      overall_detail: componentHealth('warning', code, `measured=${code}`),
+      components: {
+        colima: componentHealth('warning', code, `detail-${code}`),
+        guardrails: readyHealth(),
+        kagent: readyHealth(),
+        deploy_target: null,
+      },
+    });
+    for (const lang of ['ko', 'en']) {
+      const tr = translations[lang];
+      const expected = tr[`health.cause.${code}`];
+      assert.ok(expected && expected !== `health.cause.${code}`, `missing ${lang} translation for ${code}`);
+      const html = render({ ...initialHealthSummaryState, summary }, lang);
+      assert.ok(html.includes(expected), `rendered HTML missing ${expected} for ${lang}/${code}`);
+      assert.ok(html.includes(`detail-${code}`));
+      assert.ok(!html.includes(`health.cause.${code}`), `raw i18n key leaked for ${lang}/${code}`);
+    }
+  }
+});
+
+test('a failed stack query shows the probe error and no stack readiness claims', () => {
+  const base = makeSummary();
+  const summary = makeSummary({
+    colima: { ...base.colima, mlflow_ready: false, stack_provisioned: false, stack_probe_error: 'connection refused' },
+    components: { colima: componentHealth('failed', 'probe_failed', 'connection refused') },
+  });
+  for (const lang of ['ko', 'en']) {
+    const card = extractCardHtml(render({ ...initialHealthSummaryState, summary }, lang), 'cluster');
+    assert.ok(card.includes('connection refused'));
+    assert.ok(!card.includes(translations[lang]['health.colima.stackProvisioned']));
+    assert.ok(!card.includes(translations[lang]['health.colima.mlflow']));
+    assert.ok(!card.includes('bg-success'));
   }
 });

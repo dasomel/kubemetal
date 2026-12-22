@@ -53,6 +53,11 @@ pub struct KagentDiagnosticReport {
     /// 설치 버튼의 프롬프트 표시 조건(`!kagent_installed`)이 이 필드를 쓴다.
     pub kagent_installed: bool,
     pub pod_issues_count: usize,
+    pub kagent_pending_pods: usize,
+    pub stack_pending_pods: usize,
+    /// D63: 설치됐지만 미준비이며, 준비 안 된 파드가 **전부** 정상 기동 대기일 때만 true.
+    /// 하나라도 장애 파드가 섞이면 false다 — 장애를 "기동 중"으로 가리지 않는다(D22).
+    pub kagent_starting: bool,
     pub recent_diagnosis: String,
     pub recommended_action: String,
     pub active_agents: Vec<String>,
@@ -129,6 +134,69 @@ fn unschedulable_reason(pod: &serde_json::Value) -> Option<String> {
     }
 }
 
+fn container_statuses_have_waiting_failure(statuses: Option<&Vec<serde_json::Value>>) -> bool {
+    statuses.is_some_and(|cs_list| {
+        cs_list.iter().any(|cs| {
+            cs["state"]["waiting"]
+                .as_object()
+                .and_then(|w| w.get("reason").and_then(|r| r.as_str()))
+                .is_some_and(|reason| {
+                    !reason.is_empty()
+                        && reason != "ContainerCreating"
+                        && reason != "PodInitializing"
+                })
+        })
+    })
+}
+
+fn container_statuses_have_startup_waiting(statuses: Option<&Vec<serde_json::Value>>) -> bool {
+    statuses.is_some_and(|cs_list| {
+        cs_list.iter().any(|cs| {
+            cs["state"]["waiting"]
+                .as_object()
+                .and_then(|w| w.get("reason").and_then(|r| r.as_str()))
+                .is_some_and(|reason| reason == "ContainerCreating" || reason == "PodInitializing")
+        })
+    })
+}
+
+/// 기동 대기 중인 정상 파드 수 집계(D63): 이미 Ready이거나 실패(Failed/Unknown/Unschedulable/
+/// ImagePullBackOff·CrashLoopBackOff 등)한 파드는 제외하고, 비-Unschedulable `Pending` 및
+/// `ContainerCreating`/`PodInitializing` 파드만 센다(D22).
+fn pod_is_pending_startup(pod: &serde_json::Value) -> bool {
+    if pod_is_ready(pod) {
+        return false;
+    }
+    let phase = pod["status"]["phase"].as_str().unwrap_or("");
+    if phase_is_failing(phase) || unschedulable_reason(pod).is_some() {
+        return false;
+    }
+    let cs = pod["status"]["containerStatuses"].as_array();
+    let init_cs = pod["status"]["initContainerStatuses"].as_array();
+    if container_statuses_have_waiting_failure(cs)
+        || container_statuses_have_waiting_failure(init_cs)
+    {
+        return false;
+    }
+    phase == "Pending"
+        || container_statuses_have_startup_waiting(cs)
+        || container_statuses_have_startup_waiting(init_cs)
+}
+
+fn count_pending_pods(items: &[serde_json::Value]) -> usize {
+    items
+        .iter()
+        .filter(|pod| pod_is_pending_startup(pod))
+        .count()
+}
+
+fn all_unready_pods_are_starting(items: &[serde_json::Value]) -> bool {
+    items.iter().any(pod_is_pending_startup)
+        && items
+            .iter()
+            .all(|pod| pod_is_ready(pod) || pod_is_pending_startup(pod))
+}
+
 /// 진단 결과는 전부 kubectl 실측에서만 파생한다. 조회에 실패하면 에러로 올린다 —
 /// "정상"으로 폴백하면 장애를 정상으로 위장하게 된다.
 #[tauri::command]
@@ -178,6 +246,8 @@ pub async fn get_kagent_diagnostics(
 
     let kagent_installed = !kagent_items.is_empty();
     let kagent_ready = kagent_installed && kagent_items.iter().all(pod_is_ready);
+    let kagent_pending_pods = count_pending_pods(kagent_items);
+    let kagent_starting = all_unready_pods_are_starting(kagent_items);
 
     // default 네임스페이스 파드 장애 탐지 — 원인 문자열은 클러스터가 준 reason/message만 쓴다.
     let default_pods = default_pods?;
@@ -185,6 +255,7 @@ pub async fn get_kagent_diagnostics(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    let stack_pending_pods = count_pending_pods(default_items);
 
     let mut pod_issues_count = 0usize;
     let mut issue_details: Vec<String> = Vec::new();
@@ -256,6 +327,9 @@ pub async fn get_kagent_diagnostics(
         kagent_ready,
         kagent_installed,
         pod_issues_count,
+        kagent_pending_pods,
+        stack_pending_pods,
+        kagent_starting,
         recent_diagnosis,
         recommended_action,
         active_agents,
@@ -903,5 +977,81 @@ mod tests {
             yaml_dquote(r#"C:\path\"weird""#),
             r#""C:\\path\\\"weird\"""#
         );
+    }
+
+    #[test]
+    fn count_pending_pods_counts_startup_pending_and_excludes_failures_and_ready() {
+        let pods = vec![
+            // 1. Scheduled Pending without containers yet -> counted
+            serde_json::json!({
+                "status": {
+                    "phase": "Pending",
+                    "conditions": [{ "type": "PodScheduled", "status": "True" }]
+                }
+            }),
+            // 2. ContainerCreating -> counted
+            serde_json::json!({
+                "status": {
+                    "phase": "Pending",
+                    "containerStatuses": [{ "state": { "waiting": { "reason": "ContainerCreating" } } }]
+                }
+            }),
+            // 3. Running phase with PodInitializing -> counted
+            serde_json::json!({
+                "status": {
+                    "phase": "Running",
+                    "containerStatuses": [{ "state": { "waiting": { "reason": "PodInitializing" } } }]
+                }
+            }),
+            // 4. Unschedulable Pending -> excluded
+            serde_json::json!({
+                "status": {
+                    "phase": "Pending",
+                    "conditions": [{ "type": "PodScheduled", "status": "False", "reason": "Unschedulable" }]
+                }
+            }),
+            // 5. ImagePullBackOff while Pending -> excluded
+            serde_json::json!({
+                "status": {
+                    "phase": "Pending",
+                    "containerStatuses": [{ "state": { "waiting": { "reason": "ImagePullBackOff" } } }]
+                }
+            }),
+            // 6. Init container ImagePullBackOff while main is PodInitializing -> excluded
+            serde_json::json!({
+                "status": {
+                    "phase": "Pending",
+                    "initContainerStatuses": [{ "state": { "waiting": { "reason": "ImagePullBackOff" } } }],
+                    "containerStatuses": [{ "state": { "waiting": { "reason": "PodInitializing" } } }]
+                }
+            }),
+            // 7. Running but failing readiness probe (no startup waiting) -> excluded
+            serde_json::json!({
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{ "type": "Ready", "status": "False" }],
+                    "containerStatuses": [{ "state": { "running": {} } }]
+                }
+            }),
+            // 8. Ready -> excluded
+            serde_json::json!({
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{ "type": "Ready", "status": "True" }]
+                }
+            }),
+            // 9. Failed -> excluded
+            serde_json::json!({ "status": { "phase": "Failed" } }),
+        ];
+        assert_eq!(count_pending_pods(&pods), 3);
+
+        // One failing pod beside a starting one is not "starting".
+        assert!(all_unready_pods_are_starting(&pods[..3]));
+        assert!(!all_unready_pods_are_starting(&[
+            pods[1].clone(),
+            pods[4].clone()
+        ]));
+        assert!(!all_unready_pods_are_starting(&pods[7..8]));
+        assert!(!all_unready_pods_are_starting(&[]));
     }
 }

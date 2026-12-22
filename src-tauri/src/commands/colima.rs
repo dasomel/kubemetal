@@ -32,6 +32,92 @@ pub struct ClusterStatus {
     pub mlflow_ready: bool,
     pub seaweedfs_ready: bool,
     pub artifact_store_wired: bool,
+    pub mlflow_progressing: bool,
+    pub seaweedfs_progressing: bool,
+    pub stack_provisioned: bool,
+    /// D63: `kubectl get deploy`가 실패했거나 응답을 읽을 수 없을 때의 실제 에러. 값이 있으면
+    /// 위 스택 필드는 관측값이 아니다 — "미배포"로 읽으면 안 된다(D22).
+    pub stack_probe_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct StackDeployments {
+    mlflow_ready: bool,
+    seaweedfs_ready: bool,
+    artifact_store_wired: bool,
+    mlflow_progressing: bool,
+    seaweedfs_progressing: bool,
+    stack_provisioned: bool,
+}
+
+fn stack_from_kubectl(
+    success: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<StackDeployments, String> {
+    if !success {
+        return Err(format!(
+            "kubectl get deploy failed: {}",
+            String::from_utf8_lossy(stderr).trim()
+        ));
+    }
+    let json: serde_json::Value = serde_json::from_slice(stdout)
+        .map_err(|e| format!("kubectl get deploy returned unreadable JSON: {e}"))?;
+    if !json["items"].is_array() {
+        return Err("kubectl get deploy returned no items list".to_string());
+    }
+    Ok(parse_stack_deployments(&json))
+}
+
+fn parse_stack_deployments(json: &serde_json::Value) -> StackDeployments {
+    let items = json["items"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let find_deploy = |name: &str| {
+        items
+            .iter()
+            .find(|d| d["metadata"]["name"].as_str() == Some(name))
+    };
+    let is_ready = |name: &str| {
+        find_deploy(name)
+            .and_then(|d| d["status"]["availableReplicas"].as_u64())
+            .unwrap_or(0)
+            > 0
+    };
+    // K8s Deployment Progressing condition remains True with reason=NewReplicaSetAvailable
+    // once rollout completes (including replicas=0); only active rollouts count as progressing.
+    let is_progressing = |name: &str| {
+        find_deploy(name)
+            .and_then(|d| d["status"]["conditions"].as_array())
+            .is_some_and(|conds| {
+                conds.iter().any(|c| {
+                    c["type"].as_str() == Some("Progressing")
+                        && c["status"].as_str() == Some("True")
+                        && c["reason"].as_str() != Some("NewReplicaSetAvailable")
+                })
+            })
+    };
+    // mlflow Deployment 컨테이너 env에 MLFLOW_S3_ENDPOINT_URL이 있으면
+    // SeaweedFS(S3) 아티팩트 스토어가 연동된 것으로 판정 — 추가 kubectl 호출 없이
+    // 위에서 이미 가져온 deploy JSON을 재사용한다.
+    let artifact_store_wired = find_deploy("mlflow")
+        .and_then(|d| d["spec"]["template"]["spec"]["containers"].as_array())
+        .is_some_and(|containers| {
+            containers.iter().any(|c| {
+                c["env"].as_array().is_some_and(|envs| {
+                    envs.iter()
+                        .any(|e| e["name"].as_str() == Some("MLFLOW_S3_ENDPOINT_URL"))
+                })
+            })
+        });
+    let stack_provisioned = find_deploy("mlflow").is_some() || find_deploy("seaweedfs").is_some();
+
+    StackDeployments {
+        mlflow_ready: is_ready("mlflow"),
+        seaweedfs_ready: is_ready("seaweedfs"),
+        artifact_store_wired,
+        mlflow_progressing: is_progressing("mlflow"),
+        seaweedfs_progressing: is_progressing("seaweedfs"),
+        stack_provisioned,
+    }
 }
 
 #[tauri::command]
@@ -51,13 +137,17 @@ pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
             mlflow_ready: false,
             seaweedfs_ready: false,
             artifact_store_wired: false,
+            mlflow_progressing: false,
+            seaweedfs_progressing: false,
+            stack_provisioned: false,
+            stack_probe_error: None,
         });
     };
 
     let is_running = true; // exit 0 + JSON 출력 = 기동 중 (미기동은 위에서 조기 반환)
     let kubernetes_active = raw.kubernetes;
 
-    let (mlflow_ready, seaweedfs_ready, artifact_store_wired) = if kubernetes_active {
+    let (stack, stack_probe_error) = if kubernetes_active {
         // 이 함수는 colima 수명주기 상태(`colima status`)를 다루므로 컨텍스트도 colima가
         // 맞다. 다만 네임스페이스는 활성 대상을 따른다 — colima를 쓰면서 전용 ns에
         // 배포한 경우까지 default로 조회하면 스택이 없다고 오판한다.
@@ -76,51 +166,28 @@ pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
             .output()
             .await
             .map_err(|e| format!("kubectl get deploy failed: {e}"))?;
-        let json: serde_json::Value =
-            serde_json::from_slice(&deploy_out.stdout).unwrap_or(serde_json::json!({"items": []}));
-        let items = json["items"].as_array().cloned().unwrap_or_default();
-        let is_ready = |name: &str| {
-            items.iter().any(|d| {
-                d["metadata"]["name"].as_str() == Some(name)
-                    && d["status"]["availableReplicas"].as_u64().unwrap_or(0) > 0
-            })
-        };
-        // mlflow Deployment 컨테이너 env에 MLFLOW_S3_ENDPOINT_URL이 있으면
-        // SeaweedFS(S3) 아티팩트 스토어가 연동된 것으로 판정 — 추가 kubectl 호출 없이
-        // 위에서 이미 가져온 deploy JSON을 재사용한다.
-        let artifact_store_wired = items.iter().any(|d| {
-            d["metadata"]["name"].as_str() == Some("mlflow")
-                && d["spec"]["template"]["spec"]["containers"]
-                    .as_array()
-                    .map(|containers| {
-                        containers.iter().any(|c| {
-                            c["env"]
-                                .as_array()
-                                .map(|envs| {
-                                    envs.iter().any(|e| {
-                                        e["name"].as_str() == Some("MLFLOW_S3_ENDPOINT_URL")
-                                    })
-                                })
-                                .unwrap_or(false)
-                        })
-                    })
-                    .unwrap_or(false)
-        });
-        (
-            is_ready("mlflow"),
-            is_ready("seaweedfs"),
-            artifact_store_wired,
-        )
+        match stack_from_kubectl(
+            deploy_out.status.success(),
+            &deploy_out.stdout,
+            &deploy_out.stderr,
+        ) {
+            Ok(stack) => (stack, None),
+            Err(e) => (StackDeployments::default(), Some(e)),
+        }
     } else {
-        (false, false, false)
+        (StackDeployments::default(), None)
     };
 
     Ok(ClusterStatus {
         is_running,
         kubernetes_active,
-        mlflow_ready,
-        seaweedfs_ready,
-        artifact_store_wired,
+        mlflow_ready: stack.mlflow_ready,
+        seaweedfs_ready: stack.seaweedfs_ready,
+        artifact_store_wired: stack.artifact_store_wired,
+        mlflow_progressing: stack.mlflow_progressing,
+        seaweedfs_progressing: stack.seaweedfs_progressing,
+        stack_provisioned: stack.stack_provisioned,
+        stack_probe_error,
     })
 }
 
@@ -741,5 +808,80 @@ mod tests {
         let err = clamp_vm_resources_with(6, 12, Err(sysinfo::Error::Unsupported))
             .expect_err("sysinfo failure must not silently fall into the 0..=23GB tier (D4/D22)");
         assert!(err.contains("Failed to inspect host resources for VM sizing"));
+    }
+
+    #[test]
+    fn failed_or_unreadable_deploy_probe_is_an_error_not_an_empty_stack() {
+        let err = stack_from_kubectl(false, b"", b"connection refused\n").unwrap_err();
+        assert!(err.contains("connection refused"));
+        assert!(stack_from_kubectl(true, b"not json", b"").is_err());
+        assert!(stack_from_kubectl(true, b"{}", b"").is_err());
+        let empty = stack_from_kubectl(true, br#"{"items":[]}"#, b"").unwrap();
+        assert!(!empty.stack_provisioned);
+    }
+
+    #[test]
+    fn parse_stack_deployments_distinguishes_unprovisioned_progressing_ready_and_exceeded() {
+        let empty = parse_stack_deployments(&serde_json::json!({"items": []}));
+        assert_eq!(
+            empty,
+            StackDeployments {
+                mlflow_ready: false,
+                seaweedfs_ready: false,
+                artifact_store_wired: false,
+                mlflow_progressing: false,
+                seaweedfs_progressing: false,
+                stack_provisioned: false,
+            }
+        );
+
+        let starting = parse_stack_deployments(&serde_json::json!({
+            "items": [
+                {
+                    "metadata": { "name": "mlflow" },
+                    "spec": { "template": { "spec": { "containers": [{ "env": [{ "name": "MLFLOW_S3_ENDPOINT_URL", "value": "http://seaweedfs:8333" }] }] } } },
+                    "status": {
+                        "availableReplicas": 0,
+                        "conditions": [{ "type": "Progressing", "status": "True", "reason": "ReplicaSetUpdated" }]
+                    }
+                },
+                {
+                    "metadata": { "name": "seaweedfs" },
+                    "status": {
+                        "availableReplicas": 0,
+                        "conditions": [{ "type": "Progressing", "status": "True", "reason": "NewReplicaSetCreated" }]
+                    }
+                }
+            ]
+        }));
+        assert!(starting.stack_provisioned);
+        assert!(starting.artifact_store_wired);
+        assert!(starting.mlflow_progressing && starting.seaweedfs_progressing);
+        assert!(!starting.mlflow_ready && !starting.seaweedfs_ready);
+
+        // Rollout complete (`NewReplicaSetAvailable`) and deadline exceeded (`False`) are not progressing.
+        let settled = parse_stack_deployments(&serde_json::json!({
+            "items": [
+                {
+                    "metadata": { "name": "mlflow" },
+                    "status": {
+                        "availableReplicas": 1,
+                        "conditions": [{ "type": "Progressing", "status": "True", "reason": "NewReplicaSetAvailable" }]
+                    }
+                },
+                {
+                    "metadata": { "name": "seaweedfs" },
+                    "status": {
+                        "availableReplicas": 0,
+                        "conditions": [{ "type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded" }]
+                    }
+                }
+            ]
+        }));
+        assert!(settled.stack_provisioned);
+        assert!(settled.mlflow_ready);
+        assert!(!settled.mlflow_progressing);
+        assert!(!settled.seaweedfs_ready);
+        assert!(!settled.seaweedfs_progressing);
     }
 }

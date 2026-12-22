@@ -63,6 +63,11 @@ export interface ClusterStatus {
   mlflow_ready: boolean;
   seaweedfs_ready: boolean;
   artifact_store_wired: boolean;
+  mlflow_progressing: boolean;
+  seaweedfs_progressing: boolean;
+  stack_provisioned: boolean;
+  /** D63: 스택 조회 실패 — 값이 있으면 위 스택 필드는 관측값이 아니다. */
+  stack_probe_error: string | null;
 }
 
 export interface KagentDiagnosticReport {
@@ -71,6 +76,9 @@ export interface KagentDiagnosticReport {
   /** kagent ns에 파드 존재 여부(D33 plan). false면 설치 전 — 진단/에이전트 기능 전제가 없다. */
   kagent_installed: boolean;
   pod_issues_count: number;
+  kagent_pending_pods: number;
+  stack_pending_pods: number;
+  kagent_starting: boolean;
   recent_diagnosis: string;
   recommended_action: string;
   active_agents: string[];
@@ -338,6 +346,21 @@ export interface GuardrailStatus {
   last_event: GuardrailEvent | null;
 }
 
+export type HealthState = 'ready' | 'pending' | 'warning' | 'failed' | 'stopped' | 'unknown';
+
+export interface ComponentHealth {
+  status: HealthState;
+  cause_code: string | null;
+  cause_detail: string | null;
+}
+
+export interface HealthComponents {
+  colima: ComponentHealth;
+  guardrails: ComponentHealth;
+  kagent: ComponentHealth;
+  deploy_target: ComponentHealth | null;
+}
+
 /** `get_system_health_summary`의 하위 조회 결과. 실패한 조회는 값 대신 해당 `*_error`에
  * 실제 오류를 남기므로, 다른 컴포넌트의 성공 결과를 지우면 안 된다(D22). */
 export interface SystemHealthSummary {
@@ -354,6 +377,8 @@ export interface SystemHealthSummary {
   /** 저장된 배포 대상 자체를 읽지 못한 에러 — 이때 overall은 healthy가 될 수 없다(D22). */
   deploy_target_error: string | null;
   overall: 'healthy' | 'degraded' | 'unknown';
+  overall_detail: ComponentHealth;
+  components: HealthComponents;
 }
 
 /** 외부 배포 대상의 헬스(#17). D30: L1(agent-only)은 kagent 설치+준비만 요구하고 스택 파드 문제는

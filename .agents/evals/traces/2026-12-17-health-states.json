@@ -1,0 +1,83 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-17-health-states",
+  "task": "#17: structured 6-state health with cause codes (D63), additive to the unchanged overall field.",
+  "changeContext": {
+    "paths": [
+      "src-tauri/src/commands/colima.rs",
+      "src-tauri/src/commands/health.rs",
+      "src-tauri/src/commands/kagent.rs",
+      "src-tauri/src/ipc_types_drift.rs",
+      "src-tauri/src/services/mod.rs",
+      "src-tauri/src/services/health_classification.rs",
+      "src/components/dashboard/HealthSummaryPanel.tsx",
+      "src/components/dashboard/healthSummaryState.ts",
+      "src/i18n/translations.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/health-summary.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-12-17-health-states.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Additive IPC fields and D63, owner-approved 2026-12-22. No new kubectl calls or IPC commands; overall derivation untouched."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "On main the health card dot derives only from probe error, so a stopped Colima renders green; get_cluster_status ignores the kubectl get deploy exit status.",
+      "evidence": [
+        "artifact:src/components/dashboard/HealthSummaryPanel.tsx",
+        "artifact:src-tauri/src/commands/colima.rs"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Classify from observed data only; repaired an inherited unverified diff that did not compile and could claim starting or stack-not-provisioned without evidence.",
+      "evidence": [
+        "artifact:src-tauri/src/services/health_classification.rs"
+      ]
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "cargo test --lib and make test-frontend cover the state matrix, failed deploy probe, stopped VM with failing kagent probe, and no green on stopped Colima.",
+      "scope": "Unit and server-rendered markup tests; no live Colima, cluster or running app.",
+      "evidence": [
+        "test:cargo-test-lib",
+        "test:make-test-frontend"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "cargo clippy -D warnings, cargo fmt --check and make verify.",
+      "scope": "Local macOS static and unit gates for all changed paths.",
+      "evidence": [
+        "ci:cargo-clippy",
+        "ci:cargo-fmt-check",
+        "ci:make-verify"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Structured health states implemented within the verified scope; runtime UI behavior unobserved."
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "state": "A",
+      "summary": "Complete and verified in the stated scope"
+    }
+  ]
+}
