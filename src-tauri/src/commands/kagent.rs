@@ -78,27 +78,41 @@ fn pod_is_ready(pod: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
-async fn get_pods_json(context: &str, namespace: &str) -> Result<serde_json::Value, String> {
-    match kubectl_json(context, &["get", "pods", "-n", namespace, "-o", "json"]).await {
-        Ok(json) => Ok(json),
-        Err(err) => {
-            if err.contains("must be logged in")
-                || err.contains("credentials")
-                || err.contains("Unauthorized")
-                || err.contains("401")
-            {
-                Err(format!(
-                    "🔒 선택된 Kubeconfig 컨텍스트 [{context}]의 클러스터 인증 토큰이 만료되었거나 로그인 자격 증명이 유효하지 않습니다.\n\n\
-                    [해결 방법]\n\
-                    1. 로컬 K3s 환경을 사용하시려면 상단 Kubeconfig 셀렉터에서 '{managed_context}' 컨텍스트를 선택해 주세요.\n\
-                    2. 원격/외부 클러스터인 경우 클라우드 CLI(gcloud / aws / kubectl login 등)로 재인증을 수행한 뒤 '진단 다시 실행'을 눌러주세요.",
-                    managed_context = colima_context()
-                ))
-            } else {
-                Err(err)
-            }
-        }
+/// Whether kubectl failed because the cluster or a credential plugin rejected the login.
+///
+/// Matches kubectl's own sentences only. A bare `401` is not evidence: kubectl prints none for
+/// a rejected token, but its log lines carry microseconds and a pid that can hold those digits,
+/// so a refused connection was reported as an expired token (#349).
+fn is_auth_error(err: &str) -> bool {
+    [
+        "must be logged in",
+        "asked for the client to provide credentials",
+        "getting credentials:",
+        "Unauthorized",
+    ]
+    .iter()
+    .any(|sentence| err.contains(sentence))
+}
+
+/// Adds login guidance to an authentication failure, keeping kubectl's error (D22).
+fn explain_kubectl_error(context: &str, err: String) -> String {
+    if !is_auth_error(&err) {
+        return err;
     }
+    format!(
+        "🔒 선택된 Kubeconfig 컨텍스트 [{context}]의 클러스터 인증 토큰이 만료되었거나 로그인 자격 증명이 유효하지 않습니다.\n\n\
+        [해결 방법]\n\
+        1. 로컬 K3s 환경을 사용하시려면 상단 Kubeconfig 셀렉터에서 '{managed_context}' 컨텍스트를 선택해 주세요.\n\
+        2. 원격/외부 클러스터인 경우 클라우드 CLI(gcloud / aws / kubectl login 등)로 재인증을 수행한 뒤 '진단 다시 실행'을 눌러주세요.\n\n\
+        [원본 오류]\n{err}",
+        managed_context = colima_context()
+    )
+}
+
+async fn get_pods_json(context: &str, namespace: &str) -> Result<serde_json::Value, String> {
+    kubectl_json(context, &["get", "pods", "-n", namespace, "-o", "json"])
+        .await
+        .map_err(|err| explain_kubectl_error(context, err))
 }
 
 /// 파드 phase만으로 장애를 단정할 수 있는가.
@@ -819,6 +833,43 @@ fn summarize_helm_output(stdout: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Real kubectl stderr, captured 2026-12-23 (#349).
+    const REFUSED: &str = "kubectl get pods -n kagent -o json failed: E1223 02:55:39.401069   70481 memcache.go:381] \"Couldn't get current server API group list\" err=\"Get \\\"https://127.0.0.1:36443/api?timeout=5s\\\": dial tcp 127.0.0.1:36443: connect: connection refused\"\nThe connection to the server 127.0.0.1:36443 was refused - did you specify the right host or port?";
+    const REJECTED_TOKEN: &str = "kubectl get pods -n kagent -o json failed: error: You must be logged in to the server (the server has asked for the client to provide credentials)";
+    const FAILED_PLUGIN: &str = "kubectl get pods -n kagent -o json failed: Unable to connect to the server: getting credentials: exec: executable /bin/sh failed with exit code 1";
+
+    #[test]
+    fn a_refused_connection_with_401_in_its_digits_is_not_an_auth_error() {
+        for err in [
+            REFUSED.to_string(),
+            REFUSED.replace("401069", "040153"),
+            REFUSED
+                .replace("401069", "123456")
+                .replace("70481", "14012"),
+            REFUSED
+                .replace("401069", "123456")
+                .replace("36443", "40100"),
+        ] {
+            assert!(err.contains("401"), "{err}");
+            assert_eq!(explain_kubectl_error("ctx", err.clone()), err);
+        }
+    }
+
+    #[test]
+    fn an_auth_error_gets_guidance_and_keeps_the_original() {
+        for err in [
+            REJECTED_TOKEN,
+            FAILED_PLUGIN,
+            "memcache.go: err=\"the server has asked for the client to provide credentials\"",
+            "error: Unauthorized",
+        ] {
+            let explained = explain_kubectl_error("my-ctx", err.to_string());
+            assert!(explained.contains("인증 토큰이 만료"), "{explained}");
+            assert!(explained.contains("[my-ctx]"), "{explained}");
+            assert!(explained.ends_with(err), "{explained}");
+        }
+    }
 
     #[test]
     fn helm_output_is_reduced_to_the_fields_helm_reported() {

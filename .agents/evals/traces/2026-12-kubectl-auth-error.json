@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-kubectl-auth-error",
+  "task": "Fix #349: a refused kubectl connection is reported as an expired login",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/kagent.rs",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-kubectl-auth-error.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #349: the kubectl auth error classification in commands/kagent.rs, its tests and a mistakes-log row. No IPC type, cluster or credential change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Ran kubectl 400 times against the stopped k3s: every run was refused and 6 outputs contained 401 in a timestamp or pid. The new test failed with the old rule.",
+      "evidence": [
+        "test:400 kubectl runs: refused 400, containing 401 6, containing an auth sentence 0",
+        "test:cargo test --lib commands::kagent with the old 401 rule: 15 passed, 1 failed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "is_auth_error matches kubectl's own sentences instead of 401. The guidance now keeps the original error."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify, independent parts in parallel and test_simulated_gpu.sh in the foreground.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
+      "evidence": [
+        "test:cargo test --locked --lib: 802 passed, 0 failed, 13 ignored",
+        "test:cargo fmt --check, clippy -D warnings, tsc, design lint, scripts/ci checks, license check, pnpm build: exit 0",
+        "test:Python, frontend and shell suites: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Captured the sentences kubectl prints for a rejected token (a local stub API server answering 401) and a failing credential plugin; the tests use them.",
+      "scope": "Local stub server and kubeconfig; no real cloud provider login",
+      "evidence": [
+        "test:401 response: 'You must be logged in to the server (the server has asked for the client to provide credentials)'",
+        "test:failing exec plugin: 'getting credentials: exec: executable /bin/sh failed with exit code 1'"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "A refused connection is no longer reported as an expired login. Not verified: the message in the running app and real cloud provider logins.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #349 on branch fix/auth-error-classification.",
+      "state": "A"
+    }
+  ]
+}
