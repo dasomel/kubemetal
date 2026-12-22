@@ -65,7 +65,7 @@ _TYPES = {
              "tolerations hostAliases priorityClassName priority dnsConfig readinessGates "
              "runtimeClassName enableServiceLinks preemptionPolicy overhead "
              "topologySpreadConstraints setHostnameAsFQDN os hostUsers schedulingGates "
-             "resourceClaims resources hostnameOverride workloadRef schedulingGroup",
+             "resourceClaims resources hostnameOverride workloadRef",
 
   "LabelSelector": "matchLabels matchExpressions=[LabelSelectorRequirement]",
   "LabelSelectorRequirement": "key operator values",

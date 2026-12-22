@@ -486,7 +486,7 @@ class Fields(Base):
     for text in (deploy(container="readinessProb: {}"),
                  deploy(container="ports: [{containerPort: 1, port: 1}]"),
                  deploy(container="env: [{name: A, valueform: {}}]"),
-                 deploy(pod="imagePullSecret: []"), deploy(spec="replica: 1"),
+                 deploy(pod="imagePullSecret: []"), deploy(spec="replica: 1"), deploy(pod="schedulingGroup: {}"),
                  deploy(container="readinessProbe: {httpGet: {port: 1, pat: /}}"),
                  service(spec="selector: {app: api}\nports: [{port: 1, targetport: 1}]"),
                  obj("Secret", "s", "stringdata: {k: v}"),
