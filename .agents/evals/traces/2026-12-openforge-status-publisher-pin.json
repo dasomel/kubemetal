@@ -20,48 +20,50 @@
     {
       "id": "e2",
       "type": "reproduction",
-      "summary": "Read both revisions of the reusable workflow. The old one creates a new branch and PR on every run and does not regenerate the portfolio wiki that OpenForge CI checks.",
+      "summary": "The old revision creates a new branch and PR on every run and does not regenerate the portfolio wiki that OpenForge CI checks. The first replacement, 3bd88fa, was held: an independent review found that it ran third-party cargo build code while the persisted OPENFORGE_STATUS_TOKEN was on disk.",
       "evidence": [
         "commit:0276924d288d3426ad2c2c09f5b9878a86c68d11",
-        "policy:diff of publish-project-status.yml between the two revisions"
+        "commit:3bd88fa2065ed23560e77ed101f928b46161ba55",
+        "pr:dasomel/kubemetal#358 hold comment"
       ]
     },
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "Moved the pin from 0276924d288d3426ad2c2c09f5b9878a86c68d11 to 3bd88fa2065ed23560e77ed101f928b46161ba55, which updates the open PR and regenerates the wiki."
+      "summary": "Moved the pin from 0276924d288d3426ad2c2c09f5b9878a86c68d11 to b6ef7229bf5ca639cd9257956291c8a965af5802 (dasomel/openforge#277), which splits a build job without the token from a publish job that receives it only in its last step."
     },
     {
       "id": "e4",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "The mutable-input guard passes. The two revisions declare identical workflow_call inputs, secrets and permissions, and this caller passes github.sha, which satisfies the new hex commit check.",
-      "scope": "Static reading and the guard script; the workflow was not dispatched",
+      "summary": "The mutable-input guard passes. The workflow_call inputs, secrets and permissions are identical to the held revision and to the old one, and this caller passes github.sha, which satisfies the hex commit check.",
+      "scope": "Static reading and the guard script; the workflow was not dispatched from this repository",
       "evidence": [
         "policy:check-mutable-inputs passed for 9 files",
-        "policy:interface comparison of the two revisions"
+        "policy:interface comparison of the revisions"
       ]
     },
     {
       "id": "e5",
       "type": "verification",
       "status": "passed",
-      "summary": "The GitHub API reports the new revision ahead of the old one and identical to OpenForge main on 2026-12-23. publish-automation-pr.py at that revision does not force-push, close or delete, and does not print the token-bearing remote.",
-      "scope": "GitHub API and source reading",
+      "summary": "The GitHub API reports the new revision ahead of the old pin and identical to OpenForge main on 2026-12-23. By reading, no step that runs cargo or handles the artifact has the token, checkouts do not persist credentials, and the publisher script comes from the workflow's own commit. A run from another caller, dasomel/clusterdeck 51201794231, completed with both jobs successful.",
+      "scope": "GitHub API and source reading; the cited run belongs to another repository",
       "evidence": [
         "policy:gh-api-compare-status-ahead",
-        "policy:gh-api-compare-main-identical"
+        "policy:gh-api-compare-main-identical",
+        "ci:dasomel/clusterdeck run-51201794231 success"
       ]
     },
     {
       "id": "e6",
       "type": "environment_limit",
-      "summary": "The publish workflow opens a pull request in another repository, so it was not run. The new publisher is unexercised from this repository until its next real use."
+      "summary": "The publish workflow opens a pull request in another repository, so it was not run from here. The new publisher is unexercised from this repository until its next real use."
     },
     {
       "id": "e7",
       "type": "completion_claim",
-      "summary": "The pin points to the requested revision and the interface is compatible by reading. Not verified: a real publish run.",
+      "summary": "The pin points to the requested revision, the token exposure that held the first attempt is gone by reading, and the interface is compatible. Not verified: a publish run from this repository.",
       "evidence": [
         "e4",
         "e5"
