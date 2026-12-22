@@ -15,7 +15,7 @@ mod tests;
 #[allow(unused_imports)]
 pub use admission::{in_progress_rejection_message, is_non_terminal_training_status};
 #[cfg(test)]
-pub use marker::classify_mlx_cmdline;
+pub use marker::{classify_mlx_argv, classify_mlx_cmdline};
 #[allow(unused_imports)]
 pub use marker::{
     inspect_mlx_process, marker_dir, pid_marker_path, remove_pid_marker,

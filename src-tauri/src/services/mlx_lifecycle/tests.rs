@@ -36,6 +36,57 @@ fn structured_argv_distinguishes_wrapper_path_from_report_argument() {
     );
 }
 
+/// D65: serving with an adapter runs a launcher script instead of `-m mlx_lm`. It must be
+/// recognised as strictly as the finetune wrapper, or the orphan scan drops its marker and
+/// kill verification refuses it.
+#[test]
+fn serving_launcher_is_mlx_only_as_an_absolute_interpreter_script() {
+    let launcher = "/Applications/K M.app/Contents/Resources/_up_/scripts/mlx/serve_mlx_lm.py";
+    for argv in [
+        vec!["python3", launcher, "--host", "127.0.0.1"],
+        vec!["python3", "-u", launcher],
+    ] {
+        let argv: Vec<String> = argv.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            marker::classify_mlx_argv(&argv),
+            CmdlineVerification::Mlx(argv.join(" ")),
+            "{argv:?}"
+        );
+    }
+    for argv in [
+        vec!["python3", "/tmp/scripts/mlx/serve_mlx_lm.py.backup"],
+        vec!["python3", "/tmp/scripts/mlx/my_serve_mlx_lm.py"],
+        vec!["python3", "/tmp/scripts/serve_mlx_lm.py"],
+        vec!["python3", "/tmp/otherscripts/mlx/serve_mlx_lm.py"],
+        vec!["python3", "scripts/mlx/serve_mlx_lm.py"],
+        vec!["python3", "/tmp/report.py", launcher],
+        vec!["python3", "-c", "report", launcher],
+        vec!["vim", launcher],
+    ] {
+        let argv: Vec<String> = argv.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            marker::classify_mlx_argv(&argv),
+            CmdlineVerification::NotMlx,
+            "{argv:?}"
+        );
+    }
+
+    let cmd = "python3 /tmp/k m/scripts/mlx/serve_mlx_lm.py --host 127.0.0.1";
+    assert_eq!(
+        classify_mlx_cmdline(Some(cmd)),
+        CmdlineVerification::Mlx(cmd.into())
+    );
+    for cmd in [
+        "python3 /tmp/scripts/mlx/serve_mlx_lm.py.backup",
+        "python3 /tmp/serve_mlx_lm.py",
+        "python3 /tmp/report.py --input /tmp/scripts/mlx/serve_mlx_lm.py",
+        "python3 /tmp/report /tmp/scripts/mlx/serve_mlx_lm.py",
+        "/usr/bin/tail -f /tmp/scripts/mlx/serve_mlx_lm.py",
+    ] {
+        assert_eq!(classify_mlx_cmdline(Some(cmd)), CmdlineVerification::NotMlx);
+    }
+}
+
 /// Trainers the wrapper spawns put `-u` before `-m` (measured argv, 2026-12-03:
 /// `.../Python.app/Contents/MacOS/Python -u -m mlx_vlm.train --model ...`).
 #[test]

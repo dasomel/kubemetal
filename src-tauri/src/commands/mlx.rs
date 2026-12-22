@@ -662,6 +662,42 @@ pub(crate) fn validate_adapter_name(name: &str) -> Result<(), String> {
     }
 }
 
+/// Arguments for the venv python that starts a serving process. mlx-lm with an adapter goes
+/// through `serve_mlx_lm.py` (D65): plain `mlx_lm server` answers with the base model. A
+/// missing launcher is an error, never a fallback.
+fn serving_args(
+    runtime: MlxRuntime,
+    model: &Path,
+    port: u16,
+    adapter: Option<&Path>,
+    resource_dir: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<Vec<std::ffi::OsString>, String> {
+    let mut args: Vec<std::ffi::OsString> = match (runtime, adapter) {
+        (MlxRuntime::MlxLm, Some(_)) => {
+            let launcher =
+                resolve_bundled_resource(&resource_dir()?, "scripts/mlx/serve_mlx_lm.py");
+            if !launcher.is_file() {
+                return Err(format!(
+                    "Serving launcher is missing: {}. Not serving the adapter without it.",
+                    launcher.display()
+                ));
+            }
+            vec![launcher.into(), "--host".into(), "127.0.0.1".into()]
+        }
+        _ => runtime.server_args().iter().map(Into::into).collect(),
+    };
+    args.extend([
+        "--model".into(),
+        model.into(),
+        "--port".into(),
+        port.to_string().into(),
+    ]);
+    if let Some(adapter) = adapter {
+        args.extend(["--adapter-path".into(), adapter.into()]);
+    }
+    Ok(args)
+}
+
 fn wrapper_script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
     Ok(resolve_bundled_resource(
@@ -1920,13 +1956,13 @@ async fn start_model_serving_inner(
         }
 
         let mut cmd = tokio::process::Command::new(&venv_py);
-        cmd.args(runtime.server_args())
-            .arg("--model")
-            .arg(&base_model)
-            .args(["--port", &port.to_string()]);
-        if let Some(ref adapter) = effective_adapter {
-            cmd.arg("--adapter-path").arg(adapter);
-        }
+        cmd.args(serving_args(
+            runtime,
+            &base_model,
+            port,
+            effective_adapter.as_deref(),
+            || app.path().resource_dir().map_err(|e| e.to_string()),
+        )?);
 
         let child = cmd
             .stdout(Stdio::null())
@@ -2828,6 +2864,69 @@ mod tests {
             mask_recovery_while_setting_up(&mut status, &setup);
             assert_eq!(status.venv_backup_recoverable, expected, "{state}");
         }
+    }
+
+    #[test]
+    fn serving_args_use_the_launcher_only_for_an_mlx_lm_adapter() {
+        let dir = std::env::temp_dir().join(format!("km serving args {}", std::process::id()));
+        let launcher = dir.join("scripts/mlx/serve_mlx_lm.py");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, "").unwrap();
+        let args = |runtime, adapter: Option<&str>, resources: &Path| {
+            serving_args(
+                runtime,
+                Path::new("/m/base"),
+                8081,
+                adapter.map(Path::new),
+                || Ok(resources.to_path_buf()),
+            )
+            .map(|args| {
+                args.into_iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let tail = [
+            "--host",
+            "127.0.0.1",
+            "--model",
+            "/m/base",
+            "--port",
+            "8081",
+        ];
+        let expect = |head: &[&str], adapter: &[&str]| -> Vec<String> {
+            [head, &tail, adapter]
+                .concat()
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        };
+        let adapter = ["--adapter-path", "/a/mine"];
+
+        let launched = args(MlxRuntime::MlxLm, Some("/a/mine"), &dir).unwrap();
+        assert_eq!(launched, expect(&[launcher.to_str().unwrap()], &adapter));
+        // The process started this way must be one the lifecycle code may own and stop.
+        let mut argv = vec!["python3".to_string()];
+        argv.extend(launched);
+        assert!(matches!(
+            services::mlx_lifecycle::classify_mlx_argv(&argv),
+            services::mlx_lifecycle::CmdlineVerification::Mlx(_)
+        ));
+        assert_eq!(
+            args(MlxRuntime::MlxLm, None, &dir).unwrap(),
+            expect(&["-m", "mlx_lm", "server"], &[])
+        );
+        assert_eq!(
+            args(MlxRuntime::MlxVlm, Some("/a/mine"), &dir).unwrap(),
+            expect(&["-m", "mlx_vlm.server"], &adapter)
+        );
+
+        let absent = dir.join("absent");
+        assert!(args(MlxRuntime::MlxLm, Some("/a/mine"), &absent)
+            .unwrap_err()
+            .contains("serve_mlx_lm.py"));
+        assert!(args(MlxRuntime::MlxLm, None, &absent).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
