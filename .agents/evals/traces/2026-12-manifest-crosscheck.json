@@ -76,7 +76,7 @@
     {
       "id": "e7",
       "type": "bug_fix",
-      "summary": "Fixed those, added NOT CHECKED as a third outcome, and removed the RoleBinding and Endpoints handling; those kinds are now refused."
+      "summary": "Fixed those, added NOT CHECKED as a third outcome, and removed the RoleBinding and Endpoints handling; those kinds are now refused. A second review of 00f32c1 found that NOT CHECKED hid egress blocked by selector-only rules; its tests failed first and that is fixed too."
     },
     {
       "id": "e9",
@@ -86,7 +86,7 @@
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14",
       "evidence": [
         "test:cargo fmt, clippy -D warnings, cargo test --locked --lib: 808 passed, 0 failed, 13 ignored",
-        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, scripts/ci 76, airgap bundle 4: all OK",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, scripts/ci 77, airgap bundle 4: all OK",
         "test:pnpm test:frontend: 151 passed; tsc, design.md lint, lint scripts, check_manifests, license checks, pnpm build: exit 0",
         "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
       ]
@@ -94,7 +94,7 @@
     {
       "id": "e8",
       "type": "completion_claim",
-      "summary": "make lint runs the cross-check. The lead ran a held-out evaluation on commit 3207651: 26/26 defects, 5/5 uninterpretable inputs refused, 0 false findings, 3 of 22 valid controls refused as unsupported YAML. It has not been run on later commits. Not verified: CI runners and a live cluster.",
+      "summary": "make lint runs the cross-check. The lead ran a held-out evaluation on commit 3207651: 26/26 defects, 5/5 uninterpretable inputs refused, 0 false findings, 3 of 22 valid controls refused as unsupported YAML. The same set scored the same on 00f32c1 and on the code of the final commit. The reviewer's 41 new cases scored 34 on 00f32c1; four of the seven misses were the selector-only block, fixed since. Not verified: CI runners and a live cluster.",
       "evidence": [
         "e9"
       ]
@@ -102,7 +102,7 @@
     {
       "id": "e10",
       "type": "task_outcome",
-      "summary": "Review findings fixed on test/manifest-crosscheck-354; the lead re-scores the new commit.",
+      "summary": "Review findings fixed on test/manifest-crosscheck-354; ready for the pull request.",
       "state": "A"
     }
   ]

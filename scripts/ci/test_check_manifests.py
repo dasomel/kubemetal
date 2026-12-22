@@ -383,8 +383,11 @@ class Policies(Base):
     client = deploy("web", container="args: ['https://example.com/a']")
     self.finds("netpol-egress", client, self.egress(self.dns))
     self.clean(client, self.egress(self.dns + "\n" + self.open_rule()))
-    for rule in (self.open_rule("10.0.0.0/8"), self.allow("443")):
-      self.skips(client, deploy(), self.egress(self.dns + "\n" + rule))
+    self.skips(client, self.egress(self.dns + "\n" + self.open_rule("10.0.0.0/8")))
+    # Pod and namespace selectors admit pods only: an outside host is blocked, not unknown.
+    for peer in ("podSelector: {}", "namespaceSelector: {}"):
+      self.finds("netpol-egress", client, deploy(), self.egress(
+        self.dns + "\n- to: [{" + peer + "}]\n  ports: [{port: 443}]"))
 
   def test_egress_to_external_name(self):
     client = deploy("web", container="args: ['http://mac-gpu-service:8080']")
@@ -393,6 +396,12 @@ class Policies(Base):
     self.clean(client, bridge, self.egress(self.dns + "\n" + self.open_rule(port="8080")))
     self.skips(client, bridge,
                self.egress(self.dns + "\n" + self.open_rule("192.168.0.0/16", "8080")))
+    pods_only = self.egress(self.dns + "\n- to: [{podSelector: {}}]\n  ports: [{port: 8080}]")
+    self.finds("netpol-egress", client, bridge, pods_only)
+    # An ExternalName may alias a Service of the cluster, whose pods a selector can admit.
+    alias = service("mac-gpu-service",
+                    "type: ExternalName\nexternalName: gpu.other.svc.cluster.local")
+    self.skips(client, alias, pods_only)
 
   def test_ip_literals_are_judged_by_ip_block(self):
     rule = self.open_rule("10.0.0.0/8", extra=", except: [10.1.0.0/16]")
@@ -414,6 +423,7 @@ class Policies(Base):
     for host in ("${HOST}", "$(POD_IP)", "$HOST", "${HOST:-x}"):
       self.skips(deploy("web", container=f"args: ['http://{host}:80']"))
     self.skips(deploy("web", container="args: ['http://api:${PORT}']"))
+    self.skips(deploy("web", container="args: ['usage: http://host:port/']"))
     self.clean(deploy("web", container="args: ['s3://${BUCKET}/x']"))
 
   def test_policy_types_default(self):
@@ -442,6 +452,12 @@ class Policies(Base):
   def test_ip_block_over_pods_is_not_guessed(self):
     rule = "- to: [{ipBlock: {cidr: 10.0.0.0/8}}]\n  ports: [{port: 8080}]"
     self.skips(self.client, deploy(), service(), self.egress(self.dns + "\n" + rule))
+
+
+class Volumes(Base):
+  def test_image_volume(self):
+    self.clean(deploy(pod="volumes: [{name: v, image: {reference: registry.example/x:1}}]",
+                      container="volumeMounts: [{name: v, mountPath: /v}]"))
 
 
 class Shipped(unittest.TestCase):

@@ -7,7 +7,7 @@ from manifest_model import Pod, Unsupported, data_of, matches, only
 
 PROBES = ("livenessProbe", "readinessProbe", "startupProbe")
 VOLUMES = ("emptyDir", "hostPath", "downwardAPI", "nfs", "csi", "ephemeral",
-           "persistentVolumeClaim", "secret", "configMap", "projected")
+           "persistentVolumeClaim", "secret", "configMap", "projected", "image")
 # What every namespace of every cluster has without the set declaring it.
 PROVIDED = {("ServiceAccount", "default"): (), ("ConfigMap", "kube-root-ca.crt"): ("ca.crt",)}
 DNS_NAME = re.compile(r"(?=.{1,253}\.?$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*"

@@ -211,7 +211,8 @@ def address_of(result, pod, scheme, authority):
     result.skip(pod.owner, f"the address in {scheme}://{authority} is filled in at run time")
     return None
   if not str(port).isdigit():
-    raise Unsupported(f"cannot read the port in {scheme}://{authority}")
+    result.skip(pod.owner, f"the port in {scheme}://{authority} is not a number")
+    return None
   return host.lower().rstrip("."), int(port)
 
 
@@ -259,11 +260,15 @@ def require_dns(result, pod):
           f"DNS lookups of {pod.owner}")
 
 
-def require_external(result, pod, port, what):
-  """A name outside the set: any open rule admits it, no rule with the port blocks it."""
-  require(result, pod, "Egress", port, "TCP", None,
-          lambda peer, policy: True if "ipBlock" in peer and any_address(peer["ipBlock"]) else None,
-          "netpol-egress", what)
+def require_external(result, pod, port, what, maybe_pods=False):
+  """A name outside the set: its address is unknown, so a narrower ipBlock is undecided.
+  Pod and namespace selectors never admit it, unless the name may lead back to pods."""
+  def to_outside(peer, policy):
+    if "ipBlock" not in peer:
+      return None if maybe_pods else False
+    return True if any_address(peer["ipBlock"]) else None
+
+  require(result, pod, "Egress", port, "TCP", None, to_outside, "netpol-egress", what)
 
 
 def require_address(result, pod, address, port, what):
@@ -277,7 +282,8 @@ def require_service(result, pod, service, host, port):
   spec = service.spec
   what = f"{client} -> {host} port {port}"
   if spec.get("type") == "ExternalName":
-    require_external(result, pod, port, what)
+    alias = str(spec.get("externalName")).rstrip(".")
+    require_external(result, pod, port, what, maybe_pods=alias.endswith(".cluster.local"))
     return
   headless = spec.get("clusterIP") == "None"
   entry = next((p for p in spec.get("ports") or [] if p["port"] == port), None)
