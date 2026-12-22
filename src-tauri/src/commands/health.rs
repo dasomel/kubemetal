@@ -311,6 +311,7 @@ mod tests {
             seaweedfs_progressing: false,
             stack_provisioned: true,
             stack_probe_error: None,
+            status_probe_error: None,
         }
     }
 
@@ -337,6 +338,7 @@ mod tests {
             kagent_pending_pods: 0,
             stack_pending_pods: 0,
             kagent_starting: false,
+            stack_starting: false,
             recent_diagnosis: "ok".to_string(),
             recommended_action: "none".to_string(),
             active_agents: vec![],

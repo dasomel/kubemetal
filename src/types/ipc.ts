@@ -68,6 +68,8 @@ export interface ClusterStatus {
   stack_provisioned: boolean;
   /** D63: 스택 조회 실패 — 값이 있으면 위 스택 필드는 관측값이 아니다. */
   stack_probe_error: string | null;
+  /** D63: `colima status` 조회 실패 — 값이 있으면 `is_running`을 포함한 위 필드는 관측값이 아니다. */
+  status_probe_error: string | null;
 }
 
 export interface KagentDiagnosticReport {
@@ -79,6 +81,7 @@ export interface KagentDiagnosticReport {
   kagent_pending_pods: number;
   stack_pending_pods: number;
   kagent_starting: boolean;
+  stack_starting: boolean;
   recent_diagnosis: string;
   recommended_action: string;
   active_agents: string[];
