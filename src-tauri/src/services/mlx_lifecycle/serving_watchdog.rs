@@ -6,8 +6,8 @@
 //! process exit occurs so `run_serving_reader` never fires.
 //!
 //! This background task polls `/v1/models` every 15s for the active serving PID once
-//! `last_known_good_serving.pid == serving.pid`, skips while `serving_needs_reverification` is
-//! set or another probe is still in flight, and transitions to `unresponsive` only after 3
+//! `last_known_good_serving.pid == serving.pid`, skips while another probe is in flight or (for
+//! a bounded grace period) while `serving_needs_reverification` is set, and transitions to `unresponsive` only after 3
 //! consecutive failures (~45s) while the PID remains alive. On transitions (`unresponsive` /
 //! `recovered`) it records a `GuardrailEvent` via `recovery_events` and emits
 //! `"mlx-serving-watchdog"`. It never signals, stops, or restarts the serving process.
@@ -27,6 +27,9 @@ const WATCHDOG_INTERVAL: Duration = Duration::from_secs(15);
 // D62: 3 consecutive failures at 15s (~45s) absorbs transient slow responses without firing on
 // single-request spikes. Cost: up to ~45s detection latency; escape hatch: adjust constant.
 pub const UNRESPONSIVE_FAILURE_THRESHOLD: u32 = 3;
+// D62: ticks (~45s) to wait for wake reverification before probing anyway. Only a successful
+// health check clears that flag, so a server stuck after wake would otherwise never be probed.
+const REVERIFICATION_GRACE_TICKS: u32 = 3;
 
 const STATE_IDLE: &str = "idle";
 const STATE_STARTING: &str = "starting";
@@ -100,6 +103,8 @@ pub struct ProbeResult {
     pub pid_alive: bool,
     /// Raw status returned by `commands::access::check_serving_health` ("ok" | "unreachable").
     pub probe_result: String,
+    /// Set when the probe itself could not be run; says nothing about the server.
+    pub execution_error: Option<String>,
 }
 
 /// Guardrail-worthy watchdog transitions (emitted only on state entry/exit, never every tick).
@@ -144,6 +149,7 @@ fn materially_changed(before: &ServingWatchdogStatus, after: &ServingWatchdogSta
 #[derive(Debug, Default)]
 pub struct WatchdogTracker {
     status: ServingWatchdogStatus,
+    reverification_ticks: u32,
 }
 
 impl WatchdogTracker {
@@ -209,8 +215,11 @@ impl WatchdogTracker {
         }
 
         // Skip probing while post-wake reverification is pending so wake and watchdog do not
-        // race or double-probe a slot whose liveness is not yet confirmed.
-        let probe_target = if slot.needs_reverification {
+        // race or double-probe a slot whose liveness is not yet confirmed -- but only for the
+        // grace period.
+        let probe_target = if slot.needs_reverification
+            && self.reverification_ticks <= REVERIFICATION_GRACE_TICKS
+        {
             None
         } else {
             Some((pid, port))
@@ -219,6 +228,27 @@ impl WatchdogTracker {
         SyncDecision {
             probe_target,
             should_emit: materially_changed(&before, &self.status),
+        }
+    }
+
+    /// `sync_slot` for the periodic loop only: it alone advances the reverification grace
+    /// period, so status reads and in-flight probe results cannot shorten it.
+    pub fn begin_tick(&mut self, slot: &ServingSlotSnapshot) -> SyncDecision {
+        self.reverification_ticks = if slot.needs_reverification {
+            self.reverification_ticks.saturating_add(1)
+        } else {
+            0
+        };
+        self.sync_slot(slot)
+    }
+
+    /// Called by the wake heartbeat. Failures seen before sleep do not carry over, but an
+    /// already reported stall stays (with its count) until an HTTP 200 clears it.
+    pub fn note_wake(&mut self) {
+        self.reverification_ticks = 0;
+        if self.status.state != STATE_UNRESPONSIVE {
+            self.status.consecutive_failures = 0;
+            self.status.last_error = None;
         }
     }
 
@@ -245,6 +275,15 @@ impl WatchdogTracker {
         // `run_serving_reader` and must never trigger `unresponsive`.
         if !probe.pid_alive {
             self.status = ServingWatchdogStatus::default();
+            return ProbeOutcome {
+                transition: None,
+                should_emit: materially_changed(&before, &self.status),
+            };
+        }
+
+        // D22: failing to run the probe is not evidence about the server.
+        if let Some(error) = &probe.execution_error {
+            self.status.last_error = Some(error.clone());
             return ProbeOutcome {
                 transition: None,
                 should_emit: materially_changed(&before, &self.status),
@@ -315,6 +354,13 @@ pub struct ServingWatchdogState {
 }
 
 impl ServingWatchdogState {
+    pub fn note_wake(&self) {
+        match self.tracker.lock() {
+            Ok(mut tracker) => tracker.note_wake(),
+            Err(_) => eprintln!("[mlx] Serving watchdog tracker lock poisoned"),
+        }
+    }
+
     pub fn try_begin_probe(&self) -> Option<ProbeInFlightGuard<'_>> {
         self.probe_in_flight
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -389,7 +435,7 @@ async fn run_watchdog_tick(app: &tauri::AppHandle) {
             eprintln!("[mlx] Serving watchdog tracker lock poisoned");
             return;
         };
-        let decision = tracker.sync_slot(&initial_snapshot);
+        let decision = tracker.begin_tick(&initial_snapshot);
         (
             decision.probe_target,
             decision.should_emit,
@@ -414,16 +460,22 @@ async fn run_watchdog_tick(app: &tauri::AppHandle) {
             port,
             pid_alive: false,
             probe_result: "process_not_alive".to_string(),
+            execution_error: None,
         }
     } else {
         let base_url = format!("http://127.0.0.1:{port}/v1");
-        let probe_result = crate::commands::access::check_serving_health(&base_url).await;
+        let (probe_result, execution_error) =
+            match crate::commands::access::probe_serving_health(&base_url).await {
+                Ok(result) => (result, None),
+                Err(error) => ("probe_not_run".to_string(), Some(error)),
+            };
         let pid_alive = crate::services::process::pid_is_alive(pid);
         ProbeResult {
             pid,
             port,
             pid_alive,
             probe_result,
+            execution_error,
         }
     };
 
@@ -511,6 +563,7 @@ mod tests {
             port,
             pid_alive,
             probe_result: result.to_string(),
+            execution_error: None,
         }
     }
 
@@ -765,6 +818,83 @@ mod tests {
         assert!(!skipped.should_emit);
         assert_eq!(tracker.status().state, "healthy");
         assert_eq!(tracker.status().consecutive_failures, 2);
+    }
+
+    #[test]
+    fn probes_after_the_grace_period_even_if_reverification_stays_pending() {
+        let mut tracker = WatchdogTracker::default();
+        let mut slot = ready_slot(600, 8080);
+        tracker.begin_tick(&slot);
+        slot.needs_reverification = true;
+        tracker.note_wake();
+
+        for _ in 0..3 {
+            assert_eq!(tracker.begin_tick(&slot).probe_target, None);
+        }
+        let mut last = None;
+        for _ in 0..3 {
+            assert_eq!(tracker.begin_tick(&slot).probe_target, Some((600, 8080)));
+            last = tracker
+                .record_probe(&slot, &probe(600, 8080, true, "unreachable"), "t")
+                .transition;
+        }
+        assert!(matches!(
+            last,
+            Some(WatchdogTransition::Unresponsive { .. })
+        ));
+        assert_eq!(tracker.status().state, "unresponsive");
+
+        // Once the flag clears, a later window gets its own full grace period.
+        slot.needs_reverification = false;
+        tracker.begin_tick(&slot);
+        slot.needs_reverification = true;
+        assert_eq!(tracker.begin_tick(&slot).probe_target, None);
+    }
+
+    #[test]
+    fn wake_resets_the_failure_streak_but_keeps_an_observed_stall() {
+        let mut tracker = WatchdogTracker::default();
+        let slot = ready_slot(700, 8080);
+        let fail = probe(700, 8080, true, "unreachable");
+
+        tracker.record_probe(&slot, &fail, "t1");
+        tracker.record_probe(&slot, &fail, "t2");
+        tracker.note_wake();
+        assert_eq!(tracker.status().consecutive_failures, 0);
+        assert_eq!(tracker.status().last_error, None);
+        let after = tracker.record_probe(&slot, &fail, "t3");
+        assert_eq!(after.transition, None);
+        assert_eq!(tracker.status().state, "healthy");
+
+        tracker.record_probe(&slot, &fail, "t4");
+        tracker.record_probe(&slot, &fail, "t5");
+        tracker.note_wake();
+        assert_eq!(tracker.status().state, "unresponsive");
+        assert_eq!(tracker.status().consecutive_failures, 3);
+        // No duplicate event for the same stall; only a 200 clears it.
+        assert_eq!(tracker.record_probe(&slot, &fail, "t6").transition, None);
+    }
+
+    #[test]
+    fn probe_execution_errors_are_not_counted_as_server_failures() {
+        let mut tracker = WatchdogTracker::default();
+        let slot = ready_slot(800, 8080);
+        tracker.record_probe(&slot, &probe(800, 8080, true, "unreachable"), "t1");
+
+        let broken = ProbeResult {
+            execution_error: Some("curl could not run".into()),
+            ..probe(800, 8080, true, "unreachable")
+        };
+        for _ in 0..5 {
+            assert_eq!(tracker.record_probe(&slot, &broken, "t2").transition, None);
+        }
+        assert_eq!(tracker.status().state, "healthy");
+        assert_eq!(tracker.status().consecutive_failures, 1);
+        assert_eq!(
+            tracker.status().last_error.as_deref(),
+            Some("curl could not run")
+        );
+        assert_eq!(tracker.status().last_checked_at.as_deref(), Some("t1"));
     }
 
     #[test]
