@@ -263,6 +263,40 @@ export interface RevertServingTarget {
   expectedRuntime: MlxRuntime;
 }
 
+export type ServingRuntimeFamily = 'mlx' | 'omlx';
+
+export type LocalInferenceRuntimeKind = 'omlx' | 'mlx-lm';
+
+export interface MlxServingConfigSnapshot {
+  port: number;
+  model_path: string;
+  adapter_path: string | null;
+  runtime: MlxRuntime;
+}
+
+export interface RuntimeLaunchConfig {
+  runtime: LocalInferenceRuntimeKind;
+  port: number;
+  model_dir: string | null;
+  cache_enabled: boolean;
+  paged_ssd_cache_dir: string | null;
+  paged_ssd_cache_max_size: string | null;
+  hot_cache_max_size: string | null;
+  max_concurrent_requests: number | null;
+  memory_guard_tier: string | null;
+}
+
+export interface ServingConfigHistoryEntry {
+  id: string;
+  started_at: string;
+  runtime_family: ServingRuntimeFamily;
+  mlx: MlxServingConfigSnapshot | null;
+  omlx: RuntimeLaunchConfig | null;
+  health_verified: boolean;
+  verified_at: string | null;
+  fingerprint: string;
+}
+
 export type MlxServingState = ServingStatus;
 
 export interface MlxStatus {

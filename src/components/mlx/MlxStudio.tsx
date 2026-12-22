@@ -56,7 +56,16 @@ export const MlxStudio: React.FC = () => {
     resumingTraining,
     resumeTraining,
   } = useMlx();
-  const { lastKnownGoodServing, revertingServing, revertServing } = useServingRollback(mlxStatus?.serving, fetchStatus);
+  const {
+    lastKnownGoodServing,
+    servingHistory,
+    historyError,
+    fetchServingHistory,
+    revertingServing,
+    revertingEntryId,
+    revertServing,
+    revertHistoryEntry,
+  } = useServingRollback(mlxStatus?.serving, fetchStatus);
   const { t } = useTranslation();
 
   const envReady = mlxEnvUsable(envStatus);
@@ -111,8 +120,12 @@ export const MlxStudio: React.FC = () => {
       onStop={stopServing}
       vlmAvailable={!!envStatus?.mlx_vlm_installed}
       lastKnownGoodServing={lastKnownGoodServing}
+      servingHistory={servingHistory}
+      historyError={historyError}
       reverting={revertingServing}
+      revertingEntryId={revertingEntryId}
       onRevert={revertServing}
+      onRevertHistoryEntry={revertHistoryEntry}
     />
   );
 
@@ -154,7 +167,14 @@ export const MlxStudio: React.FC = () => {
         className={activeTab === 'runtime' ? 'space-y-4 focus-visible:outline-none' : 'hidden'}
         tabIndex={0}
       >
-        <LocalInferenceRuntimeCard />
+        <LocalInferenceRuntimeCard
+          servingHistory={servingHistory}
+          historyError={historyError}
+          reverting={revertingServing}
+          revertingEntryId={revertingEntryId}
+          onRevertHistoryEntry={revertHistoryEntry}
+          onRefreshHistory={fetchServingHistory}
+        />
         <LocalInferenceBridgeCard />
         <LocalInferenceOpsCard />
         <LocalInferenceBenchmarkCard />

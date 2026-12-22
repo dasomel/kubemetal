@@ -1,0 +1,103 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-22-issue-58-serving-config-history",
+  "task": "Issue #58 (D64): Durable serving config history (~/.kubemetal/serving-config-history.json, schema v1, 0600, atomic write, max 20 ring buffer, fail-closed) and revert-to-previous/entry for MLX and oMLX, plus list_serving_config_history and revert_serving_config IPCs and UI confirmation (including explicit second warning for health_verified=false)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/src/services/mlx_serving_recovery.rs",
+      "src-tauri/src/services/local_inference.rs",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/commands/local_inference.rs",
+      "src-tauri/src/commands/metrics/admission_tests.rs",
+      "src-tauri/src/commands/metrics.rs",
+      "src-tauri/src/commands/access.rs",
+      "src-tauri/src/ipc_types_drift.rs",
+      "src-tauri/src/lib.rs",
+      "src/types/ipc.ts",
+      "src/i18n/translations.ts",
+      "src/hooks/useServingRollback.ts",
+      "src/components/mlx/MlxServingCard.tsx",
+      "src/components/mlx/LocalInferenceRuntimeCard.tsx",
+      "src/components/mlx/MlxStudio.tsx",
+      "tests/frontend/serving-history.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-12-22-issue-58-serving-config-history.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner approved on 2026-12-22: list_serving_config_history and revert_serving_config IPCs, D64 registry entry, and policy allowing revert to health_verified=false only after an additional explicit warning confirmation. Kept MlxState.last_known_good_serving and the revert_to_last_serving signature unchanged; review fixes extend revert_serving_config with acknowledge_unverified and managed_process with config/config_fingerprint, adding no IPC; kept edits in shared files isolated.",
+      "evidence": [
+        "policy:owner-approved-2026-12-22:list_serving_config_history,revert_serving_config,D64,unverified-after-extra-warning"
+      ]
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Before: MLX only kept an in-memory 1-slot last_known_good_serving (lost on restart and overwritten when a new config B passed health checks, preventing B->A revert), and oMLX had no start history or revert path. Second review round, with the old behavior put back temporarily: a 5 s oMLX stop, GET /v1/models as load evidence, and a check-only lifecycle flag each made their new tests fail.",
+      "evidence": [
+        "policy:D64:services/mlx_serving_recovery.rs lacked persistent history and oMLX had no revert path",
+        "test:commands::local_inference::tests::revert_waits_out_a_slow_shutdown_and_starts_the_target failed with a 5 s stop window",
+        "test:services::mlx_serving_recovery::tests::a_server_that_only_lists_models_is_never_confirmed failed with GET /v1/models as evidence",
+        "test:commands::mlx::tests::a_revert_cannot_begin_while_a_user_stop_is_running failed with a check-only flag"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Implemented schema v1 durable history in mlx_serving_recovery.rs (0600, temp+fsync+rename, max 20 newest-first, SHA-256 fingerprint, fail-closed on corrupt JSON/unsupported schema/symlinks), wired start_model_serving/healthcheck and start_local_inference_runtime/health-200 polling, added pre-stop gated revert_serving_config for MLX and oMLX, added list_serving_config_history, updated ipc_types_drift (60 roots), and added ko/en history list + revert UI with double-click protection and second explicit warning dialog for unverified entries. Review fixes: every refusal that can be known (acknowledgement, admission, adapter gate, venv, runtime module, port) is raised before the running server is stopped; replace_running_config restarts the captured config if the target does not start and reports the resulting state; fingerprints are recomputed on load; one oMLX reservation covers start, stop and revert; the default revert target is the newest verified entry ignoring port, with the in-memory last-known-good as fallback. Second round: the oMLX stop waits up to 90 s and reports still shutting down past that; MLX load evidence is a one-token completion with the exact model id (180 s), with silence kept unconfirmed and a dead mlx-lm generation thread or an error answer treated as failure; start, stop and revert share one reservation, which also refuses the GPU benchmark; a still-starting server refuses a revert; the running config must pass the same preflight as the target.",
+      "evidence": [
+        "artifact:src-tauri/src/services/mlx_serving_recovery.rs",
+        "artifact:src-tauri/src/commands/mlx.rs",
+        "artifact:src-tauri/src/commands/local_inference.rs",
+        "artifact:src/hooks/useServingRollback.ts",
+        "artifact:docs/mistakes-log.md",
+        "artifact:src-tauri/src/commands/metrics.rs",
+        "artifact:src-tauri/src/services/local_inference.rs"
+      ]
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Re-ran focused Rust tests, clippy, fmt, frontend tests and the full make verify gate after the review fixes, with Homebrew Python 3.15 first on PATH.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon host, branch team9/58-serving-config-history; Rust unit tests, IPC drift guard, frontend SSR/behavioral tests, Python/airgap/k8s unit tests, cargo fmt/clippy, tsc, DESIGN.md lint, license-check, vite build. Live Colima/oMLX/MLX runtime serving not started.",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib mlx_serving_recovery: 20 passed, 0 failed",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib commands::mlx: 113 passed, 0 failed",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib commands::local_inference: 14 passed, 0 failed",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib ipc_types_drift: 4 passed, 0 failed",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib commands::metrics: 44 passed, 0 failed (1 ignored)",
+        "test:services::mlx_serving_recovery::tests::refused_target_leaves_the_running_server_up_and_failed_stop_starts_nothing",
+        "test:services::mlx_serving_recovery::tests::failed_target_restores_the_previous_config_and_reports_the_result",
+        "test:services::mlx_serving_recovery::tests::unverified_entry_needs_acknowledgement_and_verified_does_not",
+        "test:services::mlx_serving_recovery::tests::edited_config_with_a_stale_fingerprint_is_rejected_on_load",
+        "test:commands::local_inference::tests::one_reservation_covers_start_stop_and_revert",
+        "test:make test-frontend: 124 passed, 0 failed",
+        "test:make verify: exit 0, 764 Rust lib tests passed (13 ignored)",
+        "test:commands::mlx::tests::a_bad_adapter_refuses_the_revert_before_the_server_is_stopped",
+        "test:commands::mlx::tests::revert_is_refused_while_the_current_server_is_still_starting",
+        "test:commands::metrics::admission_tests::benchmark_is_refused_while_a_serving_revert_holds_the_slot_empty"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "completion_claim",
+      "summary": "Durable serving config history and revert (MLX + oMLX, D64), including the review fixes, are implemented, documented, and verified at unit/static/build/frontend-SSR levels. Live MLX/oMLX stop, start and restore, the one-token load probe against real mlx-lm/mlx-vlm servers, and Tauri webview click-through remain unverified.",
+      "evidence": [
+        "e4"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "task_outcome",
+      "summary": "Ready for commit on branch team9/58-serving-config-history.",
+      "state": "A"
+    }
+  ]
+}
