@@ -115,7 +115,7 @@ class LauncherTest(unittest.TestCase):
 
     def test_a_request_that_is_not_a_path_never_matches(self):
         # No `--model` at all, and a client-sent NUL byte: neither may raise here.
-        for model, name in ((None, "/models/else"), (MODEL, "bad\0name")):
+        for model, name in ((None, "/"), (MODEL, "bad\0name")):
             with self.subTest(model=model):
                 server = fake_server("0.32.2")
                 load_launcher().install(server)
