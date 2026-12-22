@@ -89,8 +89,10 @@ export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
 
   // 백엔드가 새 학습을 막는 모르는 상태에서도 중지 버튼을 유지한다.
   const isTraining = !!training && isTrainingActive(training.status);
-  // D68: stop requested, process not yet known to be gone.
+  // D68: being ended, but a process of the run may still be alive.
   const isStopping = training?.status === 'stopping';
+  // With an error the backend keeps checking on its own, and the user may try again.
+  const stopPending = isStopping && !training?.stop_error;
   const percent =
     training && training.total_iters > 0 ? Math.min((training.current_iter / training.total_iters) * 100, 100) : 0;
 
@@ -325,10 +327,10 @@ export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
             <button
               type="button"
               onClick={() => onKill(training.pid)}
-              disabled={killingPid === training.pid || isStopping}
+              disabled={killingPid === training.pid || stopPending}
               className="py-2.5 px-4 bg-dangerStrong hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-inverse text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >
-              {killingPid === training.pid || isStopping ? (
+              {killingPid === training.pid || stopPending ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <Square className="w-4 h-4" />
