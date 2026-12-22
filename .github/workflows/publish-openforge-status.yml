@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   publish:
-    uses: dasomel/openforge/.github/workflows/publish-project-status.yml@0276924d288d3426ad2c2c09f5b9878a86c68d11
+    uses: dasomel/openforge/.github/workflows/publish-project-status.yml@b6ef7229bf5ca639cd9257956291c8a965af5802
     with:
       project: kubemetal
       repository: dasomel/kubemetal
