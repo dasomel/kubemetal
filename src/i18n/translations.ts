@@ -779,6 +779,34 @@ export const translations: Record<Language, Record<string, string>> = {
     'chat.stopTooltip': '생성 중단',
     'chat.stopLabel': '중단',
     'chat.sendLabel': '전송',
+    'chat.timeout.ttftLabel': '첫 응답(TTFT) 타임아웃',
+    'chat.timeout.ttftRangeHint': '5–600초 (기본 60초)',
+    'chat.timeout.idleLabel': '스트림 유휴 타임아웃',
+    'chat.timeout.idleRangeHint': '5–300초 (기본 30초, SSE)',
+    'chat.timeout.secondsUnit': '초',
+    'chat.err.timeoutTtft':
+      '⚠️ 첫 응답(TTFT) 타임아웃 ({seconds}초): 서버가 제한 시간 내에 응답하지 않아 요청을 중단했습니다.',
+    'chat.err.timeoutIdle':
+      '⚠️ 스트림 유휴 타임아웃 ({seconds}초): 추가 토큰 수신이 멈춰 스트림을 중단했습니다.',
+    'chat.latency.scopeTooltip': 'Playground 요청만 측정(외부/파드 트래픽 제외)',
+    'chat.latency.totalReadout': '응답 {ms}ms',
+    'chat.latency.totalTooltip':
+      '비스트리밍 총 응답 시간 — Playground 요청만 측정(외부/파드 트래픽 제외)',
+    'chat.latency.collectingBadge': '기준선 수집 중 ({count}/{min})',
+    'chat.latency.normalSummary': '중앙값 {median}ms (n={count})',
+    'chat.latency.normalTooltip':
+      '로컬 기준선 정상 범위 (중앙값 {median}ms, n={count}) · Playground 요청만 측정(외부/파드 트래픽 제외)',
+    'chat.latency.slowBadge.ttft':
+      '느린 요청 · TTFT {metric}ms · 중앙값 {median}ms의 {ratio}×, n={count}',
+    'chat.latency.slowBadge.total':
+      '느린 요청 · 응답 {metric}ms · 중앙값 {median}ms의 {ratio}×, n={count}',
+    'chat.latency.slowTooltip':
+      '평소 기준선 대비 현저히 느린 요청입니다 · Playground 요청만 측정(외부/파드 트래픽 제외)',
+    'chat.latency.resetLabel': '기준선 초기화',
+    'chat.latency.resetTooltip':
+      '현재 모델의 로컬 지연 기준선을 초기화합니다 · Playground 요청만 측정(외부/파드 트래픽 제외)',
+    'chat.latency.corruptedNotice': '저장된 로컬 지연 기준선 데이터가 손상되어 초기화했습니다.',
+    'chat.latency.dismissNotice': '닫기',
 
     // Cluster control toasts/errors (hooks/useColima)
     'cluster.err.statusLoad': '클러스터 상태 로드 오류:',
@@ -2057,6 +2085,36 @@ export const translations: Record<Language, Record<string, string>> = {
     'chat.stopTooltip': 'Stop generating',
     'chat.stopLabel': 'Stop',
     'chat.sendLabel': 'Send',
+    'chat.timeout.ttftLabel': 'First-response (TTFT) timeout',
+    'chat.timeout.ttftRangeHint': '5–600s (default 60s)',
+    'chat.timeout.idleLabel': 'Stream idle timeout',
+    'chat.timeout.idleRangeHint': '5–300s (default 30s, SSE)',
+    'chat.timeout.secondsUnit': 's',
+    'chat.err.timeoutTtft':
+      '⚠️ First-response (TTFT) timeout ({seconds}s): Request aborted because the server did not respond in time.',
+    'chat.err.timeoutIdle':
+      '⚠️ Stream idle timeout ({seconds}s): Stream aborted because no new tokens arrived in time.',
+    'chat.latency.scopeTooltip':
+      'Measures Playground requests only (excludes external/pod traffic)',
+    'chat.latency.totalReadout': 'Total {ms}ms',
+    'chat.latency.totalTooltip':
+      'Non-streaming total response time — Measures Playground requests only (excludes external/pod traffic)',
+    'chat.latency.collectingBadge': 'Collecting baseline ({count}/{min})',
+    'chat.latency.normalSummary': 'median {median}ms (n={count})',
+    'chat.latency.normalTooltip':
+      'Within local baseline (median {median}ms, n={count}) · Measures Playground requests only (excludes external/pod traffic)',
+    'chat.latency.slowBadge.ttft':
+      'Slow · TTFT {metric}ms · {ratio}× median {median}ms, n={count}',
+    'chat.latency.slowBadge.total':
+      'Slow · Total {metric}ms · {ratio}× median {median}ms, n={count}',
+    'chat.latency.slowTooltip':
+      'Significantly slower than this model’s local baseline · Measures Playground requests only (excludes external/pod traffic)',
+    'chat.latency.resetLabel': 'Reset baseline',
+    'chat.latency.resetTooltip':
+      'Reset local latency baseline for this model · Measures Playground requests only (excludes external/pod traffic)',
+    'chat.latency.corruptedNotice':
+      'Saved local latency baseline data was corrupted and has been reset.',
+    'chat.latency.dismissNotice': 'Dismiss',
 
     // Cluster control toasts/errors (hooks/useColima)
     'cluster.err.statusLoad': 'Cluster status load error:',
