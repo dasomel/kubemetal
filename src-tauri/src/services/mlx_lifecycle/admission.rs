@@ -23,7 +23,7 @@ pub const TRAINING_STATUSES: &[(&str, TrainingStatusClass)] = &[
     ("paused_memory_pressure", TrainingStatusClass::NonTerminal),
     ("paused_battery", TrainingStatusClass::NonTerminal),
     ("paused_thermal", TrainingStatusClass::NonTerminal),
-    // D68: a stop was requested and the process is not yet known to be gone.
+    // D68: the run is being ended and a process of its group may still be alive.
     ("stopping", TrainingStatusClass::NonTerminal),
     ("done", TrainingStatusClass::Terminal),
     ("error", TrainingStatusClass::Terminal),

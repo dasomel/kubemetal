@@ -318,6 +318,23 @@ async fn a_normal_exit_is_not_treated_as_a_survivor() {
     assert_eq!(status(&state), "running");
 }
 
+/// One party ends the group at a time. A slow host can only make this pass, never fail.
+#[tokio::test]
+async fn the_reader_leaves_survivors_to_a_stop_in_flight() {
+    let survivor = Survivor::start(true);
+    let pid = survivor.run.pid();
+    let state = tracking(pid);
+    let stop_in_flight = state.training_termination.lock().await;
+    survivor.run.exit_unreaped();
+    let mut reader = std::pin::pin!(training_staging::wait_for_group_end(&state, pid));
+    let two_graces = std::time::Duration::from_secs(1);
+    assert!(tokio::time::timeout(two_graces, &mut reader).await.is_err());
+    assert!(survivor.alive() && !survivor.signaled());
+    drop(stop_in_flight);
+    reader.await.unwrap();
+    assert!(!survivor.alive());
+}
+
 /// D17: the guardrails pause and resume a run only while its wrapper is there.
 #[test]
 fn the_guardrails_do_not_signal_a_group_without_its_wrapper() {
