@@ -12,6 +12,7 @@ import check_manifests
 import manifest_yaml
 
 SCRIPT = Path(__file__).with_name("check_manifests.py")
+SYSTEM_DIRECTORIES = ("/usr/bin", "/bin")
 
 
 def deploy(name="api", pod="", spec="", container="", labels=None, kind="Deployment"):
@@ -471,7 +472,14 @@ class Shipped(unittest.TestCase):
     self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
 
   def test_without_kubectl_the_skip_is_visible(self):
-    result = self.run_shipped("/usr/bin:/bin")
+    # Ubuntu runners have kubectl in /usr/bin, so a short PATH does not hide it.
+    with tempfile.TemporaryDirectory() as temp:
+      for directory in SYSTEM_DIRECTORIES:
+        for tool in Path(directory).iterdir():
+          link = Path(temp) / tool.name
+          if tool.name != "kubectl" and not link.is_symlink():
+            link.symlink_to(tool)
+      result = self.run_shipped(temp)
     self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
     self.assertIn("NOT CHECKED: no kubectl", result.stderr)
 
