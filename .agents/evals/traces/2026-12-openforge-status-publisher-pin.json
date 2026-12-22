@@ -47,7 +47,7 @@
       "id": "e5",
       "type": "verification",
       "status": "passed",
-      "summary": "The GitHub API reports the new revision ahead of the old pin and identical to OpenForge main on 2026-12-23. By reading, no step that runs cargo or handles the artifact has the token, checkouts do not persist credentials, and the publisher script comes from the workflow's own commit. A run from another caller, dasomel/clusterdeck 51201794231, completed with both jobs successful.",
+      "summary": "The GitHub API reports the new revision ahead of the old pin and identical to OpenForge main on 2026-12-23. By reading, no step that runs cargo has the token, and the one step that has it executes nothing from the artifact, checkouts do not persist credentials, and the publisher script comes from the workflow's own commit. A run from another caller, dasomel/clusterdeck 51201794231, completed with both jobs successful.",
       "scope": "GitHub API and source reading; the cited run belongs to another repository",
       "evidence": [
         "policy:gh-api-compare-status-ahead",
