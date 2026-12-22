@@ -177,8 +177,9 @@ export function useMlx() {
       // 호출돼 "expected a string"으로 던졌다 — 그 예외가 catch로 떨어져 프로세스가
       // **정상 종료됐는데도** "종료 실패"가 표시됐다(실측 2026-08-21). 타입 주석이
       // 거짓이면 tsc는 아무것도 잡지 못한다.
-      await invoke<boolean>('kill_mlx_process', { pid });
-      await message(t('mlx.toast.processKilled'), { title: 'KubeMetal', kind: 'info' });
+      // false = 중지가 닿기 전에 학습이 끝나 있었다(D68) — 결과는 평소대로 처리된다.
+      const stopped = await invoke<boolean>('kill_mlx_process', { pid });
+      await message(t(stopped ? 'mlx.toast.processKilled' : 'mlx.toast.trainingAlreadyFinished'), { title: 'KubeMetal', kind: 'info' });
     } catch (err) {
       await message(t('mlx.toast.processKillFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
     } finally {

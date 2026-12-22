@@ -34,7 +34,7 @@ fn failure(signal_sent: bool) -> Result<(), StopFailure> {
 async fn start_is_refused_and_the_guardrail_stays_alive_while_stopping() {
     let home = TempHome::new();
     let (state, _attempt) = ready(&home);
-    stop(&state, 42, async {
+    stop(&state, 42, || false, async {
         assert_eq!(status(&state), "stopping");
         assert!(start_refused(&state));
         assert_eq!(guardrail_step(&status(&state)), GuardrailStep::Wait);
@@ -52,7 +52,7 @@ async fn failed_stop_keeps_the_run_watched_and_a_retry_succeeds() {
     for signal_sent in [false, true] {
         let home = TempHome::new();
         let (state, _attempt) = ready(&home);
-        let result = stop(&state, 42, async { failure(signal_sent) }).await;
+        let result = stop(&state, 42, || false, async { failure(signal_sent) }).await;
         assert_eq!(result, Err("injected stop failure".into()));
         assert_eq!(status(&state), "running");
         assert!(start_refused(&state));
@@ -60,9 +60,9 @@ async fn failed_stop_keeps_the_run_watched_and_a_retry_succeeds() {
         assert!(stop_error(&state)
             .unwrap()
             .contains("injected stop failure"));
-        assert_eq!(active_stop(&state).load(Ordering::SeqCst), signal_sent);
+        assert!(active_stop(&state).load(Ordering::SeqCst));
 
-        stop(&state, 42, async { Ok(()) }).await.unwrap();
+        stop(&state, 42, || false, async { Ok(()) }).await.unwrap();
         assert_eq!(status(&state), "killed");
         assert_eq!(stop_error(&state), None);
     }
@@ -75,37 +75,61 @@ async fn a_paused_run_whose_stop_fails_reports_the_state_it_is_really_in() {
         let home = TempHome::new();
         let (state, _attempt) = ready(&home);
         state.training.lock().unwrap().as_mut().unwrap().status = "paused_thermal".into();
-        stop(&state, 42, async { failure(signal_sent) })
+        stop(&state, 42, || false, async { failure(signal_sent) })
             .await
             .unwrap_err();
         assert_eq!(status(&state), expected);
     }
 }
 
+/// Once a stop was accepted, no later failure makes the run promotable again, whether or
+/// not that failure delivered a signal.
 #[tokio::test]
-async fn a_signaled_but_failed_stop_never_promotes_the_later_completion() {
-    let home = TempHome::new();
-    let (state, mut attempt) = ready(&home);
-    let stopped = active_stop(&state);
-    stop(&state, 42, async { failure(true) }).await.unwrap_err();
-    let outcome = done(&attempt, 0);
-    finalize(&state, &mut attempt, &stopped, outcome).unwrap();
-    assert_failed(&state, &attempt, AttemptState::Killed);
-    assert_eq!(stop_error(&state), None);
+async fn a_failed_stop_is_never_promoted() {
+    for failures in [&[true][..], &[false], &[true, false]] {
+        let home = TempHome::new();
+        let (state, mut attempt) = ready(&home);
+        let stopped = active_stop(&state);
+        for signal_sent in failures {
+            stop(&state, 42, || false, async { failure(*signal_sent) })
+                .await
+                .unwrap_err();
+        }
+        let outcome = done(&attempt, 0);
+        finalize(&state, &mut attempt, &stopped, outcome).unwrap();
+        assert_failed(&state, &attempt, AttemptState::Killed);
+        assert_eq!(stop_error(&state), None);
+    }
 }
 
+/// D45: a stop that arrives after the run finished does not reach it.
 #[tokio::test]
-async fn a_stop_that_delivered_no_signal_leaves_the_run_promotable() {
+async fn a_stop_after_the_run_finished_leaves_it_to_be_promoted() {
     let home = TempHome::new();
     let (state, mut attempt) = ready(&home);
     let stopped = active_stop(&state);
-    stop(&state, 42, async { failure(false) })
+    let stopped_something = stop(&state, 42, || true, async { panic!("signaled") })
         .await
-        .unwrap_err();
+        .unwrap();
+    assert!(!stopped_something);
     let outcome = done(&attempt, 0);
     finalize(&state, &mut attempt, &stopped, outcome).unwrap();
     assert_eq!(status(&state), "done");
     assert_eq!(persisted(&attempt), AttemptState::Promoted);
+}
+
+#[tokio::test]
+async fn a_run_that_exits_after_a_failed_stop_ends_killed_on_retry() {
+    let home = TempHome::new();
+    let (state, _attempt) = ready(&home);
+    stop(&state, 42, || false, async { failure(true) })
+        .await
+        .unwrap_err();
+    let stopped_something = stop(&state, 42, || true, async { panic!("signaled") })
+        .await
+        .unwrap();
+    assert!(stopped_something);
+    assert_eq!(status(&state), "killed");
 }
 
 /// The reader sees the exit while the stop is still waiting: "killed", never "error",
@@ -116,7 +140,7 @@ async fn an_exit_observed_during_the_stop_is_killed_not_error() {
     let (state, mut attempt) = ready(&home);
     let stopped = active_stop(&state);
     let outcome = done(&attempt, 1);
-    stop(&state, 42, async {
+    stop(&state, 42, || false, async {
         finalize(&state, &mut attempt, &stopped, outcome).unwrap();
         failure(true)
     })
@@ -130,8 +154,11 @@ async fn an_exit_observed_during_the_stop_is_killed_not_error() {
 async fn a_second_stop_is_refused_while_the_first_is_in_flight() {
     let home = TempHome::new();
     let (state, _attempt) = ready(&home);
-    stop(&state, 42, async {
-        let second = stop(&state, 42, async { panic!("second stop signaled") }).await;
+    stop(&state, 42, || false, async {
+        let second = stop(&state, 42, || false, async {
+            panic!("second stop signaled")
+        })
+        .await;
         assert!(second.unwrap_err().contains("already in progress"));
         failure(false)
     })
@@ -146,9 +173,11 @@ async fn stopping_an_ended_run_signals_nothing() {
     let (state, _attempt) = ready(&home);
     for ended in ["done", "error", "killed"] {
         state.training.lock().unwrap().as_mut().unwrap().status = ended.into();
-        stop(&state, 42, async { panic!("signaled an ended run") })
-            .await
-            .unwrap();
+        stop(&state, 42, || false, async {
+            panic!("signaled an ended run")
+        })
+        .await
+        .unwrap();
         assert_eq!(status(&state), ended);
     }
 }
@@ -167,7 +196,7 @@ async fn a_stopped_run_is_still_reconciled_by_the_reader() {
         .as_mut()
         .unwrap()
         .mlflow_run_id = Some("run-1".into());
-    stop(&state, 42, async { Ok(()) }).await.unwrap();
+    stop(&state, 42, || false, async { Ok(()) }).await.unwrap();
     let mut outcome = done(&attempt, 0);
     outcome.report = CompletionReport::default();
     outcome.exit = Ok(ExitStatus::from_raw(libc::SIGTERM));

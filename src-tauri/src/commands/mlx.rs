@@ -12,6 +12,8 @@ use crate::services::adapter_staging::{self, Attempt, AttemptSpec};
 #[cfg(test)]
 use crate::services::artifact_manifest::{write_manifest, ManifestContext};
 
+#[cfg(test)]
+mod stop_tests;
 mod training_dataset;
 mod training_staging;
 #[allow(unused_imports)]
@@ -181,6 +183,8 @@ pub struct MlxState {
     pub training: Mutex<Option<TrainingStatus>>,
     // Per-child stop intent survives a killed slot being replaced by the next run.
     training_stop: Mutex<Option<(u32, Arc<AtomicBool>)>>,
+    /// D68: (pid, recorded start time) of the current training child, for Stop's identity check.
+    training_start_time: Mutex<Option<(u32, u64)>>,
     pub serving: Mutex<Option<ServingStatus>>,
     pub last_serving_error: Mutex<Option<String>>,
     pub training_needs_reverification: AtomicBool,
@@ -1105,27 +1109,7 @@ pub async fn run_mlx_finetune(
     check_current_spawn_admission(&app.state::<crate::commands::guardrails::GuardrailState>())
         .await?;
 
-    let prev_training = {
-        let _admission = state.adapter_admission.lock().map_err(|e| e.to_string())?;
-        let mut guard = state.training.lock().map_err(|e| e.to_string())?;
-        // 슬롯 점유 락을 잡은 상태에서 벤치마크 선점 여부를 재확인하여 레이스 윈도우를 차단한다.
-        state.check_training_admission()?;
-        refuse_occupied_training_slot(guard.as_ref())?;
-        let prev = guard.clone();
-        *guard = Some(TrainingStatus {
-            pid: 0,
-            status: "running".into(),
-            current_iter: 0,
-            total_iters: config.iters,
-            last_loss: None,
-            adapter_path: None,
-            error: None,
-            adapter_name: config.adapter_name.clone(),
-            mlflow_run_id: None,
-            stop_error: None,
-        });
-        prev
-    };
+    let prev_training = claim_training_slot(&state, &config)?;
 
     let prepare_app = app.clone();
     let prepare_config = config.clone();
@@ -1264,6 +1248,11 @@ pub async fn run_mlx_finetune(
                 let mut guard = state.training.lock().map_err(|e| e.to_string())?;
                 *state.training_stop.lock().map_err(|e| e.to_string())? =
                     Some((pid, stopped.clone()));
+                *state
+                    .training_start_time
+                    .lock()
+                    .map_err(|e| e.to_string())? =
+                    attempt.record().start_time.map(|start| (pid, start));
                 *guard = Some(TrainingStatus {
                     pid,
                     status: "running".into(),
@@ -1294,9 +1283,8 @@ pub async fn run_mlx_finetune(
                 // Missing process identity cannot grant group-signal authority. A known
                 // marker identity is rechecked by terminate_pid; otherwise keep tracking
                 // the child until exit and refuse promotion, rather than guessing a PID.
-                // The reader is spawned below, so nothing reaps the leader during this
-                // stop: its zombie keeps the group "alive" and the wait runs the full
-                // SIGTERM_GRACE (pre-existing; was the full 1 s before the grace).
+                // The reader is spawned below; an exited, still unreaped leader counts
+                // as gone (D68), so this does not wait for it.
                 if let Some(start_time) = attempt.record().start_time {
                     let _ = terminate_pid(pid, true, Some(start_time)).await;
                 }
@@ -1319,6 +1307,32 @@ pub async fn run_mlx_finetune(
             Err(e)
         }
     }
+}
+
+/// Claims the training slot with a `pid: 0` placeholder and returns what it replaced.
+fn claim_training_slot(
+    state: &MlxState,
+    config: &FineTuneConfig,
+) -> Result<Option<TrainingStatus>, String> {
+    let _admission = state.adapter_admission.lock().map_err(|e| e.to_string())?;
+    let mut guard = state.training.lock().map_err(|e| e.to_string())?;
+    // 슬롯 점유 락을 잡은 상태에서 벤치마크 선점 여부를 재확인하여 레이스 윈도우를 차단한다.
+    state.check_training_admission()?;
+    refuse_occupied_training_slot(guard.as_ref())?;
+    let prev = guard.clone();
+    *guard = Some(TrainingStatus {
+        pid: 0,
+        status: "running".into(),
+        current_iter: 0,
+        total_iters: config.iters,
+        last_loss: None,
+        adapter_path: None,
+        error: None,
+        adapter_name: config.adapter_name.clone(),
+        mlflow_run_id: None,
+        stop_error: None,
+    });
+    Ok(prev)
 }
 
 /// GitHub #101 / D68: a run that is not known to be over keeps the slot.
@@ -1469,7 +1483,45 @@ fn marker_start_time_matches(expected: Option<u64>, actual: Option<u64>) -> bool
 /// PID가 0이면 앱 자신의 프로세스 그룹에 시그널이 전송되는 것을 방지하기 위해 아무것도 하지 않고 즉시 반환한다.
 fn signal_target_is_alive(target: i32) -> bool {
     let result = unsafe { libc::kill(target, 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    let denied = std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    // D68: an exited child of ours still answers until it is reaped (a single pid with
+    // success, a group holding only zombies with EPERM). It is gone; do not wait for the
+    // reader, which may be busy hashing a checkpoint.
+    if own_child_exited(target.unsigned_abs()) == Some(true) {
+        return target < 0 && result == 0;
+    }
+    result == 0 || denied
+}
+
+/// `Some(exited)` while `pid` is our unreaped child (so the pid cannot have been reused);
+/// `None` otherwise. WNOWAIT leaves the exit status for the reader.
+fn own_child_exited(pid: u32) -> Option<bool> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    let result = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
+    (result == 0).then(|| info.si_pid != 0)
+}
+
+/// D68: Stop signals a training run only while its leader is our unreaped child, carries the
+/// recorded start time (when one was recorded) and its group still has a live process.
+/// Anything else means the run has finished: nothing is signaled. Cost: a trainer that
+/// outlived an already reaped leader is not signaled (the reader reaps only after the
+/// output pipes close).
+fn training_run_finished(pid: u32, recorded_start: Option<u64>) -> bool {
+    own_child_exited(pid).is_none()
+        || matches!(
+            (recorded_start, services::process::process_start_time(pid)),
+            (Some(recorded), Some(current)) if recorded != current
+        )
+        || !signal_target_is_alive(-(pid as i32))
+}
+
+/// A marker or recorded start time that the process no longer matches. An unreadable one
+/// (an exited leader) is accepted only for our own unreaped child.
+fn start_time_refuses(pid: u32, expected: Option<u64>, actual: Option<u64>) -> bool {
+    expected.is_some()
+        && !marker_start_time_matches(expected, actual)
+        && !(actual.is_none() && own_child_exited(pid).is_some())
 }
 
 /// SIGTERM 후 그룹 리더만 먼저 사라진 경우에도, 살아 있는 PGID는 같은 그룹의 자식을
@@ -1521,6 +1573,7 @@ async fn gone_within(
     target: i32,
     observed_start: Option<u64>,
     grace: std::time::Duration,
+    start_time: StartTimeLookup,
 ) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || {
         let deadline = std::time::Instant::now() + grace;
@@ -1528,7 +1581,7 @@ async fn gone_within(
             if stop_target_gone(
                 signal_target_is_alive(target),
                 observed_start,
-                services::process::process_start_time(pid),
+                start_time(pid),
             ) {
                 return true;
             }
@@ -1581,11 +1634,19 @@ pub(crate) struct StopFailure {
 /// Test seams for the two races around the SIGKILL path; no-ops in production.
 #[derive(Default)]
 pub(crate) struct StopSeams {
+    /// Runs after the identity checks, immediately before SIGTERM.
+    pub before_sigterm: Option<Box<dyn FnOnce() + Send>>,
     /// Runs after the grace poll found the target alive, before any re-check.
     pub after_grace: Option<Box<dyn FnOnce() + Send>>,
     /// Runs after the identity re-checks, immediately before SIGKILL.
     pub before_sigkill: Option<Box<dyn FnOnce() + Send>>,
+    /// Replaces the SIGKILL syscall; returns its result code.
+    pub sigkill: Option<Box<dyn FnOnce(i32) -> i32 + Send>>,
+    /// Replaces the start-time lookups made after the grace poll.
+    pub start_time: Option<StartTimeLookup>,
 }
+
+pub(crate) type StartTimeLookup = Arc<dyn Fn(u32) -> Option<u64> + Send + Sync>;
 
 #[cfg(test)]
 async fn terminate_pid_with_group_lookup<F>(
@@ -1660,7 +1721,8 @@ where
         return Ok(());
     }
     if expected_start_time.is_some()
-        && !marker_start_time_matches(
+        && start_time_refuses(
+            pid,
             expected_start_time,
             tokio::task::spawn_blocking(move || services::process::process_start_time(pid))
                 .await
@@ -1684,10 +1746,12 @@ where
     } else {
         Vec::new()
     };
+    let before_sigterm = seams.before_sigterm;
     let (target_survives, observed_start) =
         tokio::task::spawn_blocking(move || -> Result<(bool, Option<u64>), String> {
             if expected_start_time.is_some()
-                && !marker_start_time_matches(
+                && start_time_refuses(
+                    pid,
                     expected_start_time,
                     services::process::process_start_time(pid),
                 )
@@ -1698,23 +1762,30 @@ where
             }
             let observed_start =
                 expected_start_time.or_else(|| services::process::process_start_time(pid));
-            let term_result = unsafe { libc::kill(target, libc::SIGTERM) };
-            if term_result != 0 {
-                let error = std::io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::ESRCH) {
-                    return Ok((false, observed_start));
-                }
-                return Err(format!("Failed to SIGTERM process {pid}: {error}"));
+            if let Some(seam) = before_sigterm {
+                seam();
             }
-            signal_sent.store(true, Ordering::SeqCst);
-            if use_process_group {
-                // A training group may be paused (guardrail SIGSTOP). The default SIGTERM
-                // action kills a stopped process at once, but a *handled* SIGTERM (the VLM
-                // wrapper removes its temp dir first) stays pending until the process runs
-                // again — measured on macOS: `T` until SIGCONT. Continue the group so the
-                // stop takes effect inside the grace window either way; a no-op when running.
-                // A failure here only means nothing is left to continue.
-                unsafe { libc::kill(target, libc::SIGCONT) };
+            // EPERM on our own child's group means it has exited: wait for it like any other
+            // target instead of failing at once (D68).
+            let mut denied = None;
+            if unsafe { libc::kill(target, libc::SIGTERM) } != 0 {
+                let error = std::io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::ESRCH) => return Ok((false, observed_start)),
+                    Some(libc::EPERM) => denied = Some(error),
+                    _ => return Err(format!("Failed to SIGTERM process {pid}: {error}")),
+                }
+            } else {
+                signal_sent.store(true, Ordering::SeqCst);
+                if use_process_group {
+                    // A training group may be paused (guardrail SIGSTOP). The default SIGTERM
+                    // action kills a stopped process at once, but a *handled* SIGTERM (the VLM
+                    // wrapper removes its temp dir first) stays pending until the process runs
+                    // again — measured on macOS: `T` until SIGCONT. Continue the group so the
+                    // stop takes effect inside the grace window either way; a no-op when
+                    // running. A failure here only means nothing is left to continue.
+                    unsafe { libc::kill(target, libc::SIGCONT) };
+                }
             }
             // Poll instead of one fixed sleep: a target that exits at once returns at once,
             // and a handled SIGTERM (the VLM wrapper's cleanup) gets up to the full grace on
@@ -1725,6 +1796,9 @@ where
                     return Ok((false, observed_start));
                 }
                 if std::time::Instant::now() >= deadline {
+                    if let Some(error) = &denied {
+                        return Err(format!("Failed to SIGTERM process {pid}: {error}"));
+                    }
                     return Ok((true, observed_start));
                 }
                 std::thread::sleep(SIGTERM_POLL_INTERVAL);
@@ -1739,6 +1813,10 @@ where
         seam();
     }
     let before_sigkill = seams.before_sigkill;
+    let sigkill = seams.sigkill;
+    let start_time = seams
+        .start_time
+        .unwrap_or_else(|| Arc::new(services::process::process_start_time));
 
     // Every refusal or SIGKILL error below is a success if the target turns out to be gone.
     let killed = sigkill_verified(
@@ -1748,6 +1826,8 @@ where
         observed_start,
         &members,
         before_sigkill,
+        sigkill,
+        start_time.clone(),
     )
     .await;
     // SIGKILL cannot be ignored but is not instant: "stopped" means gone (D68).
@@ -1758,7 +1838,7 @@ where
         ),
         Err(error) => (error, REAP_GRACE),
     };
-    if gone_within(pid, target, observed_start, grace).await? {
+    if gone_within(pid, target, observed_start, grace, start_time).await? {
         return Ok(());
     }
     Err(error)
@@ -1772,14 +1852,13 @@ async fn sigkill_verified(
     observed_start: Option<u64>,
     members: &[(u32, u64)],
     before_sigkill: Option<Box<dyn FnOnce() + Send>>,
+    sigkill: Option<Box<dyn FnOnce(i32) -> i32 + Send>>,
+    start_time_of: StartTimeLookup,
 ) -> Result<(), String> {
-    let leader_start_time =
-        tokio::task::spawn_blocking(move || services::process::process_start_time(pid))
-            .await
-            .map_err(|e| format!("Failed to inspect process {pid}: {e}"))?;
-    if stop_target_gone(true, observed_start, leader_start_time) {
-        return Ok(()); // the pid belongs to someone else now: never signal it
-    }
+    let lookup = start_time_of.clone();
+    let leader_start_time = tokio::task::spawn_blocking(move || lookup(pid))
+        .await
+        .map_err(|e| format!("Failed to inspect process {pid}: {e}"))?;
     let surviving_group_witness = if target < 0 && leader_start_time.is_none() {
         surviving_training_group_witness(pid, members).await
     } else {
@@ -1807,15 +1886,11 @@ async fn sigkill_verified(
     }
 
     tokio::task::spawn_blocking(move || {
-        if stop_target_gone(
-            true,
-            observed_start,
-            services::process::process_start_time(pid),
-        ) {
-            return Ok(());
+        if stop_target_gone(true, observed_start, start_time_of(pid)) {
+            return Ok(()); // the pid belongs to someone else now: never signal it
         }
         if let Some((member, start_time)) = surviving_group_witness {
-            if services::process::process_start_time(pid).is_some()
+            if start_time_of(pid).is_some()
                 || !services::process::process_still_in_group(member, start_time, pid)
             {
                 return Err(std::io::Error::other(
@@ -1823,10 +1898,7 @@ async fn sigkill_verified(
                 ));
             }
         } else if expected_start_time.is_some()
-            && !marker_start_time_matches(
-                expected_start_time,
-                services::process::process_start_time(pid),
-            )
+            && !marker_start_time_matches(expected_start_time, start_time_of(pid))
         {
             return Err(std::io::Error::other(
                 "Process identity changed before SIGKILL",
@@ -1835,7 +1907,10 @@ async fn sigkill_verified(
         if let Some(seam) = before_sigkill {
             seam();
         }
-        let kill_result = unsafe { libc::kill(target, libc::SIGKILL) };
+        let kill_result = match sigkill {
+            Some(seam) => seam(target),
+            None => unsafe { libc::kill(target, libc::SIGKILL) },
+        };
         if kill_result != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -1879,6 +1954,11 @@ pub(crate) fn untracked_pid_stop_outcome(pid: u32, is_alive: bool) -> Result<boo
 
 #[tauri::command]
 pub async fn kill_mlx_process(state: State<'_, MlxState>, pid: u32) -> Result<bool, String> {
+    kill_tracked_mlx_process(&state, pid).await
+}
+
+/// `Ok(false)`: the training run had already finished, so nothing was stopped (D68).
+async fn kill_tracked_mlx_process(state: &MlxState, pid: u32) -> Result<bool, String> {
     if pid == 0 {
         return Err("Process is still starting; nothing to stop yet.".into());
     }
@@ -1905,9 +1985,15 @@ pub async fn kill_mlx_process(state: State<'_, MlxState>, pid: u32) -> Result<bo
     };
 
     if is_training {
-        let terminate = terminate_pid_reporting(pid, true, None);
-        training_staging::stop(&state, pid, terminate).await?;
-        return Ok(true);
+        let recorded_start = state
+            .training_start_time
+            .lock()
+            .map_err(|e| e.to_string())?
+            .filter(|(run, _)| *run == pid)
+            .map(|(_, start)| start);
+        let terminate = terminate_pid_reporting(pid, true, recorded_start);
+        let finished = || training_run_finished(pid, recorded_start);
+        return training_staging::stop(state, pid, finished, terminate).await;
     }
     terminate_pid(pid, false, None).await?;
 

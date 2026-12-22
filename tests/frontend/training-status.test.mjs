@@ -11,7 +11,7 @@ test('a run being stopped is still active (D68)', () => {
 });
 
 test('stop states have text in both languages', () => {
-  for (const key of ['mlx.finetune.stopping', 'mlx.finetune.stopFailed', 'pipeline.trainStopping']) {
+  for (const key of ['mlx.finetune.stopping', 'mlx.finetune.stopFailed', 'pipeline.trainStopping', 'mlx.toast.trainingAlreadyFinished']) {
     for (const language of ['ko', 'en']) {
       assert.ok(translations[language]?.[key], `${language} ${key}`);
     }

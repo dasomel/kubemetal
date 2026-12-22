@@ -111,15 +111,7 @@ pub(super) fn request_stop(state: &MlxState, pid: u32) -> Result<Option<String>,
     if training.status == "stopping" {
         return Err("Stop is already in progress for this run.".into());
     }
-    set_stop_intent(state, pid, true)?;
-    training.stop_error = None;
-    Ok(Some(std::mem::replace(
-        &mut training.status,
-        "stopping".into(),
-    )))
-}
-
-fn set_stop_intent(state: &MlxState, pid: u32, value: bool) -> Result<(), String> {
+    // D68: once accepted the intent is never taken back, so this run cannot be promoted.
     if let Some((stop_pid, stopped)) = state
         .training_stop
         .lock()
@@ -127,57 +119,82 @@ fn set_stop_intent(state: &MlxState, pid: u32, value: bool) -> Result<(), String
         .as_ref()
     {
         if *stop_pid == pid {
-            stopped.store(value, Ordering::SeqCst);
+            stopped.store(true, Ordering::SeqCst);
         }
     }
-    Ok(())
+    training.stop_error = None;
+    Ok(Some(std::mem::replace(
+        &mut training.status,
+        "stopping".into(),
+    )))
+}
+
+/// A live run with no accepted stop whose processes have already finished.
+fn finished_before_any_stop(state: &MlxState, pid: u32) -> Result<bool, String> {
+    let slot = state.training.lock().map_err(|e| e.to_string())?;
+    let live = slot.as_ref().is_some_and(|t| {
+        t.pid == pid
+            && t.status != "stopping"
+            && mlx_lifecycle::is_non_terminal_training_status(&t.status)
+    });
+    let accepted = state
+        .training_stop
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .is_some_and(|(stop_pid, stopped)| *stop_pid == pid && stopped.load(Ordering::SeqCst));
+    Ok(live && !accepted)
 }
 
 /// Stops a tracked training run (D68). `terminate` is lazy: nothing is signaled before the
 /// stop intent is recorded. This is the only writer of "stopping" and every outcome of
 /// `terminate` leaves it: `Ok` means the process is gone ("killed"), `Err` returns to the
 /// state the process is really in so the user can retry.
+///
+/// `Ok(false)`: the run had already finished before any stop reached it. Nothing is
+/// recorded and it completes as usual, including promotion (D45).
 pub(super) async fn stop(
     state: &MlxState,
     pid: u32,
+    finished: impl FnOnce() -> bool,
     terminate: impl std::future::Future<Output = Result<(), StopFailure>>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let finished = finished();
+    if finished && finished_before_any_stop(state, pid)? {
+        return Ok(false);
+    }
     let Some(previous) = request_stop(state, pid)? else {
         // Terminal is published only after the child was reaped: nothing to signal.
-        return Ok(());
+        return Ok(false);
     };
-    let result = terminate.await;
+    let result = if finished { Ok(()) } else { terminate.await };
     let mut slot = state.training.lock().map_err(|e| e.to_string())?;
     let Some(training) = slot.as_mut().filter(|t| t.pid == pid) else {
-        return result.map_err(|failure| failure.message);
+        return result.map(|()| true).map_err(|failure| failure.message);
     };
     // The reader already saw the exit and published the outcome: the process is gone.
     if !mlx_lifecycle::is_non_terminal_training_status(&training.status) {
-        return Ok(());
+        return Ok(true);
     }
     match result {
         Ok(()) => {
             training.status = "killed".into();
-            Ok(())
+            Ok(true)
         }
         Err(failure) => {
-            if failure.signal_sent {
-                // D68/D45: the process may still exit because of this SIGTERM, and the user
-                // asked to stop — the intent stays, so a later exit is "killed" and nothing
-                // is promoted. A group signal is followed by SIGCONT, so it is running.
-                // Cost: a run that ignores the signal and completes is not promoted (its
-                // staging output is kept).
-                training.status = "running".into();
-                training.stop_error = Some(format!(
-                    "{} The stop signal was already sent, so this run's output will not be \
-                     saved. Stop it again.",
-                    failure.message
-                ));
+            // A delivered group SIGTERM is followed by SIGCONT, so the run is running;
+            // without a signal it is still in the state it had.
+            training.status = if failure.signal_sent {
+                "running".into()
             } else {
-                set_stop_intent(state, pid, false)?;
-                training.status = previous;
-                training.stop_error = Some(failure.message.clone());
-            }
+                previous
+            };
+            // Cost of keeping the intent: a run that goes on and completes is not promoted
+            // (its staging output is kept).
+            training.stop_error = Some(format!(
+                "{} This run's output will not be saved, even if it finishes. Press Stop again.",
+                failure.message
+            ));
             Err(failure.message)
         }
     }
