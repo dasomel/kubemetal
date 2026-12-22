@@ -1,0 +1,86 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-serving-adapter-launcher",
+  "task": "Fix #344: mlx-lm serving with an adapter answers with the base model (D65)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/services/mlx_lifecycle/marker.rs",
+      "src-tauri/src/services/mlx_lifecycle/mod.rs",
+      "src-tauri/src/services/mlx_lifecycle/tests.rs",
+      "src-tauri/src/services/mlx_serving_recovery.rs",
+      "scripts/mlx/**",
+      "scripts/mlx/serve_mlx_lm.py",
+      "tests/mlx/test_serve_mlx_lm.py",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/04-architecture.md",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-serving-adapter-launcher.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #344: a launcher for mlx-lm adapter serving, its argv and process classification, tests, D65 and docs. Serving without an adapter and mlx-vlm keep their argv. No change to scripts/prefect or scripts/rag, no cluster operation, nothing installed into ~/.kubemetal."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Read ModelProvider.load in mlx-lm 0.31.3 and 0.32.2: the CLI adapter is filed under default_model only. The issue records the measured logprob table. The new tests failed before the fix.",
+      "evidence": [
+        "test:python3 -m unittest tests/mlx/test_serve_mlx_lm.py before the launcher existed: FAILED (errors=24)",
+        "test:cargo test --lib serving_launcher before the classifier change: 0 passed, 1 failed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Added scripts/mlx/serve_mlx_lm.py, used only for mlx-lm with an adapter; it fails closed on a missing upstream shape or a load without the adapter. A missing script is a start error. The lifecycle classifier recognises it only as an absolute interpreter script."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the final code, independent parts in parallel. test_simulated_gpu.sh failed its SIGINT case when run as a background job (SIGINT ignored there) and passed rerun in the foreground.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.12 for the Python suites",
+      "evidence": [
+        "test:cargo test --locked --lib: 794 passed, 0 failed, 13 ignored",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 71, support 31 (1 skipped), cumetal 60, kagent 6: all OK",
+        "test:pnpm test:frontend: 151 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, license self-test and check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port: exit 0; test_simulated_gpu foreground: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Real servers on 127.0.0.1:8191-8196, Qwen2.5-0.5B-Instruct-4bit with adapter d16-smoke, temperature 0, mlx-lm 0.31.3 and 0.32.2.",
+      "scope": "Launcher run directly, not started through the Tauri app",
+      "evidence": [
+        "test:launcher with adapter, omitted model and exact path, both versions: logprobs [0.0, 0.0, 0.0, -0.4375], equal to path+adapters",
+        "test:no-adapter control and launcher without adapter: [-0.1562, -0.0312, -0.1562, -0.2812] on 0.31.3 and [-0.1562, -0.0312, -0.1562, -0.2969] on 0.32.2",
+        "test:SIGTERM stopped each server with returncode -15",
+        "test:injected missing shape: exit 1 with the refusal message on both versions; injected dropped adapter: thread traceback on 0.31.3, HTTP 404 'generation thread died' on 0.32.2"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Adapter serving on mlx-lm now applies the adapter to omitted-model and exact-path requests on 0.31.3 and 0.32.2. Not verified: the running Tauri app, a bundled .app resource path, and the orphan scan against a live launcher process.",
+      "evidence": ["e4", "e5"]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #344 on branch fix/serving-adapter-ignored; app-level runtime check remains.",
+      "state": "A"
+    }
+  ]
+}
