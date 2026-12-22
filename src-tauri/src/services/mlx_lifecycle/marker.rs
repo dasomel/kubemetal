@@ -376,50 +376,64 @@ pub async fn scan_orphaned_mlx_processes(
             continue;
         }
 
-        if crate::services::process::pid_is_alive(pid) {
-            if record.owner_pid.is_some_and(|owner| {
-                owner != std::process::id() && crate::services::process::pid_is_alive(owner)
-            }) {
-                continue;
-            }
-            if let Some(expected) = record.start_time {
-                let actual_start_time = tokio::task::spawn_blocking(move || {
-                    crate::services::process::process_start_time(pid)
-                })
-                .await
-                .map_err(|e| format!("Cannot inspect MLX process {pid}: {e}"))?;
-                if actual_start_time != Some(expected) {
-                    unreadable.push(UnreadableMarker { path: entry_path.display().to_string(), error: format!("Process {pid} start time differs from marker; refusing stale PID identity") });
-                    continue;
-                }
-            }
-            match inspect_mlx_process(pid).await {
-                CmdlineVerification::Mlx(cmdline) => {
-                    orphans.push(OrphanedProcessInfo {
-                        pid,
-                        kind: kind.to_string(),
-                        cmdline,
-                        verified: true,
-                        start_time: record.start_time,
-                    });
-                }
-                CmdlineVerification::NotMlx => {
-                    // PID가 재사용되어 다른 프로세스가 실행 중이므로 marker를 정리하고 목록에서 제외(D22)
-                    let _ = tokio::fs::remove_file(&entry_path).await;
-                }
-                CmdlineVerification::Unverifiable => {
-                    orphans.push(OrphanedProcessInfo {
-                        pid,
-                        kind: kind.to_string(),
-                        cmdline: "확인 불가".to_string(),
-                        verified: false,
-                        start_time: record.start_time,
-                    });
-                }
-            }
-        } else {
+        let leader_alive = crate::services::process::pid_is_alive(pid);
+        // D68: a trainer that outlived its wrapper is still an orphan of that marker.
+        if !leader_alive
+            && (kind != "training" || crate::services::process::process_group_is_empty(pid))
+        {
             // 프로세스가 이미 종료됨 — 죽은 프로세스를 고아로 지어내지 않고 marker를 정리(D22)
             let _ = tokio::fs::remove_file(&entry_path).await;
+            continue;
+        }
+        if record.owner_pid.is_some_and(|owner| {
+            owner != std::process::id() && crate::services::process::pid_is_alive(owner)
+        }) {
+            continue;
+        }
+        if let Some(expected) = record.start_time.filter(|_| leader_alive) {
+            let actual_start_time = tokio::task::spawn_blocking(move || {
+                crate::services::process::process_start_time(pid)
+            })
+            .await
+            .map_err(|e| format!("Cannot inspect MLX process {pid}: {e}"))?;
+            if actual_start_time != Some(expected) {
+                unreadable.push(UnreadableMarker {
+                    path: entry_path.display().to_string(),
+                    error: format!(
+                        "Process {pid} start time differs from marker; refusing stale PID identity"
+                    ),
+                });
+                continue;
+            }
+        }
+        let verification = if leader_alive {
+            inspect_mlx_process(pid).await
+        } else {
+            inspect_surviving_group(pid, record.start_time).await
+        };
+        match verification {
+            CmdlineVerification::Mlx(cmdline) => {
+                orphans.push(OrphanedProcessInfo {
+                    pid,
+                    kind: kind.to_string(),
+                    cmdline,
+                    verified: true,
+                    start_time: record.start_time,
+                });
+            }
+            CmdlineVerification::NotMlx => {
+                // PID가 재사용되어 다른 프로세스가 실행 중이므로 marker를 정리하고 목록에서 제외(D22)
+                let _ = tokio::fs::remove_file(&entry_path).await;
+            }
+            CmdlineVerification::Unverifiable => {
+                orphans.push(OrphanedProcessInfo {
+                    pid,
+                    kind: kind.to_string(),
+                    cmdline: "확인 불가".to_string(),
+                    verified: false,
+                    start_time: record.start_time,
+                });
+            }
         }
     }
 
@@ -427,6 +441,24 @@ pub async fn scan_orphaned_mlx_processes(
         orphans,
         unreadable,
     })
+}
+
+/// The first MLX process left in a group whose leader is gone. No such member proves nothing
+/// about the others, so the answer is then "unverifiable", never "not MLX".
+async fn inspect_surviving_group(pgid: u32, leader_start: Option<u64>) -> CmdlineVerification {
+    let members = tokio::task::spawn_blocking(move || {
+        crate::services::process::process_group_members(pgid).unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+    for (member, start) in members {
+        if leader_start.is_none_or(|leader| start >= leader) {
+            if let CmdlineVerification::Mlx(cmdline) = inspect_mlx_process(member).await {
+                return CmdlineVerification::Mlx(cmdline);
+            }
+        }
+    }
+    CmdlineVerification::Unverifiable
 }
 
 /// Interpreter flags that take no value and do not change *what* runs, accepted before

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
 use crate::commands::mlx::MlxState;
-use crate::services::process::external_command;
+use crate::services::process::{child_state, external_command, ChildState};
 
 /// 가드레일 제어 및 복구 이벤트 (#13).
 /// `record_guardrail_event`를 거치는 전환만 correlation_id를 받는다. 현재 그 경로는
@@ -359,12 +359,19 @@ pub async fn set_guardrail_config(
 /// SIGSTOP을 보내고도 `Ok(())`가 돌아와 호출부가 상태를 `paused_*`로 바꿨다 — 존재하지
 /// 않는 프로세스를 화면이 "일시정지됨"으로 표시하는 상태 날조다(D22). `map_err`는
 /// spawn_blocking의 JoinError만 잡을 뿐 kill 실패와는 무관하다.
-fn signal_pid(pid: u32, sig: i32) -> Result<(), String> {
+pub(crate) fn signal_pid(pid: u32, sig: i32) -> Result<(), String> {
     // `kill(0, sig)`는 **호출자 자신의 프로세스 그룹**으로 간다 — pid가 0이면 앱이 스스로
     // SIGSTOP을 맞고 얼어붙는다. 정상 경로에서 0이 올 수는 없지만, 대가가 앱 정지라
     // 값이 싸다.
     if pid == 0 {
         return Err("refusing to signal pid 0 — that targets this app's own process group".into());
+    }
+    // D68: after the wrapper exits its group may hold only a process nobody verified, and
+    // once it is reaped the number may belong to someone else.
+    if !matches!(child_state(pid), ChildState::Running) {
+        return Err(format!(
+            "failed to send signal {sig} to process group {pid}: its leader has exited"
+        ));
     }
     // kill(2) does not block, so it may run under the training slot lock (D68).
     if unsafe { libc::kill(-(pid as i32), sig) } == 0 {

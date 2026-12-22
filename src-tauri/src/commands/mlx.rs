@@ -14,6 +14,8 @@ use crate::services::artifact_manifest::{write_manifest, ManifestContext};
 
 #[cfg(test)]
 mod stop_tests;
+#[cfg(test)]
+mod survivor_tests;
 mod training_dataset;
 mod training_staging;
 #[allow(unused_imports)]
@@ -23,7 +25,7 @@ pub use crate::services::mlx_lifecycle::{
 use crate::services::ports;
 #[cfg(test)]
 use crate::services::process::resolve_cli_path;
-use crate::services::process::{augmented_path, resolve_bundled_resource};
+use crate::services::process::{augmented_path, child_state, resolve_bundled_resource, ChildState};
 use crate::services::python_env;
 pub use training_dataset::{create_sample_training_dataset, inspect_training_dataset};
 pub use training_staging::{list_adapter_resume_sources, list_adapter_staging};
@@ -183,8 +185,9 @@ pub struct MlxState {
     pub training: Mutex<Option<TrainingStatus>>,
     // Per-child stop intent survives a killed slot being replaced by the next run.
     training_stop: Mutex<Option<(u32, Arc<AtomicBool>)>>,
-    /// D68: (pid, recorded start time) of the current training child, for Stop's identity check.
-    training_start_time: Mutex<Option<(u32, u64)>>,
+    /// D68: held by whoever is ending the training group (Stop, or the reader when the
+    /// wrapper exited first), so two never signal it at once.
+    training_termination: tokio::sync::Mutex<()>,
     pub serving: Mutex<Option<ServingStatus>>,
     pub last_serving_error: Mutex<Option<String>>,
     pub training_needs_reverification: AtomicBool,
@@ -1015,7 +1018,7 @@ async fn collect_stderr_with(
 /// 머문다 — 존재하지 않는 프로세스를 멈춰 있는 것으로 표시하는 상태 날조다(D22).
 /// `paused_*`는 아직 결말이 나지 않은 상태이므로 종료를 기록해야 한다.
 ///
-/// 반대로 `killed`는 보호해야 한다. 중지가 종료를 확인하고 먼저 `killed`를 쓸 수 있으므로
+/// 반대로 `killed`는 보호해야 한다. 중지가 그룹이 비었음을 확인하고 먼저 `killed`를 쓸 수 있으므로
 /// (D68), 그 뒤 도착하는 비정상 종료 코드가 사용자의 의도적 중지를 "오류"로 덮어쓰면 안 된다.
 /// `stopping`은 비종료이므로 reader가 결말을 기록한다.
 ///
@@ -1037,17 +1040,22 @@ async fn run_training_reader(
         .stderr
         .take()
         .map(|err| tokio::spawn(collect_stderr(err)));
-    let report = if let Some(out) = child.stdout.take() {
-        read_stdout_lines(app.clone(), pid, out, &mut attempt).await
-    } else {
-        training_staging::CompletionReport::default()
+    let stdout = child.stdout.take();
+    let read = async {
+        match stdout {
+            Some(out) => read_stdout_lines(app.clone(), pid, out, &mut attempt).await,
+            None => training_staging::CompletionReport::default(),
+        }
     };
+    // Together: a survivor holding the pipes would otherwise keep the reader from ending it.
+    let state = app.state::<MlxState>();
+    let (report, exit) = tokio::join!(read, training_staging::wait_for_group_end(&state, pid));
     let stderr_text = if let Some(t) = stderr_task {
         t.await.unwrap_or_default()
     } else {
         String::new()
     };
-    let exit = child.wait().await;
+    // Only now: the marker is how the orphan scan finds a survivor after an app crash.
     if let Ok(home) = home_dir() {
         crate::services::mlx_lifecycle::remove_pid_marker(&home, "training", pid).await;
     }
@@ -1068,6 +1076,9 @@ async fn run_training_reader(
         )
     })
     .await;
+    // Reaped only after the outcome is published: until then the wrapper's pid and group id
+    // cannot be reused, so every signal to an unfinished run reaches that run (D68).
+    let _ = child.wait().await;
     training_staging::settle(&app, pid, result).await;
 }
 
@@ -1248,11 +1259,6 @@ pub async fn run_mlx_finetune(
                 let mut guard = state.training.lock().map_err(|e| e.to_string())?;
                 *state.training_stop.lock().map_err(|e| e.to_string())? =
                     Some((pid, stopped.clone()));
-                *state
-                    .training_start_time
-                    .lock()
-                    .map_err(|e| e.to_string())? =
-                    attempt.record().start_time.map(|start| (pid, start));
                 *guard = Some(TrainingStatus {
                     pid,
                     status: "running".into(),
@@ -1283,9 +1289,9 @@ pub async fn run_mlx_finetune(
                 // Missing process identity cannot grant group-signal authority. A known
                 // marker identity is rechecked by terminate_pid; otherwise keep tracking
                 // the child until exit and refuse promotion, rather than guessing a PID.
-                // The reader is spawned below; an exited, still unreaped leader counts
-                // as gone (D68), so this does not wait for it.
+                // Whatever survives is left to the reader spawned below (D68).
                 if let Some(start_time) = attempt.record().start_time {
+                    let _one = state.training_termination.lock().await;
                     let _ = terminate_pid(pid, true, Some(start_time)).await;
                 }
             }
@@ -1473,55 +1479,21 @@ fn marker_start_time_matches(expected: Option<u64>, actual: Option<u64>) -> bool
     expected.is_some() && expected == actual
 }
 
-/// SIGTERM 전송 후 대상이 끝날 때까지 최대 `SIGTERM_GRACE`를 폴링하며 기다리고, 남아 있는 대상은
-/// 명령줄을 다시 검증한 뒤 SIGKILL 한다.
-/// `use_process_group`이면 시그널을 `-pid`(프로세스 그룹)로 보낸다 — 학습 래퍼는
-/// `.process_group(0)`으로 기동되어 자신이 그룹 리더이므로, 그룹으로 보내야 내부에서
-/// `subprocess.Popen`으로 띄운 `mlx_lm` 학습 자식까지 함께 종료된다(D17). 서빙 프로세스는
-/// 새 그룹 없이 앱과 그룹을 공유하므로 단일 pid로 보낸다.
-///
-/// PID가 0이면 앱 자신의 프로세스 그룹에 시그널이 전송되는 것을 방지하기 위해 아무것도 하지 않고 즉시 반환한다.
+/// 그룹(음수)은 비어 있지 않으면, 단일 pid는 존재하면 살아 있다. 종료됐지만 회수되지 않은
+/// 우리 자식은 `kill`에 계속 응답하므로 따로 걸러낸다(D68).
 fn signal_target_is_alive(target: i32) -> bool {
-    let result = unsafe { libc::kill(target, 0) };
-    let denied = std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-    // D68: an exited child of ours still answers until it is reaped (a single pid with
-    // success, a group holding only zombies with EPERM). It is gone; do not wait for the
-    // reader, which may be busy hashing a checkpoint.
-    if own_child_exited(target.unsigned_abs()) == Some(true) {
-        return target < 0 && result == 0;
+    let pid = target.unsigned_abs();
+    if target < 0 {
+        return !services::process::process_group_is_empty(pid);
     }
-    result == 0 || denied
+    services::process::pid_is_alive(pid) && !matches!(child_state(pid), ChildState::Exited(_))
 }
 
-/// `Some(exited)` while `pid` is our unreaped child (so the pid cannot have been reused);
-/// `None` otherwise. WNOWAIT leaves the exit status for the reader.
-fn own_child_exited(pid: u32) -> Option<bool> {
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    let result = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
-    (result == 0).then_some(info.si_pid != 0)
-}
-
-/// D68: Stop signals a training run only while its leader is our unreaped child, carries the
-/// recorded start time (when one was recorded) and its group still has a live process.
-/// Anything else means the run has finished: nothing is signaled. Cost: a trainer that
-/// outlived an already reaped leader is not signaled (the reader reaps only after the
-/// output pipes close).
-fn training_run_finished(pid: u32, recorded_start: Option<u64>) -> bool {
-    own_child_exited(pid).is_none()
-        || matches!(
-            (recorded_start, services::process::process_start_time(pid)),
-            (Some(recorded), Some(current)) if recorded != current
-        )
-        || !signal_target_is_alive(-(pid as i32))
-}
-
-/// A marker or recorded start time that the process no longer matches. An unreadable one
-/// (an exited leader) is accepted only for our own unreaped child.
-fn start_time_refuses(pid: u32, expected: Option<u64>, actual: Option<u64>) -> bool {
-    expected.is_some()
-        && !marker_start_time_matches(expected, actual)
-        && !(actual.is_none() && own_child_exited(pid).is_some())
+/// D68: nothing of the run is left to stop. A leader that is not our unreaped child gives no
+/// authority over its pid either (the reader reaps it only after publishing the outcome).
+fn training_run_finished(pid: u32) -> bool {
+    matches!(child_state(pid), ChildState::NotOurs)
+        || services::process::process_group_is_empty(pid)
 }
 
 /// SIGTERM 후 그룹 리더만 먼저 사라진 경우에도, 살아 있는 PGID는 같은 그룹의 자식을
@@ -1556,8 +1528,8 @@ async fn surviving_training_group_witness(pid: u32, members: &[(u32, u64)]) -> O
 /// identity re-verification) runs. Polled, so a prompt exit does not wait it out.
 const SIGTERM_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 const SIGTERM_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
-/// An exited leader counts as alive until its parent reaps it; a refusal waits this long
-/// for that before concluding the target is still there.
+/// A process that is not our child counts as alive until its parent reaps it; a refusal
+/// waits this long for that before concluding the target is still there.
 const REAP_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// D68: the target of a stop no longer exists. A different start time on the same pid means
@@ -1720,16 +1692,25 @@ where
     if !signal_target_is_alive(target) {
         return Ok(());
     }
+    // A target that ended while it was being checked needs no refusal.
+    let refuse = |message: String| {
+        if signal_target_is_alive(target) {
+            Err(message)
+        } else {
+            Ok(())
+        }
+    };
+    let start = tokio::task::spawn_blocking(move || services::process::process_start_time(pid))
+        .await
+        .map_err(|e| format!("Failed to inspect process {pid}: {e}"))?;
+    // D68: only the group is left of a run whose leader exited; it is judged by its members.
+    let leader_gone =
+        target < 0 && start.is_none() && !matches!(child_state(pid), ChildState::Running);
     if expected_start_time.is_some()
-        && start_time_refuses(
-            pid,
-            expected_start_time,
-            tokio::task::spawn_blocking(move || services::process::process_start_time(pid))
-                .await
-                .map_err(|e| format!("Failed to inspect process {pid}: {e}"))?,
-        )
+        && !leader_gone
+        && !marker_start_time_matches(expected_start_time, start)
     {
-        return Err(format!(
+        return refuse(format!(
             "Refusing to signal process {pid}: process start time differs from its marker."
         ));
     }
@@ -1746,12 +1727,25 @@ where
     } else {
         Vec::new()
     };
+    if leader_gone {
+        // A marker's members cannot be older than the leader it recorded.
+        let ours: Vec<_> = members
+            .iter()
+            .copied()
+            .filter(|(_, start)| expected_start_time.is_none_or(|leader| *start >= leader))
+            .collect();
+        if surviving_training_group_witness(pid, &ours).await.is_none() {
+            return refuse(format!(
+                "The training wrapper {pid} exited, but a process it started is still running and could not be verified as MLX, so it was not signaled."
+            ));
+        }
+    }
     let before_sigterm = seams.before_sigterm;
     let (target_survives, observed_start) =
         tokio::task::spawn_blocking(move || -> Result<(bool, Option<u64>), String> {
             if expected_start_time.is_some()
-                && start_time_refuses(
-                    pid,
+                && !leader_gone
+                && !marker_start_time_matches(
                     expected_start_time,
                     services::process::process_start_time(pid),
                 )
@@ -1765,14 +1759,13 @@ where
             if let Some(seam) = before_sigterm {
                 seam();
             }
-            // EPERM on our own child's group means it has exited: wait for it like any other
-            // target instead of failing at once (D68).
-            let mut denied = None;
             if unsafe { libc::kill(target, libc::SIGTERM) } != 0 {
                 let error = std::io::Error::last_os_error();
                 match error.raw_os_error() {
                     Some(libc::ESRCH) => return Ok((false, observed_start)),
-                    Some(libc::EPERM) => denied = Some(error),
+                    // Only zombies are left (D68): the poll below sees an empty group. A
+                    // real denial leaves the target alive and fails at SIGKILL.
+                    Some(libc::EPERM) => {}
                     _ => return Err(format!("Failed to SIGTERM process {pid}: {error}")),
                 }
             } else {
@@ -1796,9 +1789,6 @@ where
                     return Ok((false, observed_start));
                 }
                 if std::time::Instant::now() >= deadline {
-                    if let Some(error) = &denied {
-                        return Err(format!("Failed to SIGTERM process {pid}: {error}"));
-                    }
                     return Ok((true, observed_start));
                 }
                 std::thread::sleep(SIGTERM_POLL_INTERVAL);
@@ -1985,14 +1975,8 @@ async fn kill_tracked_mlx_process(state: &MlxState, pid: u32) -> Result<bool, St
     };
 
     if is_training {
-        let recorded_start = state
-            .training_start_time
-            .lock()
-            .map_err(|e| e.to_string())?
-            .filter(|(run, _)| *run == pid)
-            .map(|(_, start)| start);
-        let terminate = terminate_pid_reporting(pid, true, recorded_start);
-        let finished = || training_run_finished(pid, recorded_start);
+        let terminate = terminate_pid_reporting(pid, true, None);
+        let finished = || training_run_finished(pid);
         return training_staging::stop(state, pid, finished, terminate).await;
     }
     terminate_pid(pid, false, None).await?;
@@ -3908,10 +3892,10 @@ mod tests {
     fn last_known_good_serving_fails_closed_when_mutex_poisoned() {
         let state = std::sync::Arc::new(MlxState::default());
         let clone = state.clone();
-        let _ = std::panic::catch_unwind(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _lock = clone.last_known_good_serving.lock().unwrap();
             panic!("force poison");
-        });
+        }));
         assert!(get_last_known_good_serving_inner(&state).is_err());
         assert!(revert_config_or_error(&state, &dummy_serving_status(0)).is_err());
     }

@@ -91,7 +91,7 @@ fn killed_zero_exit_with_done_stays_killed() {
         .unwrap()
         .1
         .clone();
-    request_stop(&state, 42).unwrap();
+    request_stop(&state, 42, || false).unwrap();
     finalize(&state, &mut attempt, &stopped, outcome).unwrap();
     assert_failed(&state, &attempt, AttemptState::Killed);
 }
@@ -109,7 +109,7 @@ fn killed_attempt_survives_slot_replacement() {
         .unwrap()
         .1
         .clone();
-    request_stop(&state, 42).unwrap();
+    request_stop(&state, 42, || false).unwrap();
     *state.training.lock().unwrap() = Some(TrainingStatus {
         pid: 99,
         ..training()
@@ -169,7 +169,7 @@ fn reused_pid_does_not_overwrite_next_attempt() {
     let (state, mut attempt) = ready(&home);
     let outcome = done(&attempt, 0);
     let stopped = active_stop(&state);
-    request_stop(&state, 42).unwrap();
+    request_stop(&state, 42, || false).unwrap();
     *state.training.lock().unwrap() = Some(TrainingStatus {
         total_iters: 777,
         ..training()
@@ -240,7 +240,7 @@ fn killed_attempt_that_never_started_ends_failed_not_created() {
     let mut outcome = done(&attempt, 0);
     outcome.setup_error = Some("mark_running failed".into());
     let stopped = active_stop(&state);
-    request_stop(&state, 42).unwrap();
+    request_stop(&state, 42, || false).unwrap();
     finalize(&state, &mut attempt, &stopped, outcome).unwrap();
     assert_eq!(persisted(&attempt), AttemptState::Failed);
     assert_eq!(
@@ -315,7 +315,7 @@ fn user_stop_signal_is_not_a_crash_but_still_reconciles_mlflow() {
         .unwrap()
         .mlflow_run_id = Some("run-1".into());
     let stopped = active_stop(&state);
-    request_stop(&state, 42).unwrap();
+    request_stop(&state, 42, || false).unwrap();
     let mut outcome = done(&attempt, 0);
     outcome.report = CompletionReport::default();
     outcome.exit = Ok(ExitStatus::from_raw(15));

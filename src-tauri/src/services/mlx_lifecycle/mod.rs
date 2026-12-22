@@ -109,7 +109,8 @@ pub async fn terminate_orphaned_mlx_process(
     let orphan = orphan_termination_candidate(&scan, &tracked_pids, pid).ok_or_else(|| {
         format!("Process {pid} is no longer an orphaned MLX process and was not terminated.")
     })?;
-    if !matches!(inspect_mlx_process(pid).await, CmdlineVerification::Mlx(_)) {
+    // The scan above just checked the command line: the leader's, or a survivor's (D68).
+    if !orphan.verified {
         return Err(format!(
             "Process {pid} is no longer an orphaned MLX process and was not terminated."
         ));

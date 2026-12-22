@@ -7,14 +7,14 @@ use super::*;
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// A process-group leader running a script whose argv the MLX classifier accepts.
-struct Run {
+pub(super) struct Run {
     child: std::process::Child,
-    root: std::path::PathBuf,
+    pub(super) root: std::path::PathBuf,
 }
 
 impl Run {
     /// `body` runs after `ready` is defined; it must call `ready()` once set up.
-    fn start(body: &str) -> Self {
+    pub(super) fn start(body: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "kubemetal-d68-wiring-{}-{}",
             std::process::id(),
@@ -44,7 +44,7 @@ impl Run {
         Self { child, root }
     }
 
-    fn sleeping() -> Self {
+    pub(super) fn sleeping() -> Self {
         Self::start("ready()\ntime.sleep(30)")
     }
 
@@ -52,18 +52,24 @@ impl Run {
         Self::start("signal.signal(signal.SIGTERM,signal.SIG_IGN)\nready()\ntime.sleep(30)")
     }
 
-    fn pid(&self) -> u32 {
+    pub(super) fn pid(&self) -> u32 {
         self.child.id()
     }
 
-    fn running(&mut self) -> bool {
+    pub(super) fn running(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()
     }
 
+    pub(super) fn wait(&mut self) -> std::process::ExitStatus {
+        self.child.wait().unwrap()
+    }
+
     /// Kills without reaping: what the app sees while the reader has not waited yet.
-    fn exit_unreaped(&self) {
+    pub(super) fn exit_unreaped(&self) {
         unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        while matches!(child_state(self.pid()), ChildState::Running) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 
@@ -75,7 +81,7 @@ impl Drop for Run {
     }
 }
 
-fn tracking(pid: u32, recorded_start: Option<u64>) -> MlxState {
+pub(super) fn tracking(pid: u32) -> MlxState {
     let state = MlxState::default();
     *state.training.lock().unwrap() = Some(TrainingStatus {
         pid,
@@ -90,11 +96,10 @@ fn tracking(pid: u32, recorded_start: Option<u64>) -> MlxState {
         stop_error: None,
     });
     *state.training_stop.lock().unwrap() = Some((pid, Arc::new(AtomicBool::new(false))));
-    *state.training_start_time.lock().unwrap() = recorded_start.map(|start| (pid, start));
     state
 }
 
-fn status(state: &MlxState) -> String {
+pub(super) fn status(state: &MlxState) -> String {
     state
         .training
         .lock()
@@ -105,12 +110,12 @@ fn status(state: &MlxState) -> String {
         .clone()
 }
 
-fn intent(state: &MlxState) -> bool {
+pub(super) fn intent(state: &MlxState) -> bool {
     let stop = state.training_stop.lock().unwrap();
     stop.as_ref().unwrap().1.load(Ordering::SeqCst)
 }
 
-fn config() -> FineTuneConfig {
+pub(super) fn config() -> FineTuneConfig {
     serde_json::from_value(serde_json::json!({
         "model_path": "m", "data_path": "d", "iters": 1, "batch_size": 1,
         "learning_rate": 0.1, "adapter_name": "next"
@@ -122,7 +127,7 @@ fn config() -> FineTuneConfig {
 async fn the_kill_command_path_goes_through_the_stop_state_machine() {
     let run = Run::sleeping();
     let pid = run.pid();
-    let state = tracking(pid, services::process::process_start_time(pid));
+    let state = tracking(pid);
     assert_eq!(kill_tracked_mlx_process(&state, pid).await, Ok(true));
     assert_eq!(status(&state), "killed");
     assert!(
@@ -137,28 +142,17 @@ async fn the_kill_command_path_goes_through_the_stop_state_machine() {
 async fn a_run_that_already_exited_is_reported_finished_and_left_alone() {
     let run = Run::sleeping();
     let pid = run.pid();
-    let state = tracking(pid, services::process::process_start_time(pid));
+    let state = tracking(pid);
     run.exit_unreaped();
     assert_eq!(kill_tracked_mlx_process(&state, pid).await, Ok(false));
     assert_eq!(status(&state), "running");
     assert!(!intent(&state));
 }
 
-#[tokio::test]
-async fn a_child_with_another_start_time_is_not_signaled() {
-    let mut run = Run::sleeping();
-    let pid = run.pid();
-    let start = services::process::process_start_time(pid).unwrap();
-    let state = tracking(pid, Some(start - 1000));
-    assert_eq!(kill_tracked_mlx_process(&state, pid).await, Ok(false));
-    assert!(run.running(), "a process the run does not own was signaled");
-}
-
-/// A pid reused after the reader reaped the trainer: not our child, never signaled,
-/// with or without a recorded start time.
+/// A pid reused after the reader reaped the wrapper: not our child, never signaled.
 #[tokio::test]
 async fn a_process_that_is_not_our_child_is_not_signaled() {
-    for (own_group, recorded) in [(true, false), (false, false), (true, true), (false, true)] {
+    for own_group in [true, false] {
         // The helper exits at once, so the sleep is reparented away from this test.
         let spawn = format!(
             "import subprocess\np=subprocess.Popen(['/bin/sleep','30'],\
@@ -174,22 +168,19 @@ async fn a_process_that_is_not_our_child_is_not_signaled() {
             .parse()
             .unwrap();
         let start = services::process::process_start_time(pid).unwrap();
-        let state = tracking(pid, recorded.then_some(start - 1000));
+        let state = tracking(pid);
         let result = kill_tracked_mlx_process(&state, pid).await;
         std::thread::sleep(std::time::Duration::from_millis(100));
         let alive = services::process::process_start_time(pid) == Some(start);
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-        assert!(
-            alive,
-            "signaled a foreign process: group={own_group} recorded={recorded}"
-        );
-        assert_eq!(result, Ok(false), "group={own_group} recorded={recorded}");
+        assert!(alive, "signaled a foreign process: group={own_group}");
+        assert_eq!(result, Ok(false), "group={own_group}");
     }
 }
 
 #[tokio::test]
 async fn start_is_refused_while_stopping_and_after_a_failed_stop() {
-    let state = tracking(4242, None);
+    let state = tracking(4242);
     training_staging::stop(&state, 4242, || false, async {
         assert!(claim_training_slot(&state, &config()).is_err());
         Err(StopFailure {

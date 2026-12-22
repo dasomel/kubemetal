@@ -125,9 +125,7 @@ async fn a_run_that_exits_after_a_failed_stop_ends_killed_on_retry() {
     stop(&state, 42, || false, async { failure(true) })
         .await
         .unwrap_err();
-    let stopped_something = stop(&state, 42, || true, async { panic!("signaled") })
-        .await
-        .unwrap();
+    let stopped_something = stop(&state, 42, || true, async { Ok(()) }).await.unwrap();
     assert!(stopped_something);
     assert_eq!(status(&state), "killed");
 }
@@ -203,5 +201,22 @@ async fn a_stopped_run_is_still_reconciled_by_the_reader() {
     let result = finalize(&state, &mut attempt, &stopped, outcome).unwrap();
     assert_eq!(result.reconciliation.unwrap().run_id, "run-1");
     assert!(result.exit_event.is_none());
+    assert_failed(&state, &attempt, AttemptState::Killed);
+}
+
+/// Whether a stop reaches the run is decided at one moment, under the slot lock: a run that
+/// exits right after it was accepted is still "killed", not promoted.
+#[tokio::test]
+async fn the_stop_is_accepted_or_not_while_the_slot_is_locked() {
+    let home = TempHome::new();
+    let (state, mut attempt) = ready(&home);
+    let stopped = active_stop(&state);
+    let finished = || {
+        assert!(state.training.try_lock().is_err(), "slot not locked");
+        false
+    };
+    stop(&state, 42, finished, async { Ok(()) }).await.unwrap();
+    let outcome = done(&attempt, 0);
+    finalize(&state, &mut attempt, &stopped, outcome).unwrap();
     assert_failed(&state, &attempt, AttemptState::Killed);
 }

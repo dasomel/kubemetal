@@ -177,6 +177,61 @@ pub fn pid_is_alive(pid: u32) -> bool {
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+/// What the kernel says about `pid` as a child of this app. Until it is reaped a child keeps
+/// its pid and group id, so neither can belong to another process.
+#[derive(Debug)]
+pub(crate) enum ChildState {
+    Running,
+    /// Exited but not reaped; the status stays available to `wait`.
+    Exited(std::process::ExitStatus),
+    /// Reaped, or never a child of this app.
+    NotOurs,
+}
+
+pub(crate) fn child_state(pid: u32) -> ChildState {
+    use std::os::unix::process::ExitStatusExt;
+    // <sys/signal.h>; the libc crate does not export them for macOS.
+    const CLD_EXITED: i32 = 1;
+    const CLD_KILLED: i32 = 2;
+    const CLD_DUMPED: i32 = 3;
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) } != 0 {
+        return ChildState::NotOurs;
+    }
+    // macOS also reports a SIGSTOPped child here (si_code 5, measured), despite WEXITED.
+    match info.si_code {
+        CLD_EXITED => ChildState::Exited(ExitStatusExt::from_raw((info.si_status & 0xff) << 8)),
+        CLD_KILLED | CLD_DUMPED => ChildState::Exited(ExitStatusExt::from_raw(info.si_status)),
+        _ => ChildState::Running,
+    }
+}
+
+/// D68: whether no process of group `pgid` is alive. Zombies do not count; stopped processes
+/// do. Only the caller can know that the group id is still the one it means.
+pub(crate) fn process_group_is_empty(pgid: u32) -> bool {
+    // kill(-1) and kill(0) address other processes than a group of that number.
+    if pgid <= 1 || pgid > i32::MAX as u32 {
+        return true;
+    }
+    let group = pgid as i32;
+    if unsafe { libc::kill(-group, 0) } == 0 {
+        return false;
+    }
+    if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return true;
+    }
+    // EPERM: only zombies are left, or members this user may not signal. getpgid fails for
+    // a zombie (measured), so a member that still answers is alive.
+    let mut pids = [0i32; 1024];
+    let size = std::mem::size_of_val(&pids) as i32;
+    let count = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), size) };
+    count >= 0
+        && !pids[..(count as usize).min(pids.len())]
+            .iter()
+            .any(|pid| unsafe { libc::getpgid(*pid) } == group)
+}
+
 /// Returns sysinfo's process start time (Unix seconds) for PID identity checks.
 pub fn process_start_time(pid: u32) -> Option<u64> {
     if pid == 0 || pid > i32::MAX as u32 {
