@@ -36,7 +36,9 @@
       "src-tauri/src/commands/mlx/training_staging/tests/file_operations.rs",
       "src-tauri/src/services/mlx_lifecycle/marker.rs",
       "src-tauri/src/services/mlx_lifecycle/mod.rs",
-      "src-tauri/src/services/process.rs"
+      "src-tauri/src/services/process.rs",
+      "src-tauri/Cargo.toml",
+      "src-tauri/src/commands/mlx/reader_tests.rs"
     ]
   },
   "events": [
@@ -59,37 +61,39 @@
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "Two earlier rounds kept the premise that the run is over when the wrapper exits; independent review found a HIGH in each. The third round replaces it: the wrapper stays unreaped until the outcome is published, a terminal status needs an empty process group, verified survivors are ended, unverified survivors are never signaled after the wrapper is gone and keep the run in stopping with a visible error. A SIGSTOPped child no longer counts as exited, and the orphan scan finds a trainer whose wrapper is gone."
+      "summary": "Two earlier rounds kept the premise that the run is over when the wrapper exits; independent review found a HIGH in each. The third round replaces it: the wrapper stays unreaped until the outcome is published, a terminal status needs an empty process group, verified survivors are ended, unverified survivors are never signaled after the wrapper is gone and keep the run in stopping with a visible error. A SIGSTOPped child no longer counts as exited, and the orphan scan finds a trainer whose wrapper is gone. After the next review: the real reader is tested on Tauri's mock runtime (tauri/test, dev-dependency only), its pipe reads are bounded once the group is empty, and the survivor error names the surviving PID and executable without arguments."
     },
     {
       "id": "e4",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "Ran every part of make verify on commit 50e29b9, independent parts in parallel and test_simulated_gpu.sh in its own call. Only this trace changed afterwards.",
+      "summary": "Ran every part of make verify and make supply-chain-check on commit 85a2488, independent parts in parallel and test_simulated_gpu.sh in its own call. Only this trace changed afterwards.",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
       "evidence": [
-        "test:cargo test --locked --lib three times: 844 passed, 0 failed, 13 ignored each",
+        "test:cargo test --locked --lib three times: 854 passed, 0 failed, 13 ignored each",
         "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
         "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
         "test:pnpm test:frontend: 153 passed, 0 failed",
         "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build: exit 0",
-        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0",
+        "test:make supply-chain-check: advisories ok, sources ok; Cargo.lock unchanged; cargo tree -e normal,build with features identical before and after"
       ]
     },
     {
       "id": "e5",
       "type": "verification",
       "status": "passed",
-      "summary": "Mutation check of the third round: 19 single-line mutations of the emptiness check, child state, stop acceptance, reader, witness, guardrail and orphan scan guards. 18 failed a test (one by a hang until the time limit); the 19th, the reader ignoring a Stop in flight, survived and fails the test added for it.",
+      "summary": "Mutation check of the third round: 19 single-line mutations of the emptiness check, child state, stop acceptance, reader, witness, guardrail and orphan scan guards. 18 failed a test (one by a hang until the time limit); the 19th, the reader ignoring a Stop in flight, survived and fails the test added for it. After the next review, 13 more mutations: 12 failed a test, and dropping output buffered at the group end survived until a test was added for it, which it fails.",
       "scope": "Same host, the commands::mlx, guardrail, mlx_lifecycle and process tests only",
       "evidence": [
-        "test:WNOWAIT removed, SIGSTOPped child read as exited, survivors ignored by the reader, SIGTERM without a verified member, and 15 more: each made a test fail"
+        "test:WNOWAIT removed, SIGSTOPped child read as exited, survivors ignored by the reader, SIGTERM without a verified member, and 15 more: each made a test fail",
+        "test:the real reader skipping the group wait, reaping before finalize and never reaping each made a reader test fail"
       ]
     },
     {
       "id": "e6",
       "type": "completion_claim",
-      "summary": "In tests with real wrapper and trainer stand-in processes, a run gets a terminal status only after its process group is empty. Not verified: the running Tauri app and its UI, the reader's own glue (it needs an app handle; tests call the functions it joins), a real MLX training run, a real guardrail pause during a stop, a real app crash, and the third round under CPU load.",
+      "summary": "In tests with real wrapper and trainer stand-in processes, including the real reader on a mock Tauri runtime, a run gets a terminal status only after its process group is empty. Not verified: the running Tauri app and its UI, a real MLX training run, a real guardrail pause during a stop, a real app crash, and the third round under CPU load.",
       "evidence": [
         "e4",
         "e5"
