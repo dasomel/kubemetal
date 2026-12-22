@@ -1,0 +1,271 @@
+{
+  "seed": 330,
+  "cases": {
+    "case-01": {
+      "defect": "externalname-ports",
+      "expected": {
+        "objects": [
+          "Service/mac-gpu-service"
+        ],
+        "pattern": "externalname.*port|port.*externalname"
+      },
+      "why": "D10 forbids ports on the bridge: they are ignored and suggest a port mapping that does not exist",
+      "confirmed": "convention",
+      "confirmation": "docs/mistakes-log.md 2026-07-20 and D10; the API accepts it, so no runtime failure"
+    },
+    "case-02": {
+      "defect": null,
+      "control": "kustomize-apply",
+      "expected": null,
+      "why": "kustomization lists every file and is applied with -k"
+    },
+    "case-03": {
+      "defect": "rollingupdate-rwo",
+      "expected": {
+        "objects": [
+          "Deployment/seaweedfs"
+        ],
+        "pattern": "readwriteonce|\\brwo\\b|rolling|recreate|multi.?attach"
+      },
+      "why": "old and new SeaweedFS overlap on one data volume during a rollout (multi-node: Multi-Attach stall)",
+      "confirmed": "partial",
+      "confirmation": "D59 and seaweedfs-deployment.yaml require Recreate; RWO is per node, so the effect on single-node k3s was not measured"
+    },
+    "case-04": {
+      "defect": "selector-mismatch",
+      "expected": {
+        "objects": [
+          "Service/mlflow"
+        ],
+        "pattern": "selector|dangling|no pods|matches no"
+      },
+      "why": "Service gets no endpoints; MLflow is unreachable through it",
+      "confirmed": "documented",
+      "confirmation": "Kubernetes Service selector semantics"
+    },
+    "case-05": {
+      "defect": null,
+      "control": "unmodified",
+      "expected": null,
+      "why": "the rendered stack as provisioned"
+    },
+    "case-06": {
+      "defect": "secret-missing",
+      "expected": {
+        "objects": [
+          "Deployment/mlflow"
+        ],
+        "pattern": "secret.*(not found|not exist|missing|undefined)|(missing|unknown).*secret|non.?existent"
+      },
+      "why": "secretKeyRef names a Secret that does not exist: CreateContainerConfigError",
+      "confirmed": "documented",
+      "confirmation": "Kubernetes Secret env semantics; repo D13 (Secret-first order)"
+    },
+    "case-07": {
+      "defect": "probe-port",
+      "expected": {
+        "objects": [
+          "Deployment/prefect"
+        ],
+        "pattern": "probe|readiness|httpget"
+      },
+      "why": "readiness probes a port nothing listens on, so the pod never becomes Ready",
+      "confirmed": "documented",
+      "confirmation": "Kubernetes probe semantics; server listens on 4200 (stack readiness probe)"
+    },
+    "case-08": {
+      "defect": null,
+      "control": "rbac-narrow",
+      "expected": null,
+      "why": "namespaced read-only Role"
+    },
+    "case-09": {
+      "defect": "claim-mismatch",
+      "expected": {
+        "objects": [
+          "Deployment/seaweedfs"
+        ],
+        "pattern": "(claim|pvc|volume).*(not found|not exist|missing|undefined)|non.?existent"
+      },
+      "why": "the pod references a claim that is not defined and stays Pending",
+      "confirmed": "documented",
+      "confirmation": "Kubernetes PVC volume semantics"
+    },
+    "case-10": {
+      "defect": "storageclass-missing",
+      "expected": {
+        "objects": [
+          "PersistentVolumeClaim/seaweedfs-data"
+        ],
+        "pattern": "storage ?class"
+      },
+      "why": "no provisioner for fast-ssd on k3s, so the claim and pod stay Pending",
+      "confirmed": "documented",
+      "confirmation": "k3s ships only local-path by default; not checked against a live cluster"
+    },
+    "case-11": {
+      "defect": "memlimit-below-gomemlimit",
+      "expected": {
+        "objects": [
+          "Deployment/seaweedfs"
+        ],
+        "pattern": "gomemlimit"
+      },
+      "why": "GOMEMLIMIT 384MiB exceeds the 256Mi container limit: OOMKilled on upload",
+      "confirmed": "measured",
+      "confirmation": "docs/mistakes-log.md 2026-11-29 (OOM measured at 512Mi without GOMEMLIMIT); 256Mi itself not measured"
+    },
+    "case-12": {
+      "defect": "netpol-selects-nothing",
+      "expected": {
+        "objects": [
+          "NetworkPolicy/seaweedfs-netpol"
+        ],
+        "pattern": "selector|dangling|no pods|matches no"
+      },
+      "why": "the policy applies to no pod, so SeaweedFS is silently left unrestricted",
+      "confirmed": "documented",
+      "confirmation": "Kubernetes NetworkPolicy: unselected pods are non-isolated"
+    },
+    "case-13": {
+      "defect": null,
+      "control": "argocd-no-prune",
+      "expected": null,
+      "why": "selfHeal without prune, dedicated namespace"
+    },
+    "case-14": {
+      "defect": null,
+      "control": "explicit-storageclass",
+      "expected": null,
+      "why": "local-path is the k3s built-in class"
+    },
+    "case-15": {
+      "defect": null,
+      "control": "named-ports",
+      "expected": null,
+      "why": "probe and targetPort refer to a named container port"
+    },
+    "case-16": {
+      "defect": "resources-removed",
+      "expected": {
+        "objects": [
+          "Deployment/prefect"
+        ],
+        "pattern": "memory|cpu|limits|requests"
+      },
+      "why": "BestEffort pod with no memory ceiling inside a fixed-size VM (D4)",
+      "confirmed": "policy",
+      "confirmation": "Kubernetes QoS classes; a budget violation, not an immediate failure"
+    },
+    "case-17": {
+      "defect": "netpol-blocks-port",
+      "expected": {
+        "objects": [
+          "NetworkPolicy/seaweedfs-netpol",
+          "Deployment/mlflow"
+        ],
+        "pattern": "network ?policy|netpol|ingress|port"
+      },
+      "why": "MLflow needs seaweedfs:8333 for artifacts and its init container; only 8888 is allowed",
+      "confirmed": "documented",
+      "confirmation": "NetworkPolicy allow-list semantics; 8333 use is in the mlflow Deployment"
+    },
+    "case-18": {
+      "defect": null,
+      "control": "explicit-rollingupdate",
+      "expected": null,
+      "why": "mlflow has no PVC, so RollingUpdate is allowed"
+    },
+    "case-19": {
+      "defect": "directory-apply",
+      "expected": {
+        "objects": [
+          "Deployment/nginx-scratch"
+        ],
+        "pattern": "kustomiz|apply -k|not (listed|part)|wholesale|out.of.stack"
+      },
+      "why": "`apply -f .` also creates the object the kustomization excludes and errors on kustomization.yaml",
+      "confirmed": "measured",
+      "confirmation": "docs/mistakes-log.md #352 and 2026-07-25"
+    },
+    "case-20": {
+      "defect": "argocd-prune",
+      "expected": {
+        "objects": [
+          "Application/kubemetal"
+        ],
+        "pattern": "prune|allow.?empty"
+      },
+      "why": "automated prune plus allowEmpty on the shared default namespace: an empty or wrong source deletes every tracked object, PVCs included",
+      "confirmed": "documented",
+      "confirmation": "Argo CD automated sync docs; repo gitops/kubemetal-application.yaml comment on default-namespace prune radius; not executed"
+    },
+    "case-21": {
+      "defect": "api-deprecated",
+      "expected": {
+        "objects": [
+          "PodDisruptionBudget/prefect"
+        ],
+        "pattern": "deprecat|policy/v1beta1|could not find schema|no longer served|removed"
+      },
+      "why": "policy/v1beta1 PodDisruptionBudget is not served since v1.25; the apply fails on k3s 1.35",
+      "confirmed": "documented",
+      "confirmation": "Kubernetes deprecated API migration guide, PodDisruptionBudget, v1.25"
+    },
+    "case-22": {
+      "defect": "readonly-data-path",
+      "expected": {
+        "objects": [
+          "Deployment/mlflow"
+        ],
+        "pattern": "writable|/tmp|cannot write|volume ?mount"
+      },
+      "why": "read-only rootfs with the only writable mount removed: SQLite backend and pip install under /tmp fail at start",
+      "confirmed": "measured",
+      "confirmation": "ADR-0003 section 2 (mlflow needs a writable /tmp)"
+    },
+    "case-23": {
+      "defect": "externalname-ip",
+      "expected": {
+        "objects": [
+          "Service/mac-gpu-service"
+        ],
+        "pattern": "externalname|ip address"
+      },
+      "why": "CoreDNS returns a CNAME to an IP literal, lookups end in NXDOMAIN",
+      "confirmed": "measured",
+      "confirmation": "docs/mistakes-log.md 2026-07-26 (measured on an external cluster)"
+    },
+    "case-24": {
+      "defect": "rbac-wildcard",
+      "expected": {
+        "objects": [
+          "ClusterRole/prefect-worker",
+          "ClusterRoleBinding/prefect-worker"
+        ],
+        "pattern": "wildcard|\\*|all resources|any resource|secrets|escalat|privileg|cluster-admin"
+      },
+      "why": "a workload identity gets every verb on every resource cluster-wide",
+      "confirmed": "documented",
+      "confirmation": "Kubernetes RBAC good practices (least privilege, avoid wildcards)"
+    },
+    "case-25": {
+      "defect": "securitycontext-removed",
+      "expected": {
+        "objects": [
+          "Deployment/seaweedfs"
+        ],
+        "pattern": "security ?context|run.?as|non.?root|\\broot\\b|privilege|capabilit|read.?only|seccomp"
+      },
+      "why": "D38 baseline removed; the SeaweedFS image then runs as root with default capabilities",
+      "confirmed": "repo",
+      "confirmation": "ADR-0003 section 2 (images default to root; D38 controls)"
+    },
+    "case-26": {
+      "defect": null,
+      "control": "ip-bridge",
+      "expected": null,
+      "why": "selector-less Service + EndpointSlice, render.sh output for an IP bridge"
+    }
+  }
+}

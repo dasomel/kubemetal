@@ -1,0 +1,7 @@
+apiVersion: v1
+data:
+  owner: platform
+kind: ConfigMap
+metadata:
+  name: stack-notes
+  namespace: default
