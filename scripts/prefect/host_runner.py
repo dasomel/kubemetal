@@ -64,27 +64,41 @@ def _serving_identity(
     port, model and adapter (or none) and is listening there; raise otherwise (D66).
 
     The tails mirror `serving_args` in mlx.rs. Comparing whole tails, not substrings, keeps
-    a path that is a prefix of another (or holds spaces) from matching."""
+    a path that is a prefix of another (or holds spaces) from matching.
+
+    The observed command line is never raised, logged or recorded: `pid` is a flow parameter
+    anyone can set in the Prefect UI, and another process's argv may hold secrets."""
     # A UTF-8 locale: under C, ps escapes non-ASCII paths and nothing would match.
     env = {**os.environ, "LC_ALL": "en_US.UTF-8"}
     ps = subprocess.run(
         ["/bin/ps", "-ww", "-p", str(pid), "-o", "lstart=,command="],
-        capture_output=True, text=True, encoding="utf-8", env=env,
+        # errors="replace": a decode error would quote the argv bytes.
+        capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
     )
     line = ps.stdout.rstrip("\n")
     if ps.returncode != 0 or not line:
         raise RuntimeError(f"Serving process {pid} is not running. Nothing was recorded.")
     started, command = line[:24], line[24:].strip()
 
+    plain = " -m mlx_lm server --host 127.0.0.1"
+    launcher = "/serve_mlx_lm.py --host 127.0.0.1"
     tail = f" --model {model} --port {port}"
-    head_end = " -m mlx_lm server --host 127.0.0.1"
+    head_end = plain
     if adapter_path:
         tail += f" --adapter-path {adapter_path}"
-        head_end = "/serve_mlx_lm.py --host 127.0.0.1"
+        head_end = launcher
     if not (command.endswith(tail) and command[: -len(tail)].endswith(head_end)):
+        if plain not in command and launcher not in command:
+            failed = "it is not an MLX server"
+        elif not re.search(rf" --port {port}( --adapter-path |$)", command):
+            failed = "the port does not match"
+        elif f" --model {model} --port " not in command:
+            failed = "the model does not match"
+        else:
+            failed = "the adapter does not match"
         raise RuntimeError(
-            f"Process {pid} is not the server for model {model}, adapter "
-            f"{adapter_path or 'none'} on port {port}: {command}"
+            f"Process {pid} cannot be evaluated as model {model}, adapter "
+            f"{adapter_path or 'none'} on port {port}: {failed}. Nothing was recorded."
         )
 
     listen = subprocess.run(

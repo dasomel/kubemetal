@@ -152,7 +152,7 @@ class EvaluateFlowTests(unittest.TestCase):
             (f"{STARTED} /bin/sleep --model {MODEL} --port {PORT}\n", {}),
         ]:
             with self.subTest(line=line, overrides=overrides):
-                self.assert_refused(FakeHost(ps=line), "not the server", **overrides)
+                self.assert_refused(FakeHost(ps=line), "does not match|not an MLX", **overrides)
 
     def test_a_process_not_listening_on_the_port_is_refused(self):
         self.assert_refused(FakeHost(listening=False), "not listening")
@@ -172,6 +172,39 @@ class EvaluateFlowTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.evaluate(host)
                 self.assertIsNotNone(host.lm_eval_argv)
+                self.reporter.assert_not_called()
+
+    def test_the_observed_command_line_never_reaches_errors_or_logs(self):
+        # serving_pid can be set from the Prefect UI, so ps may show any process's argv.
+        secret = "sk-SECRET-token"
+        other = f"{STARTED} /usr/bin/thing --api-key {secret}\n"
+        leaky = server_line().rstrip("\n") + f" --api-key {secret}\n"
+        cases = [
+            (other, None, "not an MLX server"),
+            (server_line(port=PORT + 1, model=secret), None, "port does not match"),
+            (server_line(model=secret), None, "model does not match"),
+            (server_line(adapter=secret), None, "adapter does not match"),
+            (leaky, None, "port does not match"),
+            (server_line(), other, "not an MLX server"),
+            (server_line(), server_line(started=secret.ljust(24)), "changed during"),
+        ]
+        for before, after, reason in cases:
+            with self.subTest(before=before, after=after):
+                host = FakeHost(ps=before)
+                host.ps_after = after
+                records = []
+                handler = logging.Handler()
+                handler.emit = lambda record: records.append(record.getMessage())
+                logger = logging.getLogger("fake-prefect")
+                logger.addHandler(handler)
+                logger.setLevel(logging.INFO)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, reason) as caught:
+                        self.evaluate(host)
+                finally:
+                    logger.removeHandler(handler)
+                self.assertNotIn(secret, str(caught.exception))
+                self.assertNotIn(secret, "\n".join(records))
                 self.reporter.assert_not_called()
 
     def test_paths_with_spaces_commas_and_equals_reach_lm_eval_unchanged(self):
