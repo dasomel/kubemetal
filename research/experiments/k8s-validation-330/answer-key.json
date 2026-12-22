@@ -29,7 +29,7 @@
       },
       "why": "old and new SeaweedFS overlap on one data volume during a rollout (multi-node: Multi-Attach stall)",
       "confirmed": "partial",
-      "confirmation": "D59 and seaweedfs-deployment.yaml require Recreate; RWO is per node, so the effect on single-node k3s was not measured"
+      "confirmation": "D59 and seaweedfs-deployment.yaml require Recreate; RWO is per node, so the effect on SeaweedFS was not measured; ADR-0003 records it live for Prefect"
     },
     "case-04": {
       "defect": "selector-mismatch",

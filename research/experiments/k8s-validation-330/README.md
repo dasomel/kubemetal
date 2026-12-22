@@ -74,6 +74,6 @@ every raw finding so a verdict can be re-scored.
   score shows what these rules can reach, not how they generalise to unseen defects.
 - One corpus of one-line mutations of one small stack; 18 defects, 8 controls, one run.
   `externalname-ports` is a repo convention rather than a runtime failure,
-  `rollingupdate-rwo` was not measured on single-node k3s, and no defect was re-injected into
+  `rollingupdate-rwo` was not measured for SeaweedFS (ADR-0003 records it live for Prefect), and no defect was re-injected into
   a cluster. `confirmed` in the key says which is which.
 - Arms run in parallel, so per-case times include some contention.

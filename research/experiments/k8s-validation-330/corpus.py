@@ -384,7 +384,7 @@ CASES = [
            "old and new SeaweedFS overlap on one data volume during a rollout (multi-node: "
            "Multi-Attach stall)", "partial",
            "D59 and seaweedfs-deployment.yaml require Recreate; RWO is per node, so the effect "
-           "on single-node k3s was not measured"),
+           "on SeaweedFS was not measured; ADR-0003 records it live for Prefect"),
     defect(memlimit_below_gomemlimit, [DEP_S], r"gomemlimit",
            "GOMEMLIMIT 384MiB exceeds the 256Mi container limit: OOMKilled on upload",
            "measured", "docs/mistakes-log.md 2026-11-29 (OOM measured at 512Mi without GOMEMLIMIT); "
