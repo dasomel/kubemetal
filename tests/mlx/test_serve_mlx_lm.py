@@ -113,6 +113,17 @@ class LauncherTest(unittest.TestCase):
                         )
                         self.assertEqual(served(p, name), (name, ADAPTER))
 
+    def test_a_request_that_is_not_a_path_never_matches(self):
+        # No `--model` at all, and a client-sent NUL byte: neither may raise here.
+        for model, name in ((None, "/models/else"), (MODEL, "bad\0name")):
+            with self.subTest(model=model):
+                server = fake_server("0.32.2")
+                load_launcher().install(server)
+                p = server.ModelProvider(
+                    argparse.Namespace(model=model, adapter_path=ADAPTER)
+                )
+                self.assertEqual(served(p, name), (name, None))
+
     def test_load_passes_the_draft_model_and_result_through(self):
         p = provider("0.31.3")
         self.assertEqual(p.load(MODEL, None, "/models/draft"), ("model", "tokenizer"))

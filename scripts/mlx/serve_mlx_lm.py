@@ -19,10 +19,12 @@ def _refuse(reason):
 
 def _same_model(requested, served):
     """`/v1/models` reports the resolved path, so a symlinked `--model` has two spellings."""
-    return requested == served or (
-        None not in (requested, served)
-        and os.path.realpath(requested) == os.path.realpath(served)
-    )
+    if requested == served:
+        return True
+    try:
+        return os.path.samefile(requested, served)
+    except (OSError, TypeError, ValueError):  # not two existing paths, e.g. a repo id
+        return False
 
 
 def install(server):
