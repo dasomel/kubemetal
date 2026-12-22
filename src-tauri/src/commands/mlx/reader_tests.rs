@@ -216,3 +216,32 @@ async fn a_process_that_left_the_group_cannot_hold_the_run_open() {
         assert!(alive || loop_body.contains("noise"));
     }
 }
+
+fn group_ended_long_ago() -> Option<GroupEnd> {
+    let long_ago = tokio::time::Instant::now() - DRAIN_WAIT * 2;
+    Some(tokio::sync::watch::channel(Some(long_ago)).1)
+}
+
+/// The final report may still be in the pipe when the group is found empty.
+#[tokio::test]
+async fn output_buffered_at_the_group_end_is_read_although_the_pipe_stays_open() {
+    use tokio::io::AsyncWriteExt;
+    let (mut still_open, output) = tokio::io::duplex(1024);
+    still_open.write_all(b"progress\ndone\n").await.unwrap();
+    let mut lines = OutputLines::new(output, group_ended_long_ago());
+    assert_eq!(
+        lines.next_line().await.unwrap().as_deref(),
+        Some("progress")
+    );
+    assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("done"));
+    assert_eq!(lines.next_line().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn output_that_never_pauses_after_the_group_end_is_cut_off() {
+    let mut lines = OutputLines::new(tokio::io::repeat(b'\n'), group_ended_long_ago());
+    for _ in 0..DRAIN_BYTES {
+        assert!(lines.next_line().await.unwrap().is_some());
+    }
+    assert_eq!(lines.next_line().await.unwrap(), None);
+}
