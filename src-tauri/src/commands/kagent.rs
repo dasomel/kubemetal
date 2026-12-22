@@ -78,33 +78,48 @@ fn pod_is_ready(pod: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether kubectl failed because the cluster or a credential plugin rejected the login.
-///
-/// Matches kubectl's own sentences only. A bare `401` is not evidence: kubectl prints none for
-/// a rejected token, but its log lines carry microseconds and a pid that can hold those digits,
-/// so a refused connection was reported as an expired token (#349).
-fn is_auth_error(err: &str) -> bool {
-    [
-        "must be logged in",
-        "asked for the client to provide credentials",
-        "getting credentials:",
-        "Unauthorized",
-    ]
-    .iter()
-    .any(|sentence| err.contains(sentence))
-}
+/// client-go's prefix when a kubeconfig credential plugin is missing or fails.
+const CREDENTIAL_PLUGIN_ERROR: &str = "getting credentials:";
 
-/// Adds login guidance to an authentication failure, keeping kubectl's error (D22).
+/// Sentences kubectl itself prints when a login is rejected or cannot be renewed.
+///
+/// A bare `401` is not evidence: kubectl prints none for a rejected token, but its log lines
+/// carry microseconds and a pid that can hold those digits, so a refused connection was
+/// reported as an expired token (#349).
+const AUTH_ERRORS: [&str; 5] = [
+    "must be logged in",
+    "asked for the client to provide credentials",
+    "remote error: tls: expired certificate",
+    "failed to refresh token:",
+    CREDENTIAL_PLUGIN_ERROR,
+];
+
+/// Adds login guidance to an authentication failure and keeps kubectl's own sentence (D22).
+/// The rest of stderr is left out: a credential plugin writes there and may print secrets,
+/// and this text reaches the UI and the support bundle.
 fn explain_kubectl_error(context: &str, err: String) -> String {
-    if !is_auth_error(&err) {
+    let Some(sentence) = err
+        .lines()
+        .rfind(|line| AUTH_ERRORS.iter().any(|known| line.contains(known)))
+    else {
         return err;
-    }
+    };
+    let cause = if sentence.contains(CREDENTIAL_PLUGIN_ERROR) {
+        "자격 증명 플러그인이 실패했습니다. 플러그인이 설치되어 있지 않거나 로그인이 만료되었을 수 있습니다."
+    } else {
+        "클러스터 인증 토큰이 만료되었거나 로그인 자격 증명이 유효하지 않습니다."
+    };
+    let omitted = if err.lines().count() > 1 {
+        "\n(비밀값이 있을 수 있어 나머지 출력은 생략했습니다.)"
+    } else {
+        ""
+    };
     format!(
-        "🔒 선택된 Kubeconfig 컨텍스트 [{context}]의 클러스터 인증 토큰이 만료되었거나 로그인 자격 증명이 유효하지 않습니다.\n\n\
+        "🔒 선택된 Kubeconfig 컨텍스트 [{context}]: {cause}\n\n\
         [해결 방법]\n\
         1. 로컬 K3s 환경을 사용하시려면 상단 Kubeconfig 셀렉터에서 '{managed_context}' 컨텍스트를 선택해 주세요.\n\
         2. 원격/외부 클러스터인 경우 클라우드 CLI(gcloud / aws / kubectl login 등)로 재인증을 수행한 뒤 '진단 다시 실행'을 눌러주세요.\n\n\
-        [원본 오류]\n{err}",
+        [원본 오류]\n{sentence}{omitted}",
         managed_context = colima_context()
     )
 }
@@ -857,18 +872,42 @@ mod tests {
     }
 
     #[test]
-    fn an_auth_error_gets_guidance_and_keeps_the_original() {
+    fn an_auth_error_gets_guidance_and_keeps_kubectls_sentence() {
         for err in [
             REJECTED_TOKEN,
-            FAILED_PLUGIN,
-            "memcache.go: err=\"the server has asked for the client to provide credentials\"",
-            "error: Unauthorized",
+            "error: You must be logged in to the server (Unauthorized)",
+            "err=\"the server has asked for the client to provide credentials\"",
+            "Unable to connect to the server: remote error: tls: expired certificate",
+            "Unable to connect to the server: failed to refresh token: oauth2: \"invalid_grant\"",
         ] {
             let explained = explain_kubectl_error("my-ctx", err.to_string());
             assert!(explained.contains("인증 토큰이 만료"), "{explained}");
             assert!(explained.contains("[my-ctx]"), "{explained}");
             assert!(explained.ends_with(err), "{explained}");
         }
+    }
+
+    #[test]
+    fn a_failed_credential_plugin_is_named_as_such() {
+        let explained = explain_kubectl_error("my-ctx", FAILED_PLUGIN.to_string());
+        assert!(
+            explained.contains("자격 증명 플러그인이 실패"),
+            "{explained}"
+        );
+        assert!(!explained.contains("인증 토큰이 만료"), "{explained}");
+        assert!(explained.ends_with(FAILED_PLUGIN), "{explained}");
+    }
+
+    #[test]
+    fn credential_plugin_output_never_reaches_the_message() {
+        let sentence = "Unable to connect to the server: getting credentials: exec: executable aws failed with exit code 1";
+        let err = format!(
+            "kubectl get pods failed: {{\"token\":\"FAKE-SECRET\"}}\n{sentence}\nFAKE-SECRET"
+        );
+        let explained = explain_kubectl_error("my-ctx", err);
+        assert!(!explained.contains("FAKE-SECRET"), "{explained}");
+        assert!(explained.contains(sentence), "{explained}");
+        assert!(explained.contains("생략"), "{explained}");
     }
 
     #[test]

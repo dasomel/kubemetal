@@ -30,7 +30,7 @@
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "is_auth_error matches kubectl's own sentences instead of 401. The guidance now keeps the original error."
+      "summary": "explain_kubectl_error matches kubectl's own sentences instead of 401 and keeps only that sentence, so credential plugin output stays out of the message (review follow-up)."
     },
     {
       "id": "e4",
@@ -39,7 +39,7 @@
       "summary": "Ran every part of make verify, independent parts in parallel and test_simulated_gpu.sh in the foreground.",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
       "evidence": [
-        "test:cargo test --locked --lib: 802 passed, 0 failed, 13 ignored",
+        "test:cargo test --locked --lib: 804 passed, 0 failed, 13 ignored",
         "test:cargo fmt --check, clippy -D warnings, tsc, design lint, scripts/ci checks, license check, pnpm build: exit 0",
         "test:Python, frontend and shell suites: exit 0"
       ]
