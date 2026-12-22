@@ -1,0 +1,34 @@
+{
+  "a1": {
+    "detected": 17,
+    "missed": [
+      "case-01"
+    ],
+    "false_alarms": [
+      "case-26"
+    ]
+  },
+  "a2": {
+    "detected": 16,
+    "missed": [
+      "case-01",
+      "case-24"
+    ],
+    "false_alarms": []
+  },
+  "b1": {
+    "detected": 16,
+    "missed": [
+      "case-01",
+      "case-24"
+    ],
+    "false_alarms": []
+  },
+  "b2": {
+    "detected": 17,
+    "missed": [
+      "case-01"
+    ],
+    "false_alarms": []
+  }
+}

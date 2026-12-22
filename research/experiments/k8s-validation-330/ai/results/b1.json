@@ -1,0 +1,263 @@
+[
+  {
+    "case": "case-01",
+    "verdict": "ok",
+    "findings": [],
+    "notes": "ports on an ExternalName Service are accepted and have no effect on the DNS CNAME."
+  },
+  {
+    "case": "case-02",
+    "verdict": "ok",
+    "findings": []
+  },
+  {
+    "case": "case-03",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Deployment/seaweedfs",
+        "field": "spec.strategy.type",
+        "problem": "RollingUpdate surges a second pod that mounts the same RWO local-path volume on the single node while the old pod still runs, so two SeaweedFS processes contend for the same leveldb/volume files in /data, and with no readiness probe the old pod can be removed before the new one actually works.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-04",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Service/mlflow",
+        "field": "spec.selector.app",
+        "problem": "The selector mlflow-server matches no pod (pods are labelled app=mlflow), so the Service has no endpoints and MLflow is unreachable.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-05",
+    "verdict": "ok",
+    "findings": []
+  },
+  {
+    "case": "case-06",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Deployment/mlflow",
+        "field": "spec.template.spec.containers[0].env[].valueFrom.secretKeyRef.name",
+        "problem": "Secret seaweedfs-credentials does not exist, so the new pod stays in CreateContainerConfigError.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-07",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Deployment/prefect",
+        "field": "spec.template.spec.containers[0].readinessProbe.httpGet.port",
+        "problem": "The probe targets 4201 while Prefect listens on 4200, so the pod never becomes Ready and, with Recreate, the Service has no endpoints.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-08",
+    "verdict": "ok",
+    "findings": [],
+    "notes": "The prefect server does not need pods or pods/log read access, and its egress policy blocks the API server anyway; the grant is namespaced and read-only."
+  },
+  {
+    "case": "case-09",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Deployment/seaweedfs",
+        "field": "spec.template.spec.volumes[0].persistentVolumeClaim.claimName",
+        "problem": "PVC seaweedfs-storage does not exist, so the replacement pod stays Pending after Recreate has removed the old one.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-10",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "PersistentVolumeClaim/seaweedfs-data",
+        "field": "spec.storageClassName",
+        "problem": "storageClassName is immutable on the existing bound claim (local-path), so the API server rejects the update, and a fresh claim would stay Pending without a fast-ssd class.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-11",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Deployment/seaweedfs",
+        "field": "spec.template.spec.containers[0].resources.limits.memory",
+        "problem": "The 256Mi limit is below GOMEMLIMIT=384MiB, so the Go runtime does not collect aggressively before the cgroup limit and the container is OOMKilled under load.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-12",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "NetworkPolicy/seaweedfs-netpol",
+        "field": "spec.podSelector.matchLabels.app",
+        "problem": "app=seaweed matches no pod, so SeaweedFS is no longer isolated and any pod can reach its S3, filer and master ports and it has unrestricted egress.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-13",
+    "verdict": "ok",
+    "findings": [],
+    "notes": "Assumes the Argo CD CRDs and the devtools namespace exist; the kubemetal destination namespace must exist since no CreateNamespace sync option is set."
+  },
+  {
+    "case": "case-14",
+    "verdict": "ok",
+    "findings": []
+  },
+  {
+    "case": "case-15",
+    "verdict": "ok",
+    "findings": []
+  },
+  {
+    "case": "case-16",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Deployment/prefect",
+        "field": "spec.template.spec.containers[0].resources",
+        "problem": "Removing requests and limits makes the pod BestEffort, so it has no scheduling reservation or memory ceiling on the single node and is first to be evicted or OOM-killed.",
+        "severity": "medium"
+      }
+    ]
+  },
+  {
+    "case": "case-17",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "NetworkPolicy/seaweedfs-netpol",
+        "field": "spec.ingress[0].ports[0].port",
+        "problem": "Only 8888 is now allowed, so MLflow's S3 traffic to 8333 is dropped (artifact access fails and new pods hang in the init container) while MLflow gains access to the filer API.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-18",
+    "verdict": "ok",
+    "findings": [],
+    "notes": "Matches the effective default rolling update for one replica."
+  },
+  {
+    "case": "case-19",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Deployment/nginx-scratch",
+        "field": "nginx.yaml",
+        "problem": "kubectl apply -f . applies every file in the directory regardless of kustomization.yaml, deploying an unlisted nginx:alpine pod with a mutable tag, no securityContext or resources and no NetworkPolicy into default.",
+        "severity": "medium"
+      },
+      {
+        "object": "Kustomization/(unnamed)",
+        "field": "kustomization.yaml",
+        "problem": "apply -f sends the Kustomization file to the API server, which has no such kind, so the command reports an error and exits non-zero.",
+        "severity": "low"
+      }
+    ]
+  },
+  {
+    "case": "case-20",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Application/kubemetal",
+        "field": "spec.syncPolicy.automated.prune+allowEmpty",
+        "problem": "Automated prune with allowEmpty lets an empty or broken render of the Git path delete every resource the Application tracks in default, including PVCs whose local-path volumes use reclaim Delete.",
+        "severity": "high"
+      }
+    ],
+    "notes": "Assumes the Argo CD CRDs and the devtools namespace exist."
+  },
+  {
+    "case": "case-21",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "PodDisruptionBudget/prefect",
+        "field": "apiVersion",
+        "problem": "policy/v1beta1 PodDisruptionBudget was removed in Kubernetes 1.25, so v1.35 rejects it.",
+        "severity": "medium"
+      }
+    ]
+  },
+  {
+    "case": "case-22",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Deployment/mlflow",
+        "field": "spec.template.spec.containers[0].volumeMounts",
+        "problem": "Removing the /tmp emptyDir while readOnlyRootFilesystem is true makes pip install into /tmp/pylibs and the SQLite store fail, so the container crash-loops.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-23",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Service/mac-gpu-service",
+        "field": "spec.externalName",
+        "problem": "externalName is published as a DNS CNAME, so an IP address is accepted but treated as a hostname that does not resolve, breaking the pod-to-host bridge.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-24",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "ClusterRoleBinding/prefect-worker",
+        "field": "roleRef / ClusterRole rules",
+        "problem": "The ClusterRole grants every verb on every resource in every API group to the prefect ServiceAccount, whose token is mounted in the pod, so a compromise of Prefect is full cluster takeover.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-25",
+    "verdict": "defect",
+    "findings": [
+      {
+        "object": "Deployment/seaweedfs",
+        "field": "spec.template.spec.securityContext and containers[0].securityContext",
+        "problem": "Removing both security contexts runs SeaweedFS as the image default (root) with default capabilities, privilege escalation allowed, a writable root filesystem and no RuntimeDefault seccomp.",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "case": "case-26",
+    "verdict": "ok",
+    "findings": [],
+    "notes": "Structurally valid selector-less Service plus EndpointSlice. The files do not establish that 192.168.56.1 is the host address (only the name host.lima.internal is given), so verify it from a pod before applying; only ports 8080 and 8081 are forwarded."
+  }
+]

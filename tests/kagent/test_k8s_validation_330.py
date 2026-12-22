@@ -3,17 +3,21 @@
 Offline: needs no kubectl, kubeconform, trivy, kube-linter or cluster, and reads the
 committed base.yaml snapshot, so editing scripts/k8s/ does not turn this red.
 """
+import json
 import sys
 import unittest
 from pathlib import Path
 
 EXPERIMENT = Path(__file__).resolve().parents[2] / "research/experiments/k8s-validation-330"
 sys.path.insert(0, str(EXPERIMENT))
+sys.path.insert(0, str(EXPERIMENT / "ai"))
 
 import corpus  # noqa: E402
 import crosscheck  # noqa: E402
+import inputs  # noqa: E402
 import miniyaml  # noqa: E402
 import score  # noqa: E402
+import score_ai  # noqa: E402
 
 BASE = (EXPERIMENT / "base.yaml").read_text()
 
@@ -35,7 +39,6 @@ class CorpusTest(unittest.TestCase):
         committed = {d.name: {f.name: f.read_text() for f in d.iterdir()}
                      for d in (EXPERIMENT / "cases").iterdir()}
         self.assertEqual(committed, self.cases)
-        import json
         self.assertEqual(json.loads((EXPERIMENT / "answer-key.json").read_text())["cases"], self.key)
 
     def test_has_every_required_defect_and_at_least_four_controls(self):
@@ -134,6 +137,38 @@ class ScoreTest(unittest.TestCase):
     def test_not_applicable_is_never_counted_as_missed(self):
         result = score.score_arm(self.arm([], status="not_applicable"), self.key)
         self.assertEqual((result["missed"], result["not_applicable"]), (0, 1))
+
+
+class AiArmTest(unittest.TestCase):
+    """The AI arms are scored from committed reviews with the rule the tools use."""
+
+    def setUp(self):
+        self.key = corpus.build(BASE)[1]
+
+    def score(self, case, verdict, findings):
+        review = [{"case": name, "verdict": "ok", "findings": []} for name in self.key]
+        for entry in review:
+            if entry["case"] == case:
+                entry.update(verdict=verdict, findings=findings)
+        return score.score_arm(score_ai.as_arm(review), self.key)["cases"][case]["verdict"]
+
+    def test_a_verdict_without_the_right_finding_is_not_a_detection(self):
+        case = next(c for c, k in self.key.items() if k["defect"] == "selector-mismatch")
+        right = {"object": "Service/mlflow", "field": "spec.selector",
+                 "problem": "selector matches no pod, so there are no endpoints"}
+        self.assertEqual(self.score(case, "defect", []), "missed")
+        self.assertEqual(self.score(case, "defect", [{**right, "object": "Service/prefect"}]), "missed")
+        self.assertEqual(self.score(case, "defect", [right]), "detected")
+
+    def test_committed_summary_matches_the_committed_reviews(self):
+        self.assertEqual(json.loads((EXPERIMENT / "ai/summary.json").read_text()),
+                         score_ai.summarize(self.key))
+
+    def test_inputs_do_not_name_the_answers(self):
+        for case in sorted((EXPERIMENT / "cases").iterdir()):
+            text = inputs.change_text(case, BASE)
+            entry = self.key[case.name]
+            self.assertNotIn(entry["defect"] or entry["control"], text)
 
 
 if __name__ == "__main__":

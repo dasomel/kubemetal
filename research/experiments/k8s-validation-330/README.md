@@ -1,7 +1,8 @@
 # Kubernetes manifest validation experiment (#330)
 
 Compares ways of finding manifest defects before anything is adopted. Nothing here is a CI
-gate, touches product code, or contacts a cluster. Conclusions are not written here.
+gate, touches product code, or contacts a cluster. Conclusions:
+`docs/22-k8s-manifest-validation-evaluation.md`. AI review arms: `ai/README.md`.
 
 Location: `research/README.md` reserves `research/experiments/<experiment-id>/` for this.
 `evidence/` holds product-run artifacts and `docs/` numbering is for design documents. No row
