@@ -359,24 +359,62 @@ pub async fn set_guardrail_config(
 /// SIGSTOP을 보내고도 `Ok(())`가 돌아와 호출부가 상태를 `paused_*`로 바꿨다 — 존재하지
 /// 않는 프로세스를 화면이 "일시정지됨"으로 표시하는 상태 날조다(D22). `map_err`는
 /// spawn_blocking의 JoinError만 잡을 뿐 kill 실패와는 무관하다.
-async fn signal_pid(pid: u32, sig: i32) -> Result<(), String> {
+fn signal_pid(pid: u32, sig: i32) -> Result<(), String> {
     // `kill(0, sig)`는 **호출자 자신의 프로세스 그룹**으로 간다 — pid가 0이면 앱이 스스로
     // SIGSTOP을 맞고 얼어붙는다. 정상 경로에서 0이 올 수는 없지만, 대가가 앱 정지라
     // 값이 싸다.
     if pid == 0 {
         return Err("refusing to signal pid 0 — that targets this app's own process group".into());
     }
-    tokio::task::spawn_blocking(move || {
-        let rc = unsafe { libc::kill(-(pid as i32), sig) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
-    })
-    .await
-    .map_err(|e| format!("failed to join signal task: {e}"))?
-    .map_err(|e| format!("failed to send signal {sig} to process group {pid}: {e}"))
+    // kill(2) does not block, so it may run under the training slot lock (D68).
+    if unsafe { libc::kill(-(pid as i32), sig) } == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "failed to send signal {sig} to process group {pid}: {}",
+            std::io::Error::last_os_error()
+        ))
+    }
+}
+
+/// What one guardrail tick does with the tracked run's status.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum GuardrailStep {
+    Exit,
+    Wait,
+    Check,
+}
+
+pub(crate) fn guardrail_step(status: &str) -> GuardrailStep {
+    if !crate::services::mlx_lifecycle::is_non_terminal_training_status(status) {
+        GuardrailStep::Exit
+    } else if status != "running" {
+        GuardrailStep::Wait
+    } else {
+        GuardrailStep::Check
+    }
+}
+
+/// Signals the training group and records the new status, both under the slot lock so a
+/// concurrent Stop (D68) either happens after, and continues the group, or is seen here.
+fn signal_transition(
+    slot: &std::sync::Mutex<Option<crate::commands::mlx::TrainingStatus>>,
+    pid: u32,
+    status: &str,
+    signal: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut guard = slot.lock().map_err(|e| e.to_string())?;
+    let training = guard
+        .as_mut()
+        .filter(|t| {
+            t.pid == pid
+                && t.status != "stopping"
+                && crate::services::mlx_lifecycle::is_non_terminal_training_status(&t.status)
+        })
+        .ok_or_else(|| format!("training {pid} is stopping or has ended; not signaled"))?;
+    signal()?;
+    training.status = status.to_string();
+    Ok(())
 }
 
 async fn pause_pid(
@@ -386,10 +424,9 @@ async fn pause_pid(
     reason: &str,
     details: Option<String>,
 ) -> Result<GuardrailEvent, String> {
-    signal_pid(pid, libc::SIGSTOP).await?;
-    let mlx_state = app.state::<MlxState>();
-    let mut guard = mlx_state.training.lock().map_err(|e| e.to_string())?;
-    apply_signal_transition(&mut guard, pid, status);
+    signal_transition(&app.state::<MlxState>().training, pid, status, || {
+        signal_pid(pid, libc::SIGSTOP)
+    })?;
     let event = record_guardrail_event(app, "pause", reason, Some(pid), details);
     Ok(event)
 }
@@ -400,29 +437,11 @@ async fn resume_pid(
     reason: &str,
     details: Option<String>,
 ) -> Result<GuardrailEvent, String> {
-    signal_pid(pid, libc::SIGCONT).await?;
-    let mlx_state = app.state::<MlxState>();
-    let mut guard = mlx_state.training.lock().map_err(|e| e.to_string())?;
-    apply_signal_transition(&mut guard, pid, "running");
+    signal_transition(&app.state::<MlxState>().training, pid, "running", || {
+        signal_pid(pid, libc::SIGCONT)
+    })?;
     let event = record_guardrail_event(app, "resume", reason, Some(pid), details);
     Ok(event)
-}
-
-/// SIGSTOP/SIGCONT 후 슬롯 상태를 갱신한다. 같은 pid이고 아직 비종료일 때만 바꾼다 —
-/// 루프가 `running`을 읽고 측정하는 사이 finalize가 종료 상태를 썼다면 그대로 둔다.
-/// 되살린 `paused_*`/`running`은 #101 진입 가드 때문에 새 학습을 계속 막는다.
-fn apply_signal_transition(
-    slot: &mut Option<crate::commands::mlx::TrainingStatus>,
-    pid: u32,
-    status: &str,
-) {
-    if let Some(t) = slot.as_mut() {
-        if t.pid == pid
-            && crate::services::mlx_lifecycle::is_non_terminal_training_status(&t.status)
-        {
-            t.status = status.to_string();
-        }
-    }
 }
 
 #[tauri::command]
@@ -577,12 +596,15 @@ async fn guardrail_loop(app: tauri::AppHandle, pid: u32) {
             }
         };
 
-        if status == "done" || status == "error" || status == "killed" {
-            clear_resume_overrides_for_pid(&app, pid);
-            return;
-        }
-        if status != "running" {
-            continue; // 이미 일시정지 상태(수동 포함) — 재개는 사용자 조작에 맡긴다
+        match guardrail_step(&status) {
+            GuardrailStep::Exit => {
+                clear_resume_overrides_for_pid(&app, pid);
+                return;
+            }
+            // 이미 일시정지 상태(수동 포함) — 재개는 사용자 조작에 맡긴다. D68: "stopping"도
+            // 루프는 살아 있되 건드리지 않는다.
+            GuardrailStep::Wait => continue,
+            GuardrailStep::Check => {}
         }
 
         let overrides = get_active_overrides(&app, pid);
@@ -664,30 +686,8 @@ mod tests {
             error: None,
             adapter_name: String::new(),
             mlflow_run_id: None,
+            stop_error: None,
         })
-    }
-
-    /// 가드레일 루프가 `running`을 읽고 측정하는 사이 학습이 끝나 finalize가 `done`을 쓰면,
-    /// 뒤늦은 pause/resume이 그 종료 상태를 덮어쓰면 안 된다 — #101 이후 비종료 슬롯은
-    /// 새 학습을 막으므로, 되살아난 `paused_*`/`running`은 사용자가 치울 때까지 학습을 잠근다.
-    #[test]
-    fn signal_transition_never_overwrites_a_terminal_status() {
-        for terminal in ["done", "error", "killed"] {
-            let mut s = slot(terminal);
-            apply_signal_transition(&mut s, 42, "paused_memory_pressure");
-            assert_eq!(s.unwrap().status, terminal);
-            let mut s = slot(terminal);
-            apply_signal_transition(&mut s, 42, "running");
-            assert_eq!(s.unwrap().status, terminal);
-        }
-        let mut s = slot("running");
-        apply_signal_transition(&mut s, 42, "paused_thermal");
-        assert_eq!(s.as_ref().unwrap().status, "paused_thermal");
-        apply_signal_transition(&mut s, 42, "running");
-        assert_eq!(s.as_ref().unwrap().status, "running");
-        // 다른 pid의 슬롯은 건드리지 않는다.
-        apply_signal_transition(&mut s, 7, "paused");
-        assert_eq!(s.unwrap().status, "running");
     }
 
     #[test]
@@ -804,7 +804,7 @@ mod tests {
     /// 앱이 스스로 얼어붙는다. 실제로 보내볼 수는 없으므로 거부되는 것만 확인한다.
     #[tokio::test]
     async fn signal_pid_refuses_zero() {
-        let err = signal_pid(0, libc::SIGCONT).await.unwrap_err();
+        let err = signal_pid(0, libc::SIGCONT).unwrap_err();
         assert!(err.contains("pid 0"), "예상과 다른 오류: {err}");
     }
 
@@ -822,21 +822,47 @@ mod tests {
         let pid = child.id().expect("pid");
 
         // 살아 있는 동안은 성공한다(SIGCONT는 실행 중 프로세스에 무해하다).
-        signal_pid(pid, libc::SIGCONT)
-            .await
-            .expect("살아 있는 프로세스 그룹에는 시그널이 가야 한다");
+        signal_pid(pid, libc::SIGCONT).expect("살아 있는 프로세스 그룹에는 시그널이 가야 한다");
 
         child.kill().await.expect("kill");
         child.wait().await.expect("reap");
 
         // 회수까지 끝난 pid에는 실패해야 한다 — 여기서 Ok가 나오면 옛 결함이 돌아온 것이다.
         let err = signal_pid(pid, libc::SIGCONT)
-            .await
             .expect_err("죽은 프로세스에 보낸 시그널이 성공으로 보고됐다");
         assert!(
             err.contains("failed to send signal"),
             "예상과 다른 오류: {err}"
         );
+    }
+
+    /// 가드레일 루프가 `running`을 읽고 측정하는 사이 학습이 끝나 finalize가 `done`을 쓰면,
+    /// 뒤늦은 pause/resume이 그 종료 상태를 덮어쓰면 안 된다(#101). 다른 pid의 슬롯도 그대로.
+    /// D68: a pause or resume that lost the race with Stop must not signal at all — a
+    /// SIGSTOP after SIGTERM would freeze the process being stopped.
+    #[test]
+    fn stopping_or_ended_runs_are_never_signaled() {
+        for status in ["stopping", "done", "error", "killed"] {
+            let slot = std::sync::Mutex::new(slot(status));
+            for next in ["running", "paused", "paused_thermal"] {
+                let result = signal_transition(&slot, 42, next, || panic!("signaled {status}"));
+                assert!(result.is_err(), "{status} -> {next}");
+                assert_eq!(slot.lock().unwrap().as_ref().unwrap().status, status);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_tracked_live_run_is_signaled_and_recorded() {
+        let slot = std::sync::Mutex::new(slot("running"));
+        let status = || slot.lock().unwrap().as_ref().unwrap().status.clone();
+        for next in ["paused_battery", "running"] {
+            signal_transition(&slot, 42, next, || Ok(())).unwrap();
+            assert_eq!(status(), next);
+        }
+        assert!(signal_transition(&slot, 7, "paused", || panic!("other pid")).is_err());
+        assert!(signal_transition(&slot, 42, "paused", || Err("kill failed".into())).is_err());
+        assert_eq!(status(), "running");
     }
 
     #[test]

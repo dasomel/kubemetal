@@ -8,6 +8,7 @@ fn non_terminal_training_rejects_benchmark_with_or_without_serving() {
         "paused_memory_pressure",
         "paused_battery",
         "paused_thermal",
+        "stopping",
         "paused_future_reason",
         "unknown",
     ] {

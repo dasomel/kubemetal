@@ -35,6 +35,7 @@ fn state_with_pids(training_pid: u32, serving_pid: u32) -> MlxState {
         error: None,
         adapter_name: "test".into(),
         mlflow_run_id: None,
+        stop_error: None,
     });
     *state.serving.lock().unwrap() = Some(ServingStatus {
         pid: serving_pid,

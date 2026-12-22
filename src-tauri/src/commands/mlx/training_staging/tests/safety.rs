@@ -140,29 +140,6 @@ fn wrapper_error_and_late_done_cannot_erase_stop() {
 }
 
 #[test]
-fn failed_stop_does_not_claim_killed_or_done() {
-    let home = TempHome::new();
-    let (state, mut attempt) = ready(&home);
-    let outcome = done(&attempt, 0);
-    let stopped = state
-        .training_stop
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .1
-        .clone();
-    request_stop(&state, 42).unwrap();
-    {
-        let mut slot = state.training.lock().unwrap();
-        clear_stop_intent(&state, 42).unwrap();
-        slot.as_mut().unwrap().status = "error".into();
-    }
-    finalize(&state, &mut attempt, &stopped, outcome).unwrap();
-    assert_failed(&state, &attempt, AttemptState::Failed);
-}
-
-#[test]
 fn stopped_child_late_mlflow_run_id_is_retained() {
     let mut training = training();
     training.status = "killed".into();

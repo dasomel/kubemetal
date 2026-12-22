@@ -222,9 +222,11 @@ export const PipelineView: React.FC = () => {
       icon: Cpu,
       title: t('pipeline.trainTitle'),
       dot: 'warning',
-      statusText: paused
-        ? t('pipeline.trainPaused', { pid: training.pid })
-        : t('pipeline.trainRunning', { pid: training.pid }),
+      statusText: training.status === 'stopping'
+        ? t('pipeline.trainStopping', { pid: training.pid })
+        : paused
+          ? t('pipeline.trainPaused', { pid: training.pid })
+          : t('pipeline.trainRunning', { pid: training.pid }),
       detail: `iter ${training.current_iter}/${training.total_iters}${
         training.last_loss != null ? ` · loss ${training.last_loss.toFixed(4)}` : ''
       }`,

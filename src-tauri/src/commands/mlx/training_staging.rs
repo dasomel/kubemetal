@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
-use super::{MlxState, TrainingStatus};
+use super::{MlxState, StopFailure, TrainingStatus};
 use crate::services::adapter_staging::{self, Attempt, AttemptState, AttemptSummary};
 use crate::services::mlx_lifecycle::{
     self, recovery_events, MlflowRunReconciliation, RecoveryEvent,
@@ -97,30 +97,29 @@ pub(super) fn apply_event(training: &mut TrainingStatus, value: &Value) {
     }
 }
 
-pub(super) fn request_stop(state: &MlxState, pid: u32) -> Result<(), String> {
+/// Records the stop intent and moves the run to the non-terminal "stopping" (D68). Returns
+/// the status it had, or `None` when no unfinished run owns `pid`.
+pub(super) fn request_stop(state: &MlxState, pid: u32) -> Result<Option<String>, String> {
     let mut slot = state.training.lock().map_err(|e| e.to_string())?;
-    if let Some(training) = slot
+    let Some(training) = slot
         .as_mut()
         .filter(|t| t.pid == pid && mlx_lifecycle::is_non_terminal_training_status(&t.status))
-    {
-        if let Some((stop_pid, stopped)) = state
-            .training_stop
-            .lock()
-            .map_err(|e| e.to_string())?
-            .as_ref()
-        {
-            if *stop_pid == pid {
-                stopped.store(true, Ordering::SeqCst);
-            }
-        }
-        training.status = "killed".into();
+    else {
+        return Ok(None);
+    };
+    // One stop at a time: a second one would take "stopping" as the state to restore.
+    if training.status == "stopping" {
+        return Err("Stop is already in progress for this run.".into());
     }
-    Ok(())
+    set_stop_intent(state, pid, true)?;
+    training.stop_error = None;
+    Ok(Some(std::mem::replace(
+        &mut training.status,
+        "stopping".into(),
+    )))
 }
 
-// Caller holds the training slot lock, so finalize cannot consume an optimistic
-// stop while the signal-error path restores its error outcome.
-pub(super) fn clear_stop_intent(state: &MlxState, pid: u32) -> Result<(), String> {
+fn set_stop_intent(state: &MlxState, pid: u32, value: bool) -> Result<(), String> {
     if let Some((stop_pid, stopped)) = state
         .training_stop
         .lock()
@@ -128,10 +127,60 @@ pub(super) fn clear_stop_intent(state: &MlxState, pid: u32) -> Result<(), String
         .as_ref()
     {
         if *stop_pid == pid {
-            stopped.store(false, Ordering::SeqCst);
+            stopped.store(value, Ordering::SeqCst);
         }
     }
     Ok(())
+}
+
+/// Stops a tracked training run (D68). `terminate` is lazy: nothing is signaled before the
+/// stop intent is recorded. This is the only writer of "stopping" and every outcome of
+/// `terminate` leaves it: `Ok` means the process is gone ("killed"), `Err` returns to the
+/// state the process is really in so the user can retry.
+pub(super) async fn stop(
+    state: &MlxState,
+    pid: u32,
+    terminate: impl std::future::Future<Output = Result<(), StopFailure>>,
+) -> Result<(), String> {
+    let Some(previous) = request_stop(state, pid)? else {
+        // Terminal is published only after the child was reaped: nothing to signal.
+        return Ok(());
+    };
+    let result = terminate.await;
+    let mut slot = state.training.lock().map_err(|e| e.to_string())?;
+    let Some(training) = slot.as_mut().filter(|t| t.pid == pid) else {
+        return result.map_err(|failure| failure.message);
+    };
+    // The reader already saw the exit and published the outcome: the process is gone.
+    if !mlx_lifecycle::is_non_terminal_training_status(&training.status) {
+        return Ok(());
+    }
+    match result {
+        Ok(()) => {
+            training.status = "killed".into();
+            Ok(())
+        }
+        Err(failure) => {
+            if failure.signal_sent {
+                // D68/D45: the process may still exit because of this SIGTERM, and the user
+                // asked to stop — the intent stays, so a later exit is "killed" and nothing
+                // is promoted. A group signal is followed by SIGCONT, so it is running.
+                // Cost: a run that ignores the signal and completes is not promoted (its
+                // staging output is kept).
+                training.status = "running".into();
+                training.stop_error = Some(format!(
+                    "{} The stop signal was already sent, so this run's output will not be \
+                     saved. Stop it again.",
+                    failure.message
+                ));
+            } else {
+                set_stop_intent(state, pid, false)?;
+                training.status = previous;
+                training.stop_error = Some(failure.message.clone());
+            }
+            Err(failure.message)
+        }
+    }
 }
 
 pub(super) fn spawn(
@@ -261,7 +310,7 @@ fn finalize_with(
             )
         });
         let killed = stopped.load(Ordering::SeqCst)
-            || training.as_ref().is_some_and(|t| t.status == "killed");
+            || training.as_ref().is_some_and(|t| t.status == "stopping");
         // #13 AC11: same `killed` as the slot outcome, so a user stop never reads as a crash.
         let exit_event = recovery_events::unexpected_exit_event(
             outcome.pid,
@@ -334,7 +383,7 @@ fn finalize_with(
         let mut slot = state.training.lock().map_err(|e| e.to_string())?;
         let training = owned_slot(state, &mut slot, stopped, outcome.pid)?;
         if let Some(training) = training {
-            // "killed" here is only the optimistic mark of a late stop (see above).
+            // "killed" here is only the mark of a late stop (see above).
             let live = mlx_lifecycle::is_non_terminal_training_status(&training.status)
                 || training.status == "killed";
             match &result {
@@ -342,6 +391,7 @@ fn finalize_with(
                     training.adapter_path =
                         Some(promoted.final_path.to_string_lossy().into_owned());
                     training.error = None;
+                    training.stop_error = None;
                     training.status = "done".into();
                     published = Some(());
                 }
@@ -350,6 +400,7 @@ fn finalize_with(
                     training.adapter_path = None;
                     training.status = if killed { "killed" } else { "error" }.into();
                     training.error = (!killed).then_some(error.clone());
+                    training.stop_error = None;
                 }
                 Err(_) => {}
             }

@@ -56,7 +56,7 @@ fn training_status_sets_match_frontend() {
 
 #[test]
 fn unknown_training_states_keep_the_slot_occupied() {
-    for status in ["recovering", "paused_future_reason", ""] {
+    for status in ["stopping", "recovering", "paused_future_reason", ""] {
         assert!(is_non_terminal_training_status(status), "{status}");
     }
 }

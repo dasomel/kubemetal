@@ -20,6 +20,7 @@ export const ACTIVE_TRAINING_STATUSES = [
   'paused_memory_pressure',
   'paused_battery',
   'paused_thermal',
+  'stopping',
 ] as const;
 
 /** 결말이 난 상태 — 덮어쓰지 않고, 진행 표시를 멈춘다. */

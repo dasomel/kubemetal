@@ -219,6 +219,8 @@ export interface MlxTrainingState {
   adapter_name: string;
   /** wrapper가 start_run 직후 보고하는 실제 MLflow run id (GitHub #13). */
   mlflow_run_id: string | null;
+  /** D68: 마지막 중지 시도가 실패한 이유. 학습은 끝나지 않았다. */
+  stop_error: string | null;
 }
 
 export interface DeleteAdapterCheckpointArgs {
