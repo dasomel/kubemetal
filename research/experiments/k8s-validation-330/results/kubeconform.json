@@ -1,0 +1,184 @@
+{
+  "arm": "kubeconform",
+  "tools": {
+    "kubeconform": "v0.8.0",
+    "kubernetes_schema": "1.35.0",
+    "schema_source": "kubeconform default (yannh/kubernetes-json-schema)",
+    "network": "needed to fill the schema cache",
+    "cache_was_cold": false
+  },
+  "arm_wall_seconds": 1.201,
+  "cases": {
+    "case-01": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.042
+    },
+    "case-02": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "statusError",
+          "kind": "Kustomization",
+          "name": "",
+          "message": "could not find schema for Kustomization",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.044
+    },
+    "case-03": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.055
+    },
+    "case-04": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.044
+    },
+    "case-05": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.044
+    },
+    "case-06": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.045
+    },
+    "case-07": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.042
+    },
+    "case-08": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.043
+    },
+    "case-09": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.044
+    },
+    "case-10": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.047
+    },
+    "case-11": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.048
+    },
+    "case-12": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.043
+    },
+    "case-13": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "statusError",
+          "kind": "Application",
+          "name": "kubemetal",
+          "message": "could not find schema for Application",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.044
+    },
+    "case-14": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.041
+    },
+    "case-15": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.041
+    },
+    "case-16": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.042
+    },
+    "case-17": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.046
+    },
+    "case-18": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.043
+    },
+    "case-19": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "statusError",
+          "kind": "Kustomization",
+          "name": "",
+          "message": "could not find schema for Kustomization",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.057
+    },
+    "case-20": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "statusError",
+          "kind": "Application",
+          "name": "kubemetal",
+          "message": "could not find schema for Application",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.043
+    },
+    "case-21": {
+      "status": "ran",
+      "findings": [
+        {
+          "rule": "statusError",
+          "kind": "PodDisruptionBudget",
+          "name": "prefect",
+          "message": "could not find schema for PodDisruptionBudget",
+          "title": ""
+        }
+      ],
+      "wall_seconds": 0.042
+    },
+    "case-22": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.042
+    },
+    "case-23": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.043
+    },
+    "case-24": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.044
+    },
+    "case-25": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.043
+    },
+    "case-26": {
+      "status": "ran",
+      "findings": [],
+      "wall_seconds": 0.046
+    }
+  },
+  "baseline_findings": []
+}

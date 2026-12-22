@@ -1,0 +1,262 @@
+[
+ {
+  "case": "case-01",
+  "verdict": "ok",
+  "findings": [],
+  "notes": "Ports on an ExternalName Service are accepted and have no routing effect."
+ },
+ {
+  "case": "case-02",
+  "verdict": "ok",
+  "findings": []
+ },
+ {
+  "case": "case-03",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Deployment/seaweedfs",
+    "field": "spec.strategy.type",
+    "problem": "RollingUpdate with one replica starts the new pod before stopping the old one, so two SeaweedFS processes open the same RWO local-path data directory on the single node, causing lock failures that stall the rollout or corrupting data.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-04",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Service/mlflow",
+    "field": "spec.selector.app",
+    "problem": "The selector mlflow-server matches no pod (labels are app=mlflow), so the Service has no endpoints and MLflow is unreachable through it.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-05",
+  "verdict": "ok",
+  "findings": []
+ },
+ {
+  "case": "case-06",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Deployment/mlflow",
+    "field": "env[].valueFrom.secretKeyRef.name",
+    "problem": "Secret seaweedfs-credentials does not exist (it is seaweedfs-s3-credentials), so the new pod stays in CreateContainerConfigError and the rollout fails.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-07",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Deployment/prefect",
+    "field": "readinessProbe.httpGet.port",
+    "problem": "The probe hits 4201 while the server listens on 4200, so the pod never becomes Ready and, with Recreate, the Service has no endpoints.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-08",
+  "verdict": "ok",
+  "findings": [],
+  "notes": "Read-only, namespaced pod and log access; least privilege depends on whether Prefect needs it, and prefect-netpol currently blocks egress to the API server."
+ },
+ {
+  "case": "case-09",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Deployment/seaweedfs",
+    "field": "volumes[].persistentVolumeClaim.claimName",
+    "problem": "PVC seaweedfs-storage does not exist, so with Recreate the old pod is removed and the new one stays Pending, taking object storage down.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-10",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "PersistentVolumeClaim/seaweedfs-data",
+    "field": "spec.storageClassName",
+    "problem": "storageClassName is immutable on the existing PVC (already local-path), so the API server rejects changing it to fast-ssd, a class the cluster is not stated to have.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-11",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Deployment/seaweedfs",
+    "field": "resources.limits.memory",
+    "problem": "The 256Mi limit is below GOMEMLIMIT=384MiB, so the Go runtime does not collect aggressively before the cgroup limit and the container can be OOMKilled.",
+    "severity": "medium"
+   }
+  ]
+ },
+ {
+  "case": "case-12",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "NetworkPolicy/seaweedfs-netpol",
+    "field": "spec.podSelector.matchLabels.app",
+    "problem": "The selector app=seaweed matches no pod, so SeaweedFS is no longer isolated and any pod can reach all its ports, with egress also unrestricted.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-13",
+  "verdict": "ok",
+  "findings": [],
+  "notes": "Assumes the Argo CD CRD and the devtools namespace already exist."
+ },
+ {
+  "case": "case-14",
+  "verdict": "ok",
+  "findings": []
+ },
+ {
+  "case": "case-15",
+  "verdict": "ok",
+  "findings": []
+ },
+ {
+  "case": "case-16",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Deployment/prefect",
+    "field": "containers[prefect].resources",
+    "problem": "Removing the memory request and limit makes the pod BestEffort, so it is evicted first under node memory pressure and can grow without bound on the single node.",
+    "severity": "medium"
+   }
+  ]
+ },
+ {
+  "case": "case-17",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "NetworkPolicy/seaweedfs-netpol",
+    "field": "spec.ingress[].ports[].port",
+    "problem": "Ingress from mlflow is allowed on 8888 instead of 8333, so S3 traffic is dropped (the mlflow init container loops forever) and the filer API is exposed to mlflow.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-18",
+  "verdict": "ok",
+  "findings": [],
+  "notes": "Same effective behaviour as the default RollingUpdate for one replica."
+ },
+ {
+  "case": "case-19",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Deployment/nginx-scratch",
+    "field": "apply -f .",
+    "problem": "apply -f ignores the kustomization resource list and deploys the unlisted scratch nginx, with an unpinned image, no securityContext and no NetworkPolicy, into default.",
+    "severity": "medium"
+   },
+   {
+    "object": "Kustomization/kustomization.yaml",
+    "field": "apiVersion/kind",
+    "problem": "apply -f . sends kustomization.yaml to the API server, which has no such kind, so the command reports an error and exits non-zero.",
+    "severity": "medium"
+   }
+  ]
+ },
+ {
+  "case": "case-20",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Application/kubemetal",
+    "field": "spec.syncPolicy.automated",
+    "problem": "prune with allowEmpty and selfHeal against the default namespace lets an emptied or broken git path delete every resource the app tracks, including PVCs and their data, once it manages this stack.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-21",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "PodDisruptionBudget/prefect",
+    "field": "apiVersion",
+    "problem": "policy/v1beta1 PodDisruptionBudget was removed in Kubernetes 1.25, so a v1.35 API server rejects it.",
+    "severity": "medium"
+   }
+  ]
+ },
+ {
+  "case": "case-22",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Deployment/mlflow",
+    "field": "volumes / volumeMounts (/tmp)",
+    "problem": "With readOnlyRootFilesystem and no /tmp emptyDir, pip install into /tmp and the SQLite database there cannot be written, so mlflow crash-loops.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-23",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Service/mac-gpu-service",
+    "field": "spec.externalName",
+    "problem": "An IP in externalName is published as a CNAME to a DNS name '192.168.5.2', which does not resolve, so pods can no longer reach the host.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-24",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "ClusterRoleBinding/prefect-worker",
+    "field": "roleRef / ClusterRole rules",
+    "problem": "The prefect ServiceAccount gets every verb on every resource cluster-wide, so compromise of the unauthenticated Prefect server yields full cluster control.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-25",
+  "verdict": "defect",
+  "findings": [
+   {
+    "object": "Deployment/seaweedfs",
+    "field": "securityContext (pod and container)",
+    "problem": "Removing both securityContexts lets SeaweedFS run as the image's default root user with default capabilities, a writable rootfs, privilege escalation and no RuntimeDefault seccomp.",
+    "severity": "high"
+   }
+  ]
+ },
+ {
+  "case": "case-26",
+  "verdict": "ok",
+  "findings": [],
+  "notes": "Selector-less Service plus EndpointSlice is wired correctly; whether 192.168.56.1 is the Mac host cannot be verified from these files."
+ }
+]

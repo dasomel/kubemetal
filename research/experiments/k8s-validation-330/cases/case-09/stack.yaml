@@ -1,0 +1,440 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app: seaweedfs
+  name: seaweedfs-s3-credentials
+  namespace: default
+stringData:
+  access-key-id: kubemetal
+  secret-access-key: kubemetal-local
+type: Opaque
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mac-gpu-service
+  namespace: default
+spec:
+  externalName: host.lima.internal
+  type: ExternalName
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow
+  namespace: default
+spec:
+  ports:
+  - port: 5000
+    protocol: TCP
+    targetPort: 5000
+  selector:
+    app: mlflow
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prefect
+  namespace: default
+spec:
+  ports:
+  - port: 4200
+    protocol: TCP
+    targetPort: 4200
+  selector:
+    app: prefect
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: seaweedfs
+  namespace: default
+spec:
+  ports:
+  - name: s3
+    port: 8333
+    protocol: TCP
+    targetPort: 8333
+  - name: filer
+    port: 8888
+    protocol: TCP
+    targetPort: 8888
+  selector:
+    app: seaweedfs
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prefect-data
+  namespace: default
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: seaweedfs-data
+  namespace: default
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: mlflow
+  name: mlflow
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mlflow
+  template:
+    metadata:
+      labels:
+        app: mlflow
+        app.kubernetes.io/name: mlflow
+    spec:
+      containers:
+      - command:
+        - sh
+        - -c
+        - |
+          HOME=/tmp PYTHONUSERBASE=/tmp/pylibs pip install --user --quiet boto3 && \
+          exec mlflow server \
+            --backend-store-uri sqlite:////tmp/mlflow.db \
+            --default-artifact-root s3://mlflow/ \
+            --host 0.0.0.0 \
+            --port 5000
+        env:
+        - name: MLFLOW_S3_ENDPOINT_URL
+          value: http://seaweedfs:8333
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              key: access-key-id
+              name: seaweedfs-s3-credentials
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: secret-access-key
+              name: seaweedfs-s3-credentials
+        image: ghcr.io/mlflow/mlflow:v3.14.0
+        name: mlflow
+        ports:
+        - containerPort: 5000
+        resources:
+          limits:
+            memory: 3072Mi
+          requests:
+            memory: 2048Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /tmp
+          name: mlflow-data
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - |
+          until curl -sf http://seaweedfs:8333/ -o /dev/null; do
+            echo "waiting for seaweedfs s3..."
+            sleep 2
+          done
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT http://seaweedfs:8333/mlflow)
+          # 200 = created, 409 = already exists (both are success states for "ensure").
+          if [ "$code" = "200" ] || [ "$code" = "409" ]; then
+            echo "bucket mlflow ensured (http $code)"
+          else
+            echo "bucket creation failed (http $code)" >&2
+            exit 1
+          fi
+        image: docker.io/curlimages/curl:8.21.0
+        name: ensure-artifact-bucket
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+      securityContext:
+        fsGroup: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - emptyDir: {}
+        name: mlflow-data
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: prefect
+  name: prefect
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prefect
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: prefect
+        app.kubernetes.io/name: prefect
+    spec:
+      containers:
+      - command:
+        - prefect
+        - server
+        - start
+        - --host
+        - 0.0.0.0
+        env:
+        - name: PREFECT_HOME
+          value: /data
+        - name: HOME
+          value: /data
+        - name: PREFECT_UI_STATIC_DIRECTORY
+          value: /tmp/prefect-ui
+        image: docker.io/prefecthq/prefect:3.7.8-python3.12
+        name: prefect
+        ports:
+        - containerPort: 4200
+        readinessProbe:
+          httpGet:
+            path: /api/health
+            port: 4200
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        resources:
+          limits:
+            memory: 1Gi
+          requests:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /data
+          name: prefect-data
+        - mountPath: /tmp
+          name: prefect-tmp
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - chown -R 65532:65532 /data && chmod -R g+rwX /data
+        image: docker.io/prefecthq/prefect:3.7.8-python3.12
+        name: volume-permissions
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            add:
+            - CHOWN
+            - FOWNER
+            - DAC_OVERRIDE
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: false
+          runAsUser: 0
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /data
+          name: prefect-data
+      securityContext:
+        fsGroup: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: prefect-data
+        persistentVolumeClaim:
+          claimName: prefect-data
+      - emptyDir: {}
+        name: prefect-tmp
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: seaweedfs
+  name: seaweedfs
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: seaweedfs
+  strategy:
+    rollingUpdate: null
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: seaweedfs
+        app.kubernetes.io/name: seaweedfs
+    spec:
+      containers:
+      - args:
+        - server
+        - -dir=/data
+        - -s3
+        - -filer
+        env:
+        - name: GOMEMLIMIT
+          value: 384MiB
+        image: docker.io/chrislusf/seaweedfs:4.40
+        name: seaweedfs
+        ports:
+        - containerPort: 8333
+        - containerPort: 8888
+        - containerPort: 9333
+        resources:
+          limits:
+            memory: 512Mi
+          requests:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /data
+          name: seaweedfs-data
+        - mountPath: /tmp
+          name: seaweedfs-tmp
+      securityContext:
+        fsGroup: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: seaweedfs-data
+        persistentVolumeClaim:
+          claimName: seaweedfs-storage
+      - emptyDir: {}
+        name: seaweedfs-tmp
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mlflow-netpol
+  namespace: default
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - ports:
+    - port: 8333
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app: seaweedfs
+  - ports:
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.42.0.0/16
+        - 10.43.0.0/16
+  ingress: []
+  podSelector:
+    matchLabels:
+      app: mlflow
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prefect-netpol
+  namespace: default
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  ingress: []
+  podSelector:
+    matchLabels:
+      app: prefect
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: seaweedfs-netpol
+  namespace: default
+spec:
+  egress: []
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: mlflow
+    ports:
+    - port: 8333
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app: seaweedfs
+  policyTypes:
+  - Ingress
+  - Egress
