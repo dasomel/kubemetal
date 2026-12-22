@@ -215,6 +215,8 @@ def evaluate_flow(
         shutil.rmtree(output_dir, ignore_errors=True)
 
     metrics = _flatten_metrics(payload.get("results", {}))
+    if not metrics:
+        raise RuntimeError("lm_eval returned no metrics. Nothing was recorded.")
 
     reporter = MlflowReporter(DEFAULT_MLFLOW_URI, EVAL_EXPERIMENT_NAME, warn=logger.warning)
     experiment_id = reporter.get_or_create_experiment()

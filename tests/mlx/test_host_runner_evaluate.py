@@ -52,13 +52,20 @@ def server_line(model=MODEL, port=PORT, adapter=None, started=STARTED):
 class FakeHost:
     """Stands in for `subprocess.run`: ps, lsof and lm_eval."""
 
-    def __init__(self, ps=None, listening=True):
+    def __init__(self, ps=None, listening=True, exit_code=0, results=None):
         self.ps = server_line() if ps is None else ps
         self.ps_after = None
         self.listening = listening
+        self.address = "127.0.0.1"
+        self.exit_code = exit_code
+        self.results = (
+            {"gsm8k": {"exact_match,strict-match": 0.5}} if results is None else results
+        )
         self.lm_eval_argv = None
+        self.probes = {}
 
-    def __call__(self, cmd, **_kwargs):
+    def __call__(self, cmd, **kwargs):
+        self.probes[Path(cmd[0]).name] = (cmd, kwargs)
         done = lambda code, out="": subprocess.CompletedProcess(cmd, code, out, "")
         if cmd[0].endswith("/ps"):
             line = self.ps
@@ -68,11 +75,11 @@ class FakeHost:
         if cmd[0].endswith("/lsof"):
             if not self.listening:
                 return done(1)
-            return done(0, f"p{PID}\nn127.0.0.1:{PORT}\n")
+            return done(0, f"p{PID}\nn{self.address}:{PORT}\n")
         self.lm_eval_argv = cmd
         out = Path(cmd[cmd.index("--output_path") + 1]) / "results_1.json"
-        out.write_text(json.dumps({"results": {"gsm8k": {"exact_match,strict-match": 0.5}}}))
-        return done(0)
+        out.write_text(json.dumps({"results": self.results}))
+        return done(self.exit_code)
 
 
 class EvaluateFlowTests(unittest.TestCase):
@@ -156,6 +163,41 @@ class EvaluateFlowTests(unittest.TestCase):
 
     def test_a_process_not_listening_on_the_port_is_refused(self):
         self.assert_refused(FakeHost(listening=False), "not listening")
+
+        exposed = FakeHost()
+        exposed.address = "*"
+        self.assert_refused(exposed, "not listening")
+
+    def test_a_plain_server_with_an_adapter_flag_is_refused(self):
+        # #344: `-m mlx_lm server --adapter-path` answers with the base model.
+        line = server_line().rstrip("\n") + f" --adapter-path {ADAPTER}\n"
+        self.assert_refused(FakeHost(ps=line), "adapter does not match", adapter_path=ADAPTER)
+
+    def test_probes_ask_for_exactly_this_process_in_full(self):
+        host = FakeHost()
+        self.evaluate(host)
+        ps, options = host.probes["ps"]
+        self.assertEqual(ps[1:], ["-ww", "-p", str(PID), "-o", "lstart=,command="])
+        # Under the C locale ps escapes non-ASCII paths; a strict decode error quotes argv.
+        self.assertEqual(options["env"]["LC_ALL"], "en_US.UTF-8")
+        self.assertEqual((options["encoding"], options["errors"]), ("utf-8", "replace"))
+        lsof, _ = host.probes["lsof"]
+        # Without -a, lsof ORs its filters and any listener on the port would do.
+        self.assertIn("-a", lsof)
+        self.assertEqual(lsof[lsof.index("-p") + 1], str(PID))
+        self.assertIn(f"-iTCP:{PORT}", lsof)
+        self.assertIn("-sTCP:LISTEN", lsof)
+
+    def test_a_failed_or_empty_lm_eval_run_records_nothing(self):
+        for host, reason in (
+            (FakeHost(exit_code=1), "exited with 1"),
+            (FakeHost(results={}), "no metrics"),
+            (FakeHost(results={"gsm8k": {"alias": "gsm8k"}}), "no metrics"),
+        ):
+            with self.subTest(reason=reason, results=host.results):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.evaluate(host)
+                self.reporter.assert_not_called()
 
     def test_a_url_that_is_not_the_local_server_is_refused(self):
         self.assert_refused(FakeHost(), "serving_url", serving_url="http://10.0.0.1:8241/v1")

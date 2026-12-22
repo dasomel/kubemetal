@@ -26,7 +26,7 @@
     {
       "id": "e2",
       "type": "reproduction",
-      "summary": "The issue records that /v1/models lists HF cache repos before the served path and the flow took the first entry. The new Python tests failed against the old host_runner.py.",
+      "summary": "The issue records that /v1/models lists HF cache repos before the served path and the flow took the first entry. The first version of the new Python tests failed against the old host_runner.py.",
       "evidence": [
         "test:python3 -m unittest tests/mlx/test_host_runner_evaluate.py before the fix: FAILED (errors=19)"
       ]
@@ -40,12 +40,12 @@
       "id": "e4",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "Ran every part of make verify on the final code, independent parts in parallel and test_simulated_gpu.sh in the foreground.",
+      "summary": "Ran every part of make verify on the final code, including the review follow-up (probe arguments, plain server with an adapter, failed or empty lm_eval runs), independent parts in parallel and test_simulated_gpu.sh in the foreground.",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
       "evidence": [
         "test:cargo test --locked --lib: 800 passed, 0 failed, 13 ignored",
         "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
-        "test:unittest rag 155, mlx 86, support 31 (1 skipped), cumetal 60, kagent 6, scripts/ci 12: all OK",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 6, scripts/ci 12: all OK",
         "test:pnpm test:frontend: 151 passed, 0 failed",
         "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, license self-test and check, pnpm build: exit 0",
         "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
