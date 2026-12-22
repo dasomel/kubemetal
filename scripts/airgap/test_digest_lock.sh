@@ -302,6 +302,32 @@ mv "${TEST_DIR}/stack.saved" "${BUNDLE}/manifests/kubemetal-stack.yaml"
 write_manifest
 echo 'PASS old-format bundle is refused with nothing loaded or applied'
 
+# #352: `shasum -c` ignores files it does not list, and follows links.
+expect_untouched_refusal() {
+  local label="$1" message="$2"
+  rm -f "$TEST_DOCKER_STATE" "$TEST_DOCKER_LOG" "$TEST_PROVISION_LOG"
+  if AIRGAP_DIR="$BUNDLE" KUBE_CONTEXT=test "${SCRIPT_DIR}/install_from_airgap.sh" > "${TEST_DIR}/refusal.out" 2>&1; then
+    echo "expected refusal: ${label}" >&2
+    exit 1
+  fi
+  grep -q "$message" "${TEST_DIR}/refusal.out"
+  if [ -e "$TEST_DOCKER_LOG" ] || [ -e "$TEST_PROVISION_LOG" ]; then
+    echo "${label} reached image load or provisioning" >&2
+    exit 1
+  fi
+  echo "PASS ${label} is refused with nothing loaded or applied"
+}
+grep -v 'kubemetal-stack.yaml$' "${BUNDLE}/manifest.sha256" > "${TEST_DIR}/unlisted"
+cp "${TEST_DIR}/unlisted" "${BUNDLE}/manifest.sha256"
+expect_untouched_refusal 'a stack manifest missing from manifest.sha256' '가 없어 검증할 수 없습니다'
+write_manifest
+mv "${BUNDLE}/manifests/kubemetal-stack.yaml" "${TEST_DIR}/stack.saved"
+ln -s "${TEST_DIR}/stack.saved" "${BUNDLE}/manifests/kubemetal-stack.yaml"
+expect_untouched_refusal 'a symlinked stack manifest' '번들을 다시 만드세요'
+rm "${BUNDLE}/manifests/kubemetal-stack.yaml"
+mv "${TEST_DIR}/stack.saved" "${BUNDLE}/manifests/kubemetal-stack.yaml"
+write_manifest
+
 cp "${BUNDLE}/digests.lock" "${TEST_DIR}/digests.lock.valid"
 printf 'malformed lock\n' >> "${BUNDLE}/digests.lock"
 write_manifest

@@ -28,6 +28,7 @@ REAL_KUBECTL = shutil.which("kubectl")
 
 FIXTURE_KUSTOMIZE = """#!/bin/bash
 [ "$1" = kustomize ] || exit 64
+grep -qx 'namespace: default' "$2/kustomization.yaml" || exit 65
 base="$2/../base"
 sed -n 's/^  - \\([^ ]*\\.yaml\\)$/\\1/p' "$base/kustomization.yaml" | while read -r f; do
   cat "$base/$f"; printf '\\n---\\n'
@@ -64,7 +65,8 @@ class BundleManifestTest(unittest.TestCase):
         self.manifests = self.tmp / "bundle/manifests"
         self.manifests.mkdir(parents=True)
         # An old-format bundle and an interrupted render must both be cleared.
-        for stale in ("kustomization.yaml", "security-agent.yaml", BUNDLED + ".part"):
+        self.stale = ("kustomization.yaml", "security-agent.yaml", BUNDLED + ".part")
+        for stale in self.stale:
             (self.manifests / stale).write_text("stale\n")
         for tool in ("curl", "helm", "docker", "syft"):
             self.shim(tool, "#!/bin/bash\nexit 1\n")
@@ -103,23 +105,29 @@ class BundleManifestTest(unittest.TestCase):
             self.assertFalse([o for o in bundled if excluded in o], bundled)
         return bundled
 
-    def assert_manifests_failed(self, result):
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.files(), [])
-        self.assertRegex(result.stderr, r"(?m)실패 항목.* manifests( |$)")
-
     def test_bundle_holds_only_the_rendered_stack(self):
         self.shim("kubectl", FIXTURE_KUSTOMIZE)
         self.assert_stack_only(self.download())
 
     def test_render_failure_leaves_no_partial_manifest(self):
         self.shim("kubectl", "#!/bin/bash\necho 'kind: Secret'\nexit 1\n")
-        self.assert_manifests_failed(self.download())
-
-    def test_missing_kubectl_is_named(self):
+        (self.manifests / BUNDLED).write_text("previous good stack\n")
         result = self.download()
-        self.assert_manifests_failed(result)
-        self.assertIn("kubectl을 찾을 수 없다", result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, r"(?m)실패 항목.* manifests( |$)")
+        self.assertNotIn(BUNDLED + ".part", self.files())
+        # The bundle that was there still installs.
+        self.assertEqual(
+            (self.manifests / BUNDLED).read_text(), "previous good stack\n"
+        )
+
+    def test_missing_kubectl_stops_before_anything_changes(self):
+        before = self.files()
+        result = self.download()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, "찾을 수 없습니다: kubectl")
+        self.assertNotIn("실패 항목", result.stderr)
+        self.assertEqual(self.files(), before)
 
     @unittest.skipUnless(
         REAL_KUBECTL, "NOT VERIFIED: no kubectl, real kustomize and apply did not run"
@@ -135,6 +143,15 @@ class BundleManifestTest(unittest.TestCase):
             check=True,
         ).stdout
         self.assertEqual((self.manifests / BUNDLED).read_text(), rendered)
+        # The flags are copied in the downloader: hold them to the Makefile's defaults.
+        provisioned = subprocess.run(
+            ["make", "-s", "-C", str(ROOT), "render"],
+            env=self.env(),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertEqual(rendered, provisioned)
 
         created = []
         server = stub_apiserver(created)

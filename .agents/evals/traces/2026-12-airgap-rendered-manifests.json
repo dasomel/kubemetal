@@ -42,16 +42,16 @@
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "The downloader writes one file, manifests/kubemetal-stack.yaml, from render.sh --namespace default --keep-bridge via .part. The installer applies only that file and refuses before any image load or helm call when it is missing. The status parser also reads '- image:' lines."
+      "summary": "The downloader writes one file, manifests/kubemetal-stack.yaml, from render.sh --namespace default --keep-bridge via .part. The installer applies only that file and refuses before any image load or helm call when it is missing. The status parser also reads '- image:' lines. Review follow-up: kubectl is checked before the downloads, a failed render keeps the previous stack file, install refuses a symlinked stack file or one missing from manifest.sha256, and the status counts the stack file as a required asset."
     },
     {
       "id": "e4",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "Ran every part of make verify on the final code, independent parts in parallel and test_simulated_gpu.sh on its own.",
+      "summary": "Ran every part of make verify on the final code including the review follow-up, independent parts in parallel and test_simulated_gpu.sh on its own.",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites, kubectl 1.38.0",
       "evidence": [
-        "test:cargo test --locked --lib: 806 passed, 0 failed, 13 ignored; fmt --check and clippy -D warnings: exit 0",
+        "test:cargo test --locked --lib: 808 passed, 0 failed, 13 ignored; fmt --check and clippy -D warnings: exit 0",
         "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 6, scripts/ci 12, test_bundle_manifests 4: all OK",
         "test:pnpm test:frontend: 151 passed, 0 failed",
         "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, license self-test and check, pnpm build: exit 0",

@@ -30,7 +30,7 @@ fi
 # 있어 적용하면 스택 밖 리소스까지 생긴다. 이미지 로드·helm보다 **먼저** 거부해 아무것도
 # 바꾸지 않는다 — 뒤에서 거부하면 반쯤 설치된 상태가 남는다.
 STACK_MANIFEST="${AIRGAP_DIR}/${BUNDLE_STACK_MANIFEST}"
-if [ ! -s "$STACK_MANIFEST" ]; then
+if [ ! -f "$STACK_MANIFEST" ] || [ -L "$STACK_MANIFEST" ] || [ ! -s "$STACK_MANIFEST" ]; then
   echo "  !! 렌더된 스택 매니페스트가 없습니다: ${STACK_MANIFEST}" >&2
   echo "     이전 형식이거나 불완전한 번들입니다 — 아무것도 설치하지 않았습니다." >&2
   echo "     인터넷 연결 환경에서 패키지 다운로드를 다시 실행해 번들을 다시 만드세요." >&2
@@ -64,6 +64,13 @@ if [ ! -f "$MANIFEST" ]; then
     exit 1
   fi
 else
+  # `shasum -c`는 목록에 있는 파일만 본다 — 목록에 없는 스택 파일은 검증 없이 적용된다(#352).
+  if ! awk -v want="./${BUNDLE_STACK_MANIFEST}" \
+         'substr($0, 67) == want { found = 1 } END { exit !found }' "$MANIFEST"; then
+    echo "  !! manifest.sha256에 ${BUNDLE_STACK_MANIFEST}가 없어 검증할 수 없습니다." >&2
+    echo "     설치를 중단합니다. 번들을 다시 수집하세요." >&2
+    exit 1
+  fi
   if ( cd "$AIRGAP_DIR" && shasum -a 256 -c "$(basename "$MANIFEST")" --status ); then
     echo "  -> $(wc -l < "$MANIFEST" | tr -d ' ')개 파일 해시 일치"
   else
