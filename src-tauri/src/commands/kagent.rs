@@ -78,30 +78,37 @@ fn pod_is_ready(pod: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
-/// client-go's prefix when a kubeconfig credential plugin is missing or fails.
-const CREDENTIAL_PLUGIN_ERROR: &str = "getting credentials:";
+/// kubectl's final error when a kubeconfig credential plugin is missing or fails.
+const CREDENTIAL_PLUGIN_ERROR: &str = "Unable to connect to the server: getting credentials:";
 
-/// Sentences kubectl itself prints when a login is rejected or cannot be renewed.
+/// How kubectl's final error starts when a login is rejected or cannot be renewed.
 ///
 /// A bare `401` is not evidence: kubectl prints none for a rejected token, but its log lines
 /// carry microseconds and a pid that can hold those digits, so a refused connection was
 /// reported as an expired token (#349).
-const AUTH_ERRORS: [&str; 5] = [
-    "must be logged in",
-    "asked for the client to provide credentials",
-    "remote error: tls: expired certificate",
-    "failed to refresh token:",
+const AUTH_ERRORS: [&str; 4] = [
+    "error: You must be logged in to the server",
+    "Unable to connect to the server: remote error: tls: expired certificate",
+    "Unable to connect to the server: failed to refresh token:",
     CREDENTIAL_PLUGIN_ERROR,
 ];
+
+/// kubectl's authentication error, from its first word to the end of the line. Text before it
+/// on that line is not kubectl's: a credential plugin may print no trailing newline.
+fn auth_error(stderr: &str) -> Option<&str> {
+    let start = AUTH_ERRORS.iter().filter_map(|e| stderr.rfind(e)).max()?;
+    stderr[start..].lines().next()
+}
 
 /// Adds login guidance to an authentication failure and keeps kubectl's own sentence (D22).
 /// The rest of stderr is left out: a credential plugin writes there and may print secrets,
 /// and this text reaches the UI and the support bundle.
 fn explain_kubectl_error(context: &str, err: String) -> String {
-    let Some(sentence) = err
-        .lines()
-        .rfind(|line| AUTH_ERRORS.iter().any(|known| line.contains(known)))
-    else {
+    // `kubectl_json` puts its own "kubectl <args> failed: " in front of stderr.
+    let stderr = err
+        .split_once(" failed: ")
+        .map_or(err.as_str(), |(_, stderr)| stderr);
+    let Some(sentence) = auth_error(stderr) else {
         return err;
     };
     let cause = if sentence.contains(CREDENTIAL_PLUGIN_ERROR) {
@@ -109,7 +116,7 @@ fn explain_kubectl_error(context: &str, err: String) -> String {
     } else {
         "클러스터 인증 토큰이 만료되었거나 로그인 자격 증명이 유효하지 않습니다."
     };
-    let omitted = if err.lines().count() > 1 {
+    let omitted = if sentence != stderr {
         "\n(비밀값이 있을 수 있어 나머지 출력은 생략했습니다.)"
     } else {
         ""
@@ -851,7 +858,6 @@ mod tests {
 
     // Real kubectl stderr, captured 2026-12-23 (#349).
     const REFUSED: &str = "kubectl get pods -n kagent -o json failed: E1223 02:55:39.401069   70481 memcache.go:381] \"Couldn't get current server API group list\" err=\"Get \\\"https://127.0.0.1:36443/api?timeout=5s\\\": dial tcp 127.0.0.1:36443: connect: connection refused\"\nThe connection to the server 127.0.0.1:36443 was refused - did you specify the right host or port?";
-    const REJECTED_TOKEN: &str = "kubectl get pods -n kagent -o json failed: error: You must be logged in to the server (the server has asked for the client to provide credentials)";
     const FAILED_PLUGIN: &str = "kubectl get pods -n kagent -o json failed: Unable to connect to the server: getting credentials: exec: executable /bin/sh failed with exit code 1";
 
     #[test]
@@ -874,9 +880,8 @@ mod tests {
     #[test]
     fn an_auth_error_gets_guidance_and_keeps_kubectls_sentence() {
         for err in [
-            REJECTED_TOKEN,
+            "error: You must be logged in to the server (the server has asked for the client to provide credentials)",
             "error: You must be logged in to the server (Unauthorized)",
-            "err=\"the server has asked for the client to provide credentials\"",
             "Unable to connect to the server: remote error: tls: expired certificate",
             "Unable to connect to the server: failed to refresh token: oauth2: \"invalid_grant\"",
         ] {
@@ -884,6 +889,8 @@ mod tests {
             assert!(explained.contains("인증 토큰이 만료"), "{explained}");
             assert!(explained.contains("[my-ctx]"), "{explained}");
             assert!(explained.ends_with(err), "{explained}");
+            let from_kubectl = format!("kubectl get pods -n kagent -o json failed: {err}");
+            assert_eq!(explain_kubectl_error("my-ctx", from_kubectl), explained);
         }
     }
 
@@ -895,18 +902,45 @@ mod tests {
             "{explained}"
         );
         assert!(!explained.contains("인증 토큰이 만료"), "{explained}");
-        assert!(explained.ends_with(FAILED_PLUGIN), "{explained}");
+        assert!(explained.ends_with("Unable to connect to the server: getting credentials: exec: executable /bin/sh failed with exit code 1"), "{explained}");
     }
 
     #[test]
     fn credential_plugin_output_never_reaches_the_message() {
-        let sentence = "Unable to connect to the server: getting credentials: exec: executable aws failed with exit code 1";
-        let err = format!(
-            "kubectl get pods failed: {{\"token\":\"FAKE-SECRET\"}}\n{sentence}\nFAKE-SECRET"
-        );
+        let sentence = "Unable to connect to the server: getting credentials: exec: executable /bin/sh failed with exit code 1";
+        let log = "E1223 03:30:00.000001   1 memcache.go:381] \"Couldn't get current server API group list\" err=\"Get \\\"https://127.0.0.1:9/api\\\": getting credentials: exec: executable /bin/sh failed with exit code 1\"";
+        // The plugin may end with a newline, or share kubectl's line, even with a sentence
+        // that looks like an authentication error.
+        for secret in [
+            "{\"token\":\"FAKE-SECRET\"}",
+            "You must be logged in, token=FAKE-SECRET",
+        ] {
+            for err in [
+                format!("{secret}\n{sentence}\n{secret}"),
+                format!("{secret}{sentence}"),
+                format!("{secret}{log}\n{secret}{sentence}"),
+                // A plugin that runs kubectl itself: the last error is the real one.
+                format!("error: You must be logged in to the server {secret}\n{sentence}"),
+            ] {
+                let explained =
+                    explain_kubectl_error("my-ctx", format!("kubectl get pods failed: {err}"));
+                assert!(!explained.contains("FAKE-SECRET"), "{err}\n=> {explained}");
+                assert!(
+                    explained.contains("getting credentials: exec"),
+                    "{explained}"
+                );
+                assert!(explained.contains("생략"), "{explained}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_working_plugins_output_is_cut_from_a_rejected_token_error() {
+        let rejected = "error: You must be logged in to the server (Unauthorized)";
+        let err = format!("kubectl get pods failed: FAKE-SECRET{rejected}");
         let explained = explain_kubectl_error("my-ctx", err);
         assert!(!explained.contains("FAKE-SECRET"), "{explained}");
-        assert!(explained.contains(sentence), "{explained}");
+        assert!(explained.contains(rejected), "{explained}");
         assert!(explained.contains("생략"), "{explained}");
     }
 
