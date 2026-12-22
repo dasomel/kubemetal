@@ -138,6 +138,29 @@ pub fn unexpected_exit_event(
     })
 }
 
+/// 서빙 워치독 상태 전이(`serving_unresponsive` / `serving_recovered`, D62).
+/// `serving_recovered`의 `consecutive_failures`는 복구 직전까지 누적된 연속 실패 횟수다.
+pub fn serving_watchdog_event(
+    pid: u32,
+    port: u16,
+    unresponsive: bool,
+    consecutive_failures: u32,
+    probe_result: &str,
+) -> RecoveryEvent {
+    RecoveryEvent {
+        action: "reconcile",
+        reason: if unresponsive {
+            "serving_unresponsive"
+        } else {
+            "serving_recovered"
+        },
+        pid: Some(pid),
+        details: format!(
+            "port={port}, consecutive_failures={consecutive_failures}, probe_result={probe_result}"
+        ),
+    }
+}
+
 fn exit_signal(status: &ExitStatus) -> Option<i32> {
     #[cfg(unix)]
     {
@@ -271,6 +294,27 @@ mod tests {
         assert_eq!(
             unexpected_exit_event(42, true, Some(&sigterm), None, Some("e"), None),
             None
+        );
+    }
+
+    #[test]
+    fn serving_watchdog_unresponsive_and_recovered_events_carry_observed_details() {
+        let stalled = serving_watchdog_event(777, 8080, true, 3, "unreachable");
+        assert_eq!(stalled.action, "reconcile");
+        assert_eq!(stalled.reason, "serving_unresponsive");
+        assert_eq!(stalled.pid, Some(777));
+        assert_eq!(
+            stalled.details,
+            "port=8080, consecutive_failures=3, probe_result=unreachable"
+        );
+
+        let recovered = serving_watchdog_event(777, 8080, false, 4, "ok");
+        assert_eq!(recovered.action, "reconcile");
+        assert_eq!(recovered.reason, "serving_recovered");
+        assert_eq!(recovered.pid, Some(777));
+        assert_eq!(
+            recovered.details,
+            "port=8080, consecutive_failures=4, probe_result=ok"
         );
     }
 }

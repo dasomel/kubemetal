@@ -98,6 +98,7 @@ fn rust_types() -> specta::Types {
         .register::<mlx_lifecycle::marker::OrphanScan>()
         .register::<mlx_lifecycle::marker::OrphanedProcessInfo>()
         .register::<mlx_lifecycle::marker::UnreadableMarker>()
+        .register::<mlx_lifecycle::serving_watchdog::ServingWatchdogStatus>()
         .register::<model_download::removal::RemovedStagingAttempt>()
         .register::<support_bundle::CapabilityMatrixInfo>()
         .register::<support_bundle::SupportBundleResult>()
@@ -894,7 +895,7 @@ fn registered_rust_ipc_types_all_have_a_same_named_ts_twin() {
         .collect();
     assert_eq!(
         types.roots().len(),
-        58,
+        59,
         "root count changed — update the expectation with the list"
     );
     assert!(
@@ -907,7 +908,7 @@ fn registered_rust_ipc_types_all_have_a_same_named_ts_twin() {
 fn ipc_ts_matches_rust_ipc_types() {
     let (shared, errors) = drift_report(&rust_side_typescript(), HAND_WRITTEN_TS);
     assert!(
-        shared.len() >= 58,
+        shared.len() >= 59,
         "only {} shared types compared: {shared:?}",
         shared.len()
     );

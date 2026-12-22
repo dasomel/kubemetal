@@ -100,6 +100,8 @@ export const GuardrailEventHistoryView: React.FC<{ state: HistoryState; onRefres
     mlflow_reconcile_failed: t('mlx.guardrail.history.mlflowReconcileFailed'),
     unexpected_exit: t('mlx.guardrail.history.unexpectedExit'),
     setup_failed: t('mlx.guardrail.history.setupFailed'),
+    serving_unresponsive: t('mlx.guardrail.history.servingUnresponsive'),
+    serving_recovered: t('mlx.guardrail.history.servingRecovered'),
   };
 
   return (

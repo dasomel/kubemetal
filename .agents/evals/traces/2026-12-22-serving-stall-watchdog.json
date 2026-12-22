@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-22-serving-stall-watchdog",
+  "task": "Implement E1 (#17/#13): post-ready serving stall watchdog (notify-only, D62) without modifying commands/mlx.rs",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/ipc_types_drift.rs",
+      "src-tauri/src/services/mlx_lifecycle/mod.rs",
+      "src-tauri/src/services/mlx_lifecycle/recovery_events.rs",
+      "src-tauri/src/services/mlx_lifecycle/serving_watchdog.rs",
+      "src/types/ipc.ts",
+      "src/i18n/translations.ts",
+      "src/components/mlx/GuardrailEventHistory.tsx",
+      "src/components/mlx/MlxServingWatchdogNotice.tsx",
+      "src/components/mlx/MlxStudio.tsx",
+      "tests/frontend/serving-watchdog.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-22-serving-stall-watchdog.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner approved on 2026-12-22 the read-only get_serving_watchdog_status IPC and D62 notify-only entry (no automatic restart/SIGTERM, no chat in-flight IPC). Scope strictly follows disjoint E1 file ownership with src-tauri/src/commands/mlx.rs left untouched."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Code inspection confirmed start_model_serving runs only an initial ~60s readiness poll (record_last_known_good_after_healthcheck) and run_serving_reader fires only on process exit; if a live serving PID stops answering /v1/models after startup, neither GuardrailEvent history nor the Serving UI had any detection or notice path.",
+      "evidence": [
+        "policy:docs/03-mvp-design.md D62 documents the post-ready notify-only watchdog contract and unobserved external/pod traffic caveat",
+        "policy:docs/02-requirements.md section 4.1 documents get_serving_watchdog_status, mlx-serving-watchdog, and serving_unresponsive/serving_recovered guardrail events"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Added independent background task and pure state machine WatchdogTracker in src-tauri/src/services/mlx_lifecycle/serving_watchdog.rs (15s /v1/models check via check_serving_health after last_known_good_serving.pid == serving.pid, skipping during serving_needs_reverification or in-flight probe, transitioning to unresponsive only on 3 consecutive failures while pid_is_alive stays true, recovering on HTTP 200, never sending signals). Added serving_watchdog_event in recovery_events.rs, registered ServingWatchdogState/spawn_watchdog/get_serving_watchdog_status in lib.rs, added ServingWatchdogStatus to ipc_types_drift.rs and src/types/ipc.ts, mounted MlxServingWatchdogNotice in MlxStudio.tsx with ko/en i18n, D22 external/pod traffic caveat, and user-confirmed stop_model_serving action, and added GuardrailEventHistory labels."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Executed targeted Rust unit tests (serving_watchdog, recovery_events, ipc_types_drift), frontend SSR and observer unit tests, and the full make verify completion suite (unit tests, rustfmt, clippy -D warnings, tsc, DESIGN.md lint, IPC check, license check, production web build).",
+      "status": "passed",
+      "scope": "macOS Apple Silicon host in isolated git worktree team9/13-serving-stall-watchdog; unit and SSR tests plus full make verify gate; real live mlx_lm.server SIGSTOP/SIGCONT observation deferred to on-device verification",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib serving_watchdog: 10 passed, 0 failed",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib recovery_events: 7 passed, 0 failed",
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib ipc_types_drift: 4 passed, 0 failed",
+        "test:make test-frontend: 124 passed, 0 failed",
+        "test:npm_config_yes=true PATH=/opt/homebrew/bin:$PATH make verify: exit 0 (Rust lib 747 passed, 13 ignored; frontend 124 passed; clippy -D warnings, tsc, DESIGN.md lint, check_ipc_types, check_licenses, pnpm build passed)"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Verified all high-risk paths are covered by the trace, no modifications occurred in commands/mlx.rs, and IPC drift guard plus check_ipc_types confirmed Rust/TS parity for ServingWatchdogStatus and get_serving_watchdog_status.",
+      "status": "passed",
+      "scope": "Static, schema drift, and unit/SSR checks on team9/13-serving-stall-watchdog; live Tauri app and live mlx_lm.server SIGSTOP/SIGCONT not executed",
+      "evidence": [
+        "test:cargo test --locked --manifest-path src-tauri/Cargo.toml --lib ipc_types_drift: 4 passed, 0 failed (56 registered root types matched)",
+        "test:python3 scripts/ci/check_ipc_types.py: OK (116 invoke calls checked)",
+        "policy:D62 registered in docs/03-mvp-design.md and IPC table updated in docs/02-requirements.md"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Post-ready notify-only serving stall watchdog (E1, D62) is implemented and passes all targeted tests and make verify. Not verified: live macOS/Tauri app runtime and real mlx_lm.server kill -STOP / kill -CONT ~45s stall and recovery cycle.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Implemented and verified E1 on branch team9/13-serving-stall-watchdog; live on-device mlx_lm.server SIGSTOP/SIGCONT check remains separate runtime verification.",
+      "state": "A"
+    }
+  ]
+}
