@@ -152,6 +152,9 @@ lint: ## rustfmt --check + clippy(-D warnings) + tsc + DESIGN.md 토큰 린트 +
 	# Tauri core/plugin crate <-> npm 짝 버전 결합 대조(docs/dependency-updates.md).
 	python3 scripts/ci/check_tauri_versions.py
 	python3 scripts/ci/test_colima_profile.py
+	# 객체 사이 참조가 맞는지 대조한다(D67). kubectl이 있으면 render.sh 결과도 본다.
+	python3 -B scripts/ci/check_manifests.py
+	python3 -B scripts/ci/test_check_manifests.py
 
 # NOTICE의 "금지 라이선스 없음" 주장이 lockfile과 어긋나면 여기서 깨진다(이슈 #9).
 license-check: ## 번들 의존성 라이선스 정책 게이트 (self-test 포함)
