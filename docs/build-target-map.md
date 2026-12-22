@@ -17,7 +17,7 @@ gate is split the way it is (offline-vs-network, verify-vs-release).
 | `dependency-diff` | `scripts/release/gen_dependency_diff.sh` | — (manual review tool, issue #9) | yes (`git worktree` + `pnpm install`) |
 | `vuln-check` | `trivy fs --scanners vuln --severity HIGH,CRITICAL` | `release.yml` (direct, not via `make`) | yes (trivy vulnerability DB) |
 | `supply-chain-check` | `cargo deny --config deny.toml check advisories sources` | `ci.yml` → `make supply-chain-check` | yes (advisory DB) |
-| `verify` | `test` (frontend + Rust + Python + air-gap SBOM/digest-lock regressions) + `lint` + `license-check` + `pnpm build` | `ci.yml` (top-level job) | no |
+| `verify` | `test` (frontend + Rust + Python + air-gap bundle-manifest/SBOM/digest-lock regressions) + `lint` + `license-check` + `pnpm build` | `ci.yml` (top-level job) | no |
 | `verify-airgap` | `make verify-airgap-sbom` then offline `imagePullPolicy: Never` startup probe (D25) | — (manual, needs a running cluster and collected bundle) | no |
 | `airgap-sbom` | `scripts/airgap/generate_sbom.sh` → syft SPDX JSON + digest manifest + license summary | — (required bundle evidence, issue #98) | no (existing bundle archives; syft + python3 required) |
 | `verify-airgap-sbom` | `scripts/airgap/verify_sbom.sh` → SBOM sha256 + complete `digests.lock` coverage | — (required by offline installer) | no (python3 only) |

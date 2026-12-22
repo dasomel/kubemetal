@@ -10,6 +10,9 @@
 # shellcheck source=scripts/colima-profile.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../colima-profile.sh"
 
+# 번들에 실려 설치가 적용하는 유일한 매니페스트(AIRGAP_DIR 기준, #352). 수집과 설치가 공유한다.
+BUNDLE_STACK_MANIFEST="manifests/kubemetal-stack.yaml"
+
 # Shell entrypoints inherit a caller's PATH; resolve optional tools once, then
 # invoke the resolved path (the desktop backend has its own Rust resolver).
 resolve_cli_path() {

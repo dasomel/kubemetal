@@ -446,7 +446,8 @@ fn images_from_manifests(manifest_dir: &std::path::Path) -> Vec<String> {
             if trimmed.starts_with('#') {
                 continue;
             }
-            if let Some(rest) = trimmed.strip_prefix("image:") {
+            let key = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+            if let Some(rest) = key.strip_prefix("image:") {
                 let image = rest.trim().trim_matches('"').trim_matches('\'');
                 if !image.is_empty() && !images.iter().any(|i| i == image) {
                     images.push(image.to_string());
@@ -455,6 +456,27 @@ fn images_from_manifests(manifest_dir: &std::path::Path) -> Vec<String> {
         }
     }
     images
+}
+
+/// The rendered stack that `install_from_airgap.sh` applies and refuses to start without
+/// (#352). Mirrors `BUNDLE_STACK_MANIFEST` in `scripts/airgap/lib.sh`.
+const AIRGAP_STACK_MANIFEST: &str = "manifests/kubemetal-stack.yaml";
+
+/// Where to read the stack's images from: the bundle's rendered stack, or the app's own
+/// manifests when the bundle has none (never collected, or from before #352). An empty or
+/// old `manifests/` must not shrink the list, or an unusable bundle reads as complete (D22).
+fn airgap_manifest_dir(
+    airgap_dir: &std::path::Path,
+    resource_dir: &std::path::Path,
+) -> std::path::PathBuf {
+    let stack = airgap_dir.join(AIRGAP_STACK_MANIFEST);
+    let source = if stack.is_file() {
+        stack
+    } else {
+        // Resolved through a file: the resolver only recognises files inside a `.app`.
+        resolve_bundled_resource(resource_dir, "scripts/k8s/kustomization.yaml")
+    };
+    source.with_file_name("")
 }
 
 #[tauri::command]
@@ -470,15 +492,17 @@ pub async fn get_airgap_status(app: tauri::AppHandle) -> Result<AirgapStatusRepo
         .map(|(c, n, v, p)| (c.to_string(), n.to_string(), v.to_string(), p.to_string()))
         .collect();
 
+    targets.push((
+        "K8s Manifest".into(),
+        "KubeMetal Stack".into(),
+        "rendered".into(),
+        AIRGAP_STACK_MANIFEST.into(),
+    ));
+
     // 매니페스트 유래 이미지를 덧붙인다. 번들에 동봉된 매니페스트를 먼저 보고(설치 대상과
     // 정확히 일치), 없으면 앱에 동봉된 리소스를 본다.
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
-    let bundled_manifests = airgap_dir.join("manifests");
-    let manifest_dir = if bundled_manifests.is_dir() {
-        bundled_manifests
-    } else {
-        resolve_bundled_resource(&resource_dir, "scripts/k8s")
-    };
+    let manifest_dir = airgap_manifest_dir(&airgap_dir, &resource_dir);
 
     for image in images_from_manifests(&manifest_dir) {
         let version = image.rsplit(':').next().unwrap_or("latest").to_string();
@@ -764,6 +788,58 @@ mod tests {
                 "{image}: no tag — cannot reproduce in an air-gapped environment"
             );
         }
+    }
+
+    /// kustomize sorts keys, so a container with no `args`/`command`/`env` renders as
+    /// `- image:` in the bundle's stack file (#352).
+    #[test]
+    fn images_from_manifests_reads_image_as_first_list_key() {
+        let dir = std::env::temp_dir().join(format!("km-images-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(
+            dir.join("kubemetal-stack.yaml"),
+            "      containers:\n      - image: example.invalid/a:1\n        name: a\n",
+        )
+        .expect("write fixture");
+        let images = images_from_manifests(&dir);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+        assert_eq!(images, ["example.invalid/a:1"]);
+    }
+
+    #[test]
+    fn airgap_images_come_from_the_app_until_the_bundle_has_a_rendered_stack() {
+        let root = std::env::temp_dir().join(format!("km-airgap-dir-{}", std::process::id()));
+        let (bundle, app) = (root.join("bundle"), root.join("app"));
+        let packaged = app.join("_up_/scripts/k8s");
+        std::fs::create_dir_all(bundle.join("manifests")).unwrap();
+        std::fs::create_dir_all(&packaged).unwrap();
+        std::fs::write(packaged.join("kustomization.yaml"), "resources: []\n").unwrap();
+        std::fs::write(packaged.join("app.yaml"), "image: example.invalid/app:1\n").unwrap();
+        let images = || images_from_manifests(&airgap_manifest_dir(&bundle, &app));
+
+        // After a failed render: the directory exists but is empty.
+        assert_eq!(images(), ["example.invalid/app:1"]);
+        // A bundle from before #352.
+        let old = bundle.join("manifests/mlflow-deployment.yaml");
+        std::fs::write(&old, "image: example.invalid/old:1\n").unwrap();
+        assert_eq!(images(), ["example.invalid/app:1"]);
+        std::fs::remove_file(&old).unwrap();
+
+        std::fs::write(
+            bundle.join(AIRGAP_STACK_MANIFEST),
+            "image: example.invalid/stack:1\n",
+        )
+        .unwrap();
+        assert_eq!(images(), ["example.invalid/stack:1"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn airgap_stack_manifest_matches_the_scripts() {
+        let lib = include_str!("../../../scripts/airgap/lib.sh");
+        assert!(lib.contains(&format!(
+            "BUNDLE_STACK_MANIFEST=\"{AIRGAP_STACK_MANIFEST}\""
+        )));
     }
 
     fn repo_images_helm_txt() -> std::path::PathBuf {
