@@ -3016,7 +3016,7 @@ mod tests {
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
         // Only this test's dedicated process group is signaled. Child initialization
         // is acknowledged before the leader writes its PID file.
-        std::fs::write(&script, "import os,signal,sys,time\npid=os.fork()\nif pid == 0:\n signal.signal(signal.SIGTERM,signal.SIG_IGN)\n open(sys.argv[1]+'.ready','w').close()\n if sys.argv[2] == 'unverified': os.execl('/bin/sleep','sleep','30')\n time.sleep(30)\nelse:\n while not os.path.exists(sys.argv[1]+'.ready'): time.sleep(.01)\n open(sys.argv[1],'w').write(str(pid))\n time.sleep(30)\n").unwrap();
+        std::fs::write(&script, "import os,signal,sys,time\npid=os.fork()\nif pid == 0:\n signal.signal(signal.SIGTERM,signal.SIG_IGN)\n open(sys.argv[1]+'.ready','w').close()\n if sys.argv[2] == 'unverified': os.execl('/bin/sleep','sleep','300')\n time.sleep(300)\nelse:\n while not os.path.exists(sys.argv[1]+'.ready'): time.sleep(.01)\n open(sys.argv[1],'w').write(str(pid))\n time.sleep(300)\n").unwrap();
         let pid_file = root.join("child.pid");
         let mut leader = std::process::Command::new(resolve_cli_path("python3").unwrap())
             .arg(&script)
@@ -3026,22 +3026,12 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = leader.id();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         // Existence is not completion: python creates the file empty before writing
         // the pid, so poll until the content parses.
-        let child_pid: u32 = loop {
-            if let Some(n) = std::fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-            {
-                break n;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "child pid was not written in time"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        };
+        let child_pid: u32 = crate::test_wait::eventually("child pid written", || {
+            std::fs::read_to_string(&pid_file).ok()?.trim().parse().ok()
+        })
+        .await;
         let start_time = services::process::process_start_time(pid).unwrap();
         let child_start_time = services::process::process_start_time(child_pid).unwrap();
         assert!(terminate_pid(pid, true, Some(start_time + 1))
@@ -3099,7 +3089,7 @@ mod tests {
         std::fs::write(
             package.join("train.py"),
             "import signal,sys,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n\
-             open(sys.argv[1],'w').close()\ntime.sleep(30)\n",
+             open(sys.argv[1],'w').close()\ntime.sleep(300)\n",
         )
         .unwrap();
         let ready = root.join("trainer.ready");
@@ -3110,7 +3100,7 @@ mod tests {
             p=subprocess.Popen([sys.executable,'-u','-m','mlx_vlm.train',sys.argv[1]])\n\
             while not os.path.exists(sys.argv[1]): time.sleep(.01)\n\
             open(sys.argv[2]+'.tmp','w').write(str(p.pid)); os.rename(sys.argv[2]+'.tmp',sys.argv[2])\n\
-            time.sleep(30)\n";
+            time.sleep(300)\n";
         let mut leader = std::process::Command::new(resolve_cli_path("python3").unwrap())
             .arg("-c")
             .arg(leader_script)
@@ -3121,20 +3111,10 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = leader.id();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let trainer_pid: u32 = loop {
-            if let Some(n) = std::fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-            {
-                break n;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "trainer never started"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        };
+        let trainer_pid: u32 = crate::test_wait::eventually("trainer started", || {
+            std::fs::read_to_string(&pid_file).ok()?.trim().parse().ok()
+        })
+        .await;
         let start_time = services::process::process_start_time(pid).unwrap();
         let trainer_start = services::process::process_start_time(trainer_pid).unwrap();
         let reaper = tokio::task::spawn_blocking(move || leader.wait().unwrap());
@@ -3862,12 +3842,18 @@ mod tests {
     /// #58: 진행 중인 중지에 되돌리기가 끼어들지 못한다(플래그 확인만 하던 때는 끼어들었다).
     #[tokio::test]
     async fn a_revert_cannot_begin_while_a_user_stop_is_running() {
+        // The stand-in says when SIGTERM arrived and exits only once `release` exists.
+        let release = std::env::temp_dir().join(format!("kubemetal-58-{}", std::process::id()));
+        let _ = std::fs::remove_file(&release);
         let mut child = tokio::process::Command::new("/bin/sh")
             .args([
                 "-c",
-                "trap 'sleep 1; exit 0' TERM; echo r; while :; do sleep 0.05; done",
+                "trap 'echo term; n=0; while [ ! -e \"$0\" ] && [ $n -lt 6000 ]; do sleep 0.05; \
+                 n=$((n+1)); done; exit 0' TERM; echo r; while :; do sleep 0.05; done",
             ])
+            .arg(&release)
             .stdout(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .unwrap();
         let mut ready = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -3876,16 +3862,24 @@ mod tests {
         *state.serving.lock().unwrap() = Some(dummy_serving_status(child.id().unwrap()));
         let reaper = tokio::spawn(async move { child.wait().await });
 
-        let (stopped, revert_refused) = tokio::join!(stop_model_serving_exclusive(&state), async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            state.claim_serving_lifecycle().is_err()
-        });
+        // The stop is not polled after `term` arrives, so it cannot finish before the check,
+        // however late this task runs.
+        let mut stop = std::pin::pin!(stop_model_serving_exclusive(&state));
+        tokio::select! {
+            biased;
+            line = ready.next_line() => assert_eq!(line.unwrap().as_deref(), Some("term")),
+            stopped = &mut stop => panic!("the stop ended early: {stopped:?}"),
+        }
+        let revert_refused = state.claim_serving_lifecycle().is_err();
+        std::fs::write(&release, "").unwrap();
+        let stopped = stop.await;
 
         assert!(revert_refused, "a revert began during the stop");
         assert!(stopped.is_ok(), "{stopped:?}");
         assert!(state.serving.lock().unwrap().is_none());
         assert!(state.claim_serving_lifecycle().is_ok());
         reaper.await.unwrap().unwrap();
+        let _ = std::fs::remove_file(&release);
     }
 
     /// #58: 프로세스가 살아 있다는 것만으로는 성공도 실패도 아니다.
@@ -4203,7 +4197,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_millis(50))
             .is_err());
         drop(held);
-        rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        rx.recv_timeout(crate::test_wait::HANG_LIMIT).unwrap();
         worker.join().unwrap();
     }
 
@@ -4453,7 +4447,7 @@ mod tests {
             def stop(s,f):\n open(sys.argv[1],'w').close()\n signal.signal(s,signal.SIG_DFL)\n os.kill(os.getpid(),s)\n\
             signal.signal(signal.SIGTERM,stop)\n\
             open(sys.argv[2],'w').close()\n\
-            for _ in range(3000): time.sleep(.01)\n";
+            for _ in range(30000): time.sleep(.01)\n";
         let mut leader = std::process::Command::new(resolve_cli_path("python3").unwrap())
             .arg("-c")
             .arg(script)
@@ -4463,14 +4457,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = leader.id();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !ready.exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "handler never installed"
-            );
-            tokio::task::yield_now().await;
-        }
+        crate::test_wait::eventually("handler installed", || ready.exists().then_some(())).await;
         assert_eq!(unsafe { libc::kill(-(pid as i32), libc::SIGSTOP) }, 0);
         // The app's reader reaps the wrapper; an unreaped zombie still counts as alive.
         let reaper = tokio::task::spawn_blocking(move || leader.wait().unwrap());
@@ -4546,7 +4533,7 @@ mod tests {
         std::fs::write(
             &script,
             "import signal,sys,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n\
-             open(sys.argv[1],'w').close()\ntime.sleep(30)\n",
+             open(sys.argv[1],'w').close()\ntime.sleep(300)\n",
         )
         .unwrap();
         let ready = root.join("ready");
@@ -4556,11 +4543,7 @@ mod tests {
             .process_group(0)
             .spawn()
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !ready.exists() {
-            assert!(std::time::Instant::now() < deadline, "child never ready");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        crate::test_wait::wait_for("child ready", || ready.exists().then_some(()));
         (child, root)
     }
 
