@@ -177,6 +177,76 @@ pub fn pid_is_alive(pid: u32) -> bool {
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+/// What the kernel says about `pid` as a child of this app. Until it is reaped a child keeps
+/// its pid and group id, so neither can belong to another process.
+#[derive(Debug)]
+pub(crate) enum ChildState {
+    Running,
+    /// Exited but not reaped; the status stays available to `wait`.
+    Exited(std::process::ExitStatus),
+    /// Reaped, or never a child of this app.
+    NotOurs,
+}
+
+pub(crate) fn child_state(pid: u32) -> ChildState {
+    use std::os::unix::process::ExitStatusExt;
+    // <sys/signal.h>; the libc crate does not export them for macOS.
+    const CLD_EXITED: i32 = 1;
+    const CLD_KILLED: i32 = 2;
+    const CLD_DUMPED: i32 = 3;
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) } != 0 {
+        return ChildState::NotOurs;
+    }
+    // macOS also reports a SIGSTOPped child here (si_code 5, measured), despite WEXITED.
+    match info.si_code {
+        CLD_EXITED => ChildState::Exited(ExitStatusExt::from_raw((info.si_status & 0xff) << 8)),
+        CLD_KILLED | CLD_DUMPED => ChildState::Exited(ExitStatusExt::from_raw(info.si_status)),
+        _ => ChildState::Running,
+    }
+}
+
+/// D68: whether no process of group `pgid` is alive. Zombies do not count; stopped processes
+/// do. Only the caller can know that the group id is still the one it means.
+pub(crate) fn process_group_is_empty(pgid: u32) -> bool {
+    // kill(-1) and kill(0) address other processes than a group of that number.
+    if pgid <= 1 || pgid > i32::MAX as u32 {
+        return true;
+    }
+    let group = pgid as i32;
+    if unsafe { libc::kill(-group, 0) } == 0 {
+        return false;
+    }
+    unsignalable_group_is_empty(group, std::io::Error::last_os_error().raw_os_error())
+}
+
+/// The answer when `kill(-group, 0)` failed with `errno`.
+fn unsignalable_group_is_empty(group: i32, errno: Option<i32>) -> bool {
+    if errno == Some(libc::ESRCH) {
+        return true;
+    }
+    // EPERM: only zombies are left, or members this user may not signal. getpgid fails for
+    // a zombie (measured), so a member that still answers is alive.
+    let mut pids = [0i32; 1024];
+    let size = std::mem::size_of_val(&pids) as i32;
+    let count = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), size) };
+    count >= 0
+        && !pids[..(count as usize).min(pids.len())]
+            .iter()
+            .any(|pid| unsafe { libc::getpgid(*pid) } == group)
+}
+
+/// File name of the executable `pid` runs, without its arguments.
+pub(crate) fn executable_name(pid: u32) -> Option<String> {
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let size = path.len() as u32;
+    let length = unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), size) };
+    let path = std::str::from_utf8(path.get(..usize::try_from(length).ok()?)?).ok()?;
+    let name = std::path::Path::new(path).file_name()?;
+    Some(name.to_str()?.to_owned())
+}
+
 /// Returns sysinfo's process start time (Unix seconds) for PID identity checks.
 pub fn process_start_time(pid: u32) -> Option<u64> {
     if pid == 0 || pid > i32::MAX as u32 {
@@ -357,6 +427,26 @@ mod tests {
     fn resolve_cli_path_reports_searched_dirs_on_failure() {
         let err = resolve_cli_path("kubemetal-definitely-not-a-real-binary").unwrap_err();
         assert!(err.contains("/bin"), "search paths are not listed: {err}");
+    }
+
+    /// EPERM alone proves nothing: it also comes from live members of another user.
+    #[test]
+    fn a_group_that_refuses_signals_is_empty_only_without_live_members() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = child.id() as i32;
+        let alive = unsignalable_group_is_empty(group, Some(libc::EPERM));
+        child.kill().unwrap();
+        while !matches!(child_state(child.id()), ChildState::Exited(_)) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let zombie = unsignalable_group_is_empty(group, Some(libc::EPERM));
+        child.wait().unwrap();
+        assert_eq!((alive, zombie), (false, true));
     }
 
     #[test]

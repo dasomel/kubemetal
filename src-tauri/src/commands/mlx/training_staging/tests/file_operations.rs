@@ -225,7 +225,7 @@ fn late_stop_after_child_exit_publishes_the_committed_promotion() {
     let outcome = done(&attempt, 0);
     let stopped = active_stop(&state);
     finalize_with(&state, &mut attempt, &stopped, outcome, &|| {
-        request_stop(&state, 42).unwrap();
+        assert_eq!(request_stop(&state, 42, || true), Ok(None));
     })
     .unwrap();
     let slot = state.training.lock().unwrap();
@@ -247,7 +247,7 @@ fn late_stop_failure(break_it: &dyn Fn(&std::path::Path, &std::path::Path)) {
     let (out, final_path) = (attempt.out_dir(), attempt.final_path());
     finalize_with(&state, &mut attempt, &stopped, outcome, &|| {
         break_it(&out, &final_path);
-        request_stop(&state, 42).unwrap();
+        assert_eq!(request_stop(&state, 42, || true), Ok(None));
     })
     .unwrap();
     assert_eq!(persisted(&attempt), AttemptState::Failed);

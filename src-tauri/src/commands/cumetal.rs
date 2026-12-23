@@ -150,6 +150,7 @@ mod tests {
             error: None,
             adapter_name: "smoke-admission-test".into(),
             mlflow_run_id: None,
+            stop_error: None,
         }
     }
 

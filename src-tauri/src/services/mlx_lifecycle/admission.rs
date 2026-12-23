@@ -23,6 +23,8 @@ pub const TRAINING_STATUSES: &[(&str, TrainingStatusClass)] = &[
     ("paused_memory_pressure", TrainingStatusClass::NonTerminal),
     ("paused_battery", TrainingStatusClass::NonTerminal),
     ("paused_thermal", TrainingStatusClass::NonTerminal),
+    // D68: the run is being ended and a process of its group may still be alive.
+    ("stopping", TrainingStatusClass::NonTerminal),
     ("done", TrainingStatusClass::Terminal),
     ("error", TrainingStatusClass::Terminal),
     ("killed", TrainingStatusClass::Terminal),
@@ -30,7 +32,7 @@ pub const TRAINING_STATUSES: &[(&str, TrainingStatusClass)] = &[
 
 /// 학습 상태가 아직 결말이 나지 않았는가(= 진행 중으로 간주해 새 요청을 거부해야 하는가).
 ///
-/// 종착 상태는 `done`/`error`/`killed` 뿐이다. `running`과 모든 `paused*`는 비종료다.
+/// 종착 상태는 `done`/`error`/`killed` 뿐이다. `running`, 모든 `paused*`, `stopping`은 비종료다.
 pub fn is_non_terminal_training_status(status: &str) -> bool {
     !TRAINING_STATUSES
         .iter()
@@ -42,7 +44,12 @@ pub fn is_non_terminal_training_status(status: &str) -> bool {
 /// 상태와 pid를 항상 담는다. `paused*` 상태면 사용자가 취해야 할 다음 행동(재개 또는 중지
 /// 후 재시작)을 안내한다 — 그냥 거부만 하면 슬롯이 고아처럼 보여 사용자가 막힌 이유를 알 수 없다.
 pub fn in_progress_rejection_message(status: &str, pid: u32) -> String {
-    if status.starts_with("paused") {
+    if status == "stopping" {
+        format!(
+            "Training is already in progress (status: {status}, PID {pid}). \
+             Wait for the stop to finish before starting a new one."
+        )
+    } else if status.starts_with("paused") {
         format!(
             "Training is already in progress (status: {status}, PID {pid}). \
              Resume or stop it before starting a new one."

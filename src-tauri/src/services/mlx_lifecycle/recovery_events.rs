@@ -21,7 +21,10 @@ pub struct RecoveryEvent {
 }
 
 impl RecoveryEvent {
-    pub fn record(self, app: &tauri::AppHandle) -> crate::commands::guardrails::GuardrailEvent {
+    pub fn record<R: tauri::Runtime>(
+        self,
+        app: &tauri::AppHandle<R>,
+    ) -> crate::commands::guardrails::GuardrailEvent {
         crate::commands::guardrails::record_guardrail_event(
             app,
             self.action,
@@ -92,7 +95,7 @@ pub fn mlflow_reconciliation_event(
 /// 사용자가 요청하지 않은 학습 프로세스 종료(시그널 사망 또는 non-zero exit).
 ///
 /// - `user_stopped`: `kill_mlx_process`가 시그널 전에 남긴 중지 의도(stop flag 또는 슬롯의
-///   `killed`). 사용자 중지는 충돌처럼 보이면 안 되므로 이벤트를 만들지 않는다.
+///   `stopping`, D68). 사용자 중지는 충돌처럼 보이면 안 되므로 이벤트를 만들지 않는다.
 /// - `setup_error`: spawn 직후 준비(`mark_running`)가 실패하면 `run_mlx_finetune`이 직접
 ///   SIGTERM을 보내거나(시작 시각을 알 때) 결과 승격을 거부한다. 앱이 시작한 종료이므로
 ///   `unexpected_exit`(signal=15만 남아 원인이 가려진다)가 아니라 `setup_failed`로, 관측한

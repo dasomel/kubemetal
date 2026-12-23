@@ -50,6 +50,7 @@ fn training() -> TrainingStatus {
         error: None,
         adapter_name: "s2".into(),
         mlflow_run_id: None,
+        stop_error: None,
     }
 }
 fn ready(home: &TempHome) -> (MlxState, Attempt) {
@@ -100,6 +101,7 @@ fn assert_failed(state: &MlxState, attempt: &Attempt, expected: AttemptState) {
 
 mod file_operations;
 mod safety;
+mod stop;
 
 fn active_stop(state: &MlxState) -> Arc<AtomicBool> {
     state

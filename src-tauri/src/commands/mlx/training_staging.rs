@@ -3,14 +3,16 @@
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{MlxState, TrainingStatus};
+use super::{MlxState, StopFailure, TrainingStatus};
 use crate::services::adapter_staging::{self, Attempt, AttemptState, AttemptSummary};
 use crate::services::mlx_lifecycle::{
     self, recovery_events, MlflowRunReconciliation, RecoveryEvent,
 };
+use crate::services::process::{child_state, process_group_is_empty, ChildState};
 
 #[derive(Default)]
 pub(super) struct CompletionReport {
@@ -97,41 +99,156 @@ pub(super) fn apply_event(training: &mut TrainingStatus, value: &Value) {
     }
 }
 
-pub(super) fn request_stop(state: &MlxState, pid: u32) -> Result<(), String> {
+/// Records the stop intent and moves the run to the non-terminal "stopping" (D68). Returns
+/// the status it had, or `None` when there is nothing to stop: no unfinished run owns `pid`,
+/// or `finished` says its processes ended before any stop was accepted.
+///
+/// `finished` is asked under the slot lock, so this is the one moment that decides: a run
+/// with a live process here is stopped and never promoted, even if it exits 0 right after.
+pub(super) fn request_stop(
+    state: &MlxState,
+    pid: u32,
+    finished: impl FnOnce() -> bool,
+) -> Result<Option<String>, String> {
     let mut slot = state.training.lock().map_err(|e| e.to_string())?;
-    if let Some(training) = slot
+    let Some(training) = slot
         .as_mut()
         .filter(|t| t.pid == pid && mlx_lifecycle::is_non_terminal_training_status(&t.status))
-    {
-        if let Some((stop_pid, stopped)) = state
-            .training_stop
-            .lock()
-            .map_err(|e| e.to_string())?
-            .as_ref()
-        {
-            if *stop_pid == pid {
-                stopped.store(true, Ordering::SeqCst);
-            }
-        }
-        training.status = "killed".into();
+    else {
+        return Ok(None);
+    };
+    let stop = state.training_stop.lock().map_err(|e| e.to_string())?;
+    let intent = stop.as_ref().filter(|(run, _)| *run == pid);
+    if finished() && !intent.is_some_and(|(_, stopped)| stopped.load(Ordering::SeqCst)) {
+        return Ok(None);
     }
-    Ok(())
+    // Never taken back once accepted, so this run cannot be promoted.
+    if let Some((_, stopped)) = intent {
+        stopped.store(true, Ordering::SeqCst);
+    }
+    training.stop_error = None;
+    Ok(Some(std::mem::replace(
+        &mut training.status,
+        "stopping".into(),
+    )))
 }
 
-// Caller holds the training slot lock, so finalize cannot consume an optimistic
-// stop while the signal-error path restores its error outcome.
-pub(super) fn clear_stop_intent(state: &MlxState, pid: u32) -> Result<(), String> {
-    if let Some((stop_pid, stopped)) = state
-        .training_stop
-        .lock()
-        .map_err(|e| e.to_string())?
-        .as_ref()
-    {
-        if *stop_pid == pid {
-            stopped.store(false, Ordering::SeqCst);
+/// Stops a tracked training run (D68). `terminate` is lazy: nothing is signaled before the
+/// stop intent is recorded. Its `Ok` means the whole group is gone ("killed"); after an
+/// `Err` the status says what the run is really doing, and Stop can be tried again.
+///
+/// `Ok(false)`: the run had already finished before any stop reached it. Nothing is
+/// recorded and it completes as usual, including promotion (D45).
+pub(super) async fn stop(
+    state: &MlxState,
+    pid: u32,
+    finished: impl FnOnce() -> bool,
+    terminate: impl std::future::Future<Output = Result<(), StopFailure>>,
+) -> Result<bool, String> {
+    let Ok(_one) = state.training_termination.try_lock() else {
+        return Err("Stop is already in progress for this run.".into());
+    };
+    let Some(previous) = request_stop(state, pid, finished)? else {
+        return Ok(false);
+    };
+    let result = terminate.await;
+    let mut slot = state.training.lock().map_err(|e| e.to_string())?;
+    let unfinished = slot
+        .as_mut()
+        .filter(|t| t.pid == pid && mlx_lifecycle::is_non_terminal_training_status(&t.status));
+    // The reader publishes an outcome only for an empty group: the run is over.
+    let Some(training) = unfinished else {
+        return Ok(true);
+    };
+    let Err(failure) = result else {
+        training.status = "killed".into();
+        return Ok(true);
+    };
+    // Without its wrapper the run stays "stopping" and belongs to `wait_for_group_end`: the
+    // guardrails must not signal what could not be verified.
+    if !matches!(child_state(pid), ChildState::Exited(_)) {
+        // A delivered group SIGTERM is followed by SIGCONT, so the run is running;
+        // without a signal it is still in the state it had.
+        training.status = if failure.signal_sent {
+            "running".into()
+        } else {
+            previous
+        };
+    }
+    // Cost of keeping the intent: a run that goes on and completes is not promoted
+    // (its staging output is kept).
+    training.stop_error = Some(format!(
+        "{} This run's output will not be saved, even if it finishes. Press Stop again.",
+        failure.message
+    ));
+    Err(failure.message)
+}
+
+/// How long the wrapper's helpers may outlive it before they are treated as survivors.
+const SURVIVOR_GRACE: Duration = Duration::from_millis(500);
+/// How often a survivor that could not be ended is checked and tried again.
+const SURVIVOR_RECHECK: Duration = Duration::from_secs(1);
+
+/// D68: returns the wrapper's exit status once no process of its group is alive. The wrapper
+/// is not reaped here, which keeps the group id ours throughout. Survivors live and die with
+/// it (D17): verified ones are ended; anything else is never signaled, keeps the run
+/// unfinished with a visible error, and is checked until it exits.
+pub(super) async fn wait_for_group_end(state: &MlxState, pid: u32) -> std::io::Result<ExitStatus> {
+    let exit = wrapper_exit(pid).await;
+    let grace = Instant::now() + SURVIVOR_GRACE;
+    while !process_group_is_empty(pid) {
+        if Instant::now() < grace {
+            tokio::time::sleep(super::SIGTERM_POLL_INTERVAL).await;
+            continue;
+        }
+        end_survivors(state, pid).await;
+        if !process_group_is_empty(pid) {
+            tokio::time::sleep(SURVIVOR_RECHECK).await;
         }
     }
-    Ok(())
+    exit
+}
+
+async fn wrapper_exit(pid: u32) -> std::io::Result<ExitStatus> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut child_changed = signal(SignalKind::child()).ok();
+    loop {
+        match child_state(pid) {
+            ChildState::Exited(status) => return Ok(status),
+            ChildState::NotOurs => return Err(std::io::Error::from_raw_os_error(libc::ECHILD)),
+            ChildState::Running => {}
+        }
+        // SIGCHLD wakes this at once; the sleep only covers a missing or lost one.
+        tokio::select! {
+            Some(_) = async { child_changed.as_mut()?.recv().await } => {}
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+    }
+}
+
+async fn end_survivors(state: &MlxState, pid: u32) {
+    // Waits for a Stop in flight; it may have ended the group already.
+    let _one = state.training_termination.lock().await;
+    let update = |error: Option<String>| {
+        if let Ok(mut slot) = state.training.lock() {
+            if let Some(training) = slot.as_mut().filter(|t| {
+                t.pid == pid && mlx_lifecycle::is_non_terminal_training_status(&t.status)
+            }) {
+                training.status = "stopping".into();
+                training.stop_error = error.or(training.stop_error.take());
+            }
+        }
+    };
+    if process_group_is_empty(pid) {
+        return;
+    }
+    update(None);
+    if let Err(failure) = super::terminate_pid_reporting(pid, true, None).await {
+        update(Some(format!(
+            "{} The run ends when that process exits.",
+            failure.message
+        )));
+    }
 }
 
 pub(super) fn spawn(
@@ -191,6 +308,8 @@ pub(super) struct FinalizeOutcome {
     pub exit_event: Option<RecoveryEvent>,
 }
 
+/// Call only once the run's group is empty (`wait_for_group_end`): this hashes the output and
+/// publishes the terminal status.
 pub(super) fn finalize(
     state: &MlxState,
     attempt: &mut Attempt,
@@ -203,8 +322,8 @@ pub(super) fn finalize(
 /// Records the unexpected-exit event first so the MLflow event can cite it as its cause,
 /// then applies the KILLED update and records its real outcome — a failed update is
 /// recorded as failed, never as converged (D22).
-pub(super) async fn settle(
-    app: &tauri::AppHandle,
+pub(super) async fn settle<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     pid: u32,
     finalized: Result<Result<FinalizeOutcome, String>, tokio::task::JoinError>,
 ) {
@@ -260,8 +379,7 @@ fn finalize_with(
                 outcome.exit.as_ref().ok(),
             )
         });
-        let killed = stopped.load(Ordering::SeqCst)
-            || training.as_ref().is_some_and(|t| t.status == "killed");
+        let killed = stopped.load(Ordering::SeqCst);
         // #13 AC11: same `killed` as the slot outcome, so a user stop never reads as a crash.
         let exit_event = recovery_events::unexpected_exit_event(
             outcome.pid,
@@ -325,23 +443,20 @@ fn finalize_with(
         adapter_staging::promote(attempt, &admission).map_err(|e| e.to_string())
     });
     // D22 invariant: the published slot must match attempt.json and the filesystem.
-    // `killed` is decided once, before hashing, from whether the stop reached the child
-    // before it ended (a child that exited 0 with `done` cannot be killed afterwards).
-    // A stop landing during hashing is a no-op on a dead process: it must neither
-    // un-promote a committed adapter nor hide a real failure behind "killed".
+    // `killed` was decided before hashing: this runs only for an empty group (D68), so no
+    // stop can be accepted any more (`request_stop`).
     let mut published = None;
     {
         let mut slot = state.training.lock().map_err(|e| e.to_string())?;
         let training = owned_slot(state, &mut slot, stopped, outcome.pid)?;
         if let Some(training) = training {
-            // "killed" here is only the optimistic mark of a late stop (see above).
-            let live = mlx_lifecycle::is_non_terminal_training_status(&training.status)
-                || training.status == "killed";
+            let live = mlx_lifecycle::is_non_terminal_training_status(&training.status);
             match &result {
                 Ok(promoted) if live => {
                     training.adapter_path =
                         Some(promoted.final_path.to_string_lossy().into_owned());
                     training.error = None;
+                    training.stop_error = None;
                     training.status = "done".into();
                     published = Some(());
                 }
@@ -350,6 +465,7 @@ fn finalize_with(
                     training.adapter_path = None;
                     training.status = if killed { "killed" } else { "error" }.into();
                     training.error = (!killed).then_some(error.clone());
+                    training.stop_error = None;
                 }
                 Err(_) => {}
             }

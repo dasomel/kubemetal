@@ -79,6 +79,7 @@ async fn benchmark_checks_training_before_resource_admission_without_mutating_sl
         error: None,
         adapter_name: "benchmark-admission-test".into(),
         mlflow_run_id: None,
+        stop_error: None,
     });
     let guardrails = GuardrailState::default();
     poison(&guardrails.thermal_pause_enabled);
@@ -202,6 +203,7 @@ async fn reservation_released_after_err_path() {
             error: None,
             adapter_name: "test".into(),
             mlflow_run_id: None,
+            stop_error: None,
         });
         let guardrails = GuardrailState::default();
         let error = check_gpu_benchmark_admission(&state, &guardrails)
