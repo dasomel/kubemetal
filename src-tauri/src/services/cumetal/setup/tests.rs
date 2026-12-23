@@ -1,3 +1,4 @@
+use crate::test_wait::{eventually, HANG_LIMIT};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -569,15 +570,11 @@ fn status_sel(toolchain: bool, cli: bool) -> CumetalSetupStatus {
 }
 
 async fn wait_done(state: &CumetalSetupState) -> SetupJob {
-    for _ in 0..500 {
-        if let Some(job) = state.current_job().unwrap() {
-            if job.state != SetupJobState::Running && !state.busy.load(Ordering::SeqCst) {
-                return job;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("job did not finish");
+    eventually("job did not finish", || {
+        let job = state.current_job().unwrap()?;
+        (job.state != SetupJobState::Running && !state.busy.load(Ordering::SeqCst)).then_some(job)
+    })
+    .await
 }
 
 #[tokio::test]
@@ -665,7 +662,7 @@ async fn backend_refuses_the_brew_step_under_a_developer_dir_override() {
     assert!(runner.calls.lock().unwrap().is_empty(), "brew must not run");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancel_during_the_pre_start_probe_prevents_the_job() {
     let state = Arc::new(CumetalSetupState::default());
     let runner = StubRunner::new(vec![], vec![status(true, false, false)]);
@@ -734,7 +731,7 @@ async fn a_failed_command_stops_the_plan_and_keeps_its_output() {
     assert!(job.error.unwrap().contains("could not find"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn only_one_job_at_a_time_and_cancel_stops_it() {
     let state = CumetalSetupState::default();
     let runner = StubRunner::new(vec![Script::Hang], vec![status(true, false, false)]);
@@ -843,20 +840,25 @@ fn long_lines_are_capped() {
 async fn system_runner_cancel_kills_the_process_group() {
     let spec = ChildSpec {
         program: "sleep".into(),
-        args: vec!["30".into()],
+        args: vec!["300".into()],
         env: Vec::new(),
         env_remove: Vec::new(),
-        timeout: Duration::from_secs(60),
+        timeout: Duration::from_secs(600),
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
     let (tx, rx) = watch::channel(false);
-    let started = std::time::Instant::now();
-    let run = tokio::spawn(SystemSetupRunner.run_child(spec, JobLog(job), rx));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let run = tokio::spawn(SystemSetupRunner.run_child(spec, JobLog(job.clone()), rx));
+    eventually("child started", || {
+        job.lock().unwrap().as_ref().unwrap().pgid
+    })
+    .await;
     tx.send(true).unwrap();
-    let outcome = run.await.unwrap();
+    // The cancel must not wait for the child (300 s) or the step timeout (600 s).
+    let outcome = tokio::time::timeout(HANG_LIMIT, run)
+        .await
+        .expect("the cancel waited for the child")
+        .unwrap();
     assert!(matches!(outcome, ChildOutcome::Cancelled));
-    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[tokio::test]
@@ -869,7 +871,7 @@ async fn system_runner_streams_output_lines() {
         ],
         env: Vec::new(),
         env_remove: Vec::new(),
-        timeout: Duration::from_secs(10),
+        timeout: HANG_LIMIT,
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
     let (_tx, rx) = watch::channel(false);
@@ -938,21 +940,18 @@ async fn pump_treats_cr_as_a_break_and_bounds_each_line() {
     assert_eq!(job_lines(&job).len(), 1);
 }
 
-async fn wait_dead(pid: u32) -> bool {
-    for _ in 0..100 {
-        if !crate::services::process::pid_is_alive(pid) {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    false
+async fn wait_dead(pid: u32) {
+    eventually(&format!("process {pid} ended"), || {
+        (!crate::services::process::pid_is_alive(pid)).then_some(())
+    })
+    .await
 }
 
-fn first_pid(job: &Arc<Mutex<Option<SetupJob>>>) -> u32 {
-    job_lines(job)
-        .iter()
-        .find_map(|l| l.trim().parse().ok())
-        .expect("child printed a pid")
+async fn first_pid(job: &Arc<Mutex<Option<SetupJob>>>) -> u32 {
+    eventually("child printed a pid", || {
+        job_lines(job).iter().find_map(|l| l.trim().parse().ok())
+    })
+    .await
 }
 
 /// Leader exits on SIGTERM but its child ignores TERM: the group still gets SIGKILL.
@@ -962,23 +961,24 @@ async fn cancel_kills_grandchildren_even_after_the_leader_exits() {
         program: "sh".into(),
         args: vec![
             "-c".into(),
-            "(trap '' TERM; sleep 30) & echo $!; wait".into(),
+            "(trap '' TERM; echo ready; sleep 300) & echo $!; wait".into(),
         ],
         env: Vec::new(),
         env_remove: Vec::new(),
-        timeout: Duration::from_secs(60),
+        timeout: Duration::from_secs(600),
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
     let (tx, rx) = watch::channel(false);
     let run = tokio::spawn(SystemSetupRunner.run_child(spec, JobLog(job.clone()), rx));
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let grandchild = first_pid(&job);
+    let grandchild = first_pid(&job).await;
+    // Cancelling before the trap is installed would end the grandchild with SIGTERM alone.
+    eventually("grandchild ignores TERM", || {
+        job_lines(&job).iter().any(|l| l == "ready").then_some(())
+    })
+    .await;
     tx.send(true).unwrap();
     assert!(matches!(run.await.unwrap(), ChildOutcome::Cancelled));
-    assert!(
-        wait_dead(grandchild).await,
-        "grandchild {grandchild} survived the cancel"
-    );
+    wait_dead(grandchild).await;
 }
 
 /// The leader exits normally but a background child keeps the pipe open: the group is killed and
@@ -987,23 +987,23 @@ async fn cancel_kills_grandchildren_even_after_the_leader_exits() {
 async fn normal_exit_kills_lingering_group_members_and_does_not_hang() {
     let spec = ChildSpec {
         program: "sh".into(),
-        args: vec!["-c".into(), "sleep 30 & echo $!".into()],
+        args: vec!["-c".into(), "sleep 300 & echo $!".into()],
         env: Vec::new(),
         env_remove: Vec::new(),
-        timeout: Duration::from_secs(60),
+        timeout: Duration::from_secs(600),
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
     let (_tx, rx) = watch::channel(false);
-    let started = std::time::Instant::now();
-    let outcome = SystemSetupRunner
-        .run_child(spec, JobLog(job.clone()), rx)
-        .await;
+    let run = SystemSetupRunner.run_child(spec, JobLog(job.clone()), rx);
+    // The step must not wait for the lingering child, which holds the pipes for 300 s.
+    let outcome = tokio::time::timeout(HANG_LIMIT, run)
+        .await
+        .expect("the step waited for the lingering child");
     assert!(matches!(
         outcome,
         ChildOutcome::Exited { code: Some(0), .. }
     ));
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(wait_dead(first_pid(&job)).await);
+    wait_dead(first_pid(&job).await).await;
     assert!(job.lock().unwrap().as_ref().unwrap().pgid.is_none());
 }
 

@@ -4,6 +4,8 @@ mod update_menu;
 
 #[cfg(test)]
 mod ipc_types_drift;
+#[cfg(test)]
+mod test_wait;
 
 use commands::access::get_service_access;
 use commands::colima::{
