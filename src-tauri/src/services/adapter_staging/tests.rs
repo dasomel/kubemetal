@@ -107,6 +107,7 @@ fn attempt_json_is_never_observable_half_written() {
     // A stale temp from a crashed writer must not influence readers.
     fs::write(dir.join(".attempt.json.tmp-0-0"), b"{ half").unwrap();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (first_read, has_read) = std::sync::mpsc::channel();
     let reader = {
         let (dir, stop) = (dir.clone(), stop.clone());
         std::thread::spawn(move || {
@@ -114,12 +115,17 @@ fn attempt_json_is_never_observable_half_written() {
             while !stop.load(Ordering::Relaxed) {
                 read_record(&dir).expect("record must always parse");
                 reads += 1;
+                if reads == 1 {
+                    first_read.send(()).unwrap();
+                }
                 // Yield so the poller does not starve unrelated timing-sensitive tests.
                 std::thread::sleep(std::time::Duration::from_micros(200));
             }
             reads
         })
     };
+    // Writes must overlap the reader, which a busy host may start late.
+    has_read.recv_timeout(crate::test_wait::HANG_LIMIT).unwrap();
     let mut rec = a.record.clone();
     for i in 0..40 {
         rec.iters = i;

@@ -860,6 +860,7 @@ mod tests {
     /// 그 PID가 실제로 죽었는지 `kill -0`으로 확인한다.
     #[tokio::test]
     async fn hung_benchmark_process_is_killed_on_timeout() {
+        use crate::test_wait::HANG_LIMIT;
         let tmp_dir = std::env::temp_dir().join(format!(
             "kubemetal-gpu-benchmark-timeout-test-{}",
             std::process::id()
@@ -870,46 +871,59 @@ mod tests {
         std::fs::write(
             &script_path,
             format!(
-                "#!/bin/sh\necho $$ > {}\nexec sleep 30\n",
+                "#!/bin/sh\necho $$ > {}\nexec sleep 300\n",
                 marker_path.display()
             ),
         )
         .expect("write sleepy.sh");
 
         let venv_py = PathBuf::from("/bin/sh");
-        // 부하가 걸린 CI에서도 sh가 pid를 기록할 시간이 충분하도록 2초를 준다(sleep 30보다 훨씬 짧게 — 자연 종료가 킬로 오인되지 않도록).
-        let short_timeout = Duration::from_secs(2);
-
-        let result =
-            run_gpu_benchmark_inner_with_timeout(&venv_py, &script_path, short_timeout).await;
-        let err = result.expect_err("a short timeout on a sleeping process must error");
+        // 타임아웃은 sh가 pid를 기록한 뒤에 가상 시계로 만료시킨다(#359). 루프가 계속
+        // yield하는 동안에는 시계가 저절로 넘어가지 않는다.
+        let timeout = Duration::from_secs(3600);
+        tokio::time::pause();
+        let mut run = std::pin::pin!(run_gpu_benchmark_inner_with_timeout(
+            &venv_py,
+            &script_path,
+            timeout
+        ));
+        let started = std::time::Instant::now();
+        let pid: u32 = loop {
+            tokio::select! {
+                biased;
+                result = &mut run => panic!("ended before the timeout: {:?}", result.err()),
+                () = tokio::task::yield_now() => {}
+            }
+            let written = std::fs::read_to_string(&marker_path).unwrap_or_default();
+            if let Some(pid) = written.strip_suffix('\n') {
+                break pid.parse().expect("marker file must contain a pid");
+            }
+            assert!(
+                started.elapsed() < HANG_LIMIT,
+                "sleepy.sh never wrote its pid"
+            );
+        };
+        tokio::time::advance(timeout).await;
+        tokio::time::resume();
+        let result = tokio::time::timeout(HANG_LIMIT, run)
+            .await
+            .expect("the timeout did not end the run");
+        let err = result.expect_err("a timeout on a sleeping process must error");
         assert!(err.contains("timed out"), "unexpected error: {err}");
 
-        let pid_str = std::fs::read_to_string(&marker_path)
-            .expect("sleepy.sh must have written its pid before sleeping");
-        let pid: u32 = pid_str
-            .trim()
-            .parse()
-            .expect("marker file must contain a pid");
-        // 킬 직후엔 좀비로 남아 kill -0이 성공할 수 있으므로, 한 번이 아니라 최대 3초간 재확인한다.
-        let mut still_alive = true;
-        for _ in 0..30 {
-            still_alive = std::process::Command::new("kill")
+        // 킬 직후엔 좀비로 남아 kill -0이 성공할 수 있으므로 죽을 때까지 재확인한다. sleep 300보다
+        // 훨씬 짧게 기다리므로 자연 종료가 킬로 오인되지 않는다.
+        crate::test_wait::eventually("benchmark process killed (kill_on_drop)", || {
+            let alive = std::process::Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
                 .expect("kill -0 should run")
                 .success();
-            if !still_alive {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(
-            !still_alive,
-            "benchmark process (pid {pid}) survived the timeout — kill_on_drop missing?"
-        );
+            (!alive).then_some(())
+        })
+        .await;
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
@@ -1016,7 +1030,14 @@ mod tests {
     /// 정작 검사하려는 것(경로 해석이 되는가)과 무관해진다.
     #[tokio::test]
     async fn metal_gpu_metrics_read_through_external_command() {
+        // 제품의 1초 타임아웃은 부하가 걸린 호스트에서 정상적으로 "측정 불가"가 된다(#359).
+        // 여기서 보는 것은 수집 경로이므로, 끝나지 않는 blocking 작업으로 가상 시계의 자동
+        // 진행을 막아 둔다. HANG_LIMIT이 지나면 풀려 타임아웃이 걸린다.
+        tokio::time::pause();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || held.recv_timeout(crate::test_wait::HANG_LIMIT));
         let (pct, mem_gb) = get_metal_gpu_metrics().await;
+        drop(release);
 
         // 같은 순간을 두 번 읽을 수는 없으므로(사용률은 매 순간 변한다) 필드의 존재 여부만
         // 맞춘다 — external_command 경로가 깨지면 값이 아니라 **필드가 통째로** 사라진다.

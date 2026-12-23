@@ -94,7 +94,10 @@ fn removal_waits_for_the_staging_root_lock() {
     );
     assert!(kept.join("payload/a.bin").exists());
     drop(held);
-    assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap().is_ok());
+    assert!(rx
+        .recv_timeout(crate::test_wait::HANG_LIMIT)
+        .unwrap()
+        .is_ok());
     worker.join().unwrap();
     assert!(root.attempts().is_empty());
 }
