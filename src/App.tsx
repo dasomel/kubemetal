@@ -20,6 +20,7 @@ import { AirgapManagerView } from './components/airgap/AirgapManagerView';
 import { useColima } from './hooks/useColima';
 import { useMlx } from './hooks/useMlx';
 import { useServiceAccess } from './hooks/useServiceAccess';
+import { useExternalTarget } from './hooks/useDeployTarget';
 import { useKagentDiagnosticsSnapshot } from './state/kagentDiagnosticsStore';
 import { useTranslation } from './i18n/i18nContext';
 import { Shield, Sparkles, Terminal } from 'lucide-react';
@@ -40,6 +41,7 @@ export const App: React.FC = () => {
   const { mlxStatus } = useMlx();
   const access = useServiceAccess();
   const kagentSnapshot = useKagentDiagnosticsSnapshot();
+  const externalTarget = useExternalTarget();
 
   const clusterRunning = status?.is_running ?? false;
   const k8sActive = status?.kubernetes_active ?? false;
@@ -54,8 +56,8 @@ export const App: React.FC = () => {
 
   const bannerCopy: Record<'bootstrap' | 'provision' | 'ready', string> = {
     bootstrap: t('dashboard.bannerBootstrap'),
-    provision: t('dashboard.bannerProvision'),
-    ready: t('dashboard.bannerReady'),
+    provision: t(externalTarget ? 'dashboard.bannerProvisionColima' : 'dashboard.bannerProvision'),
+    ready: t(externalTarget ? 'dashboard.bannerReadyColima' : 'dashboard.bannerReady'),
   };
 
   useEffect(() => {
@@ -215,6 +217,7 @@ export const App: React.FC = () => {
                       stack={stackReady}
                       integration={integrationWired}
                       forwarding={forwardingActive}
+                      externalTarget={externalTarget}
                     />
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                       <ClusterControl compact />

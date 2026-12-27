@@ -1,0 +1,87 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-colima-readiness-labels",
+  "task": "Fix #376: with an external deploy target saved, readiness text says it describes the app's own Colima cluster",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      "docs/02-requirements.md",
+      "docs/mistakes-log.md",
+      "src-tauri/src/commands/health.rs",
+      "src-tauri/src/commands/kagent.rs",
+      "src-tauri/src/services/health_classification.rs",
+      "src/App.tsx",
+      "src/components/dashboard/StatusSummaryStrip.tsx",
+      "src/components/kagent/KagentOpsView.tsx",
+      "src/components/pipeline/PipelineView.tsx",
+      "src/components/services/ProvisionPanel.tsx",
+      "src/hooks/useDeployTarget.ts",
+      "src/i18n/translations.ts",
+      "src/types/ipc.ts",
+      "src/lib/deployTargetScope.ts",
+      "tests/frontend/colima-scope-labels.test.mjs",
+      ".agents/evals/traces/2026-12-colima-readiness-labels.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #376 and its comments: dashboard banner, ready strip, pipeline infrastructure stage, kagent diagnostics namespace wording, ProvisionPanel ports. No new cluster probe, no cluster operation, no app start, nothing done in ~/.kubemetal."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "The new tests failed on the old code (the Rust one behind a behaviour-preserving seam).",
+      "evidence": [
+        "test:pnpm test:frontend before the change: 25 of the new frontend tests failed, then 2 kagent label tests before their fix",
+        "test:cargo test --lib the_diagnosis_names_the_namespace_it_queried failed with 'default namespace' for a kubemetal query"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "A known non-Colima target changes the banner (provision and ready), strip headline and forwarding label, and adds a scope line to the infrastructure stage. KagentDiagnosticReport carries stack_namespace, used by recent_diagnosis and the target label. ProvisionPanel shows the backend-assigned ports and reads them again after forwarding."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the committed tree except this trace, independent parts in parallel and test_simulated_gpu.sh in its own call.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 904 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 203 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Each new condition was broken once and a test failed, then restored. Mutations that only broke compilation were redone in a compiling form.",
+      "evidence": [
+        "test:external-target condition (4 forms), banner and strip ternaries, strip prop, pipeline condition (never and always), save subscription, unknown-port guard, port refresh, start and stop refresh, diagnosis namespace, stack_namespace and the kagent label: each made a test fail"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "In rendered-component and Rust tests the labels name Colima only for a known external target. Not verified: the running Tauri app, its layout, and a real external cluster.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #376 on branch fix/colima-readiness-labels; app-level visual check remains.",
+      "state": "A"
+    }
+  ]
+}

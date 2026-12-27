@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { BridgeState, DeployTarget, PreflightReport } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { isExternalTarget } from '../lib/deployTargetScope';
 
 export function useManagedColimaContext() {
   const [context, setContext] = useState<string | null>(null);
@@ -27,6 +28,34 @@ export function onDeployTargetSaved(listener: () => void) {
   };
 }
 
+/** 저장된 배포 대상. 어느 인스턴스에서 저장하든 다시 읽는다. */
+function useSavedDeployTarget() {
+  const { t } = useTranslation();
+  const [target, setTarget] = useState<DeployTarget | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setTarget(await invoke<DeployTarget>('get_deploy_target'));
+    } catch (err) {
+      console.error(t('deployTarget.err.load'), err);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    void reload();
+    return onDeployTargetSaved(() => void reload());
+  }, [reload]);
+
+  return { target, setTarget, reload };
+}
+
+/** 저장된 대상이 앱의 Colima가 아닌가(#376). 컨텍스트 목록은 조회하지 않는다. */
+export function useExternalTarget() {
+  const { context } = useManagedColimaContext();
+  const { target } = useSavedDeployTarget();
+  return isExternalTarget(target, context);
+}
+
 /**
  * 배포 대상(D26) 선택·사전점검·브리지 탐지.
  *
@@ -36,20 +65,12 @@ export function onDeployTargetSaved(listener: () => void) {
 export function useDeployTarget() {
   const { t } = useTranslation();
   const { context: managedContext, error: managedContextError } = useManagedColimaContext();
-  const [target, setTarget] = useState<DeployTarget | null>(null);
+  const { target, setTarget, reload } = useSavedDeployTarget();
   const [contexts, setContexts] = useState<string[]>([]);
   const [contextsError, setContextsError] = useState<string | null>(null);
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
   const [preflightError, setPreflightError] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | 'preflight' | 'bridge' | 'save'>(null);
-
-  const loadTarget = useCallback(async () => {
-    try {
-      setTarget(await invoke<DeployTarget>('get_deploy_target'));
-    } catch (err) {
-      console.error(t('deployTarget.err.load'), err);
-    }
-  }, [t]);
 
   const loadContexts = useCallback(async () => {
     try {
@@ -63,11 +84,8 @@ export function useDeployTarget() {
   }, []);
 
   useEffect(() => {
-    void loadTarget();
     void loadContexts();
-  }, [loadTarget, loadContexts]);
-
-  useEffect(() => onDeployTargetSaved(() => void loadTarget()), [loadTarget]);
+  }, [loadContexts]);
 
   /** 컨텍스트를 바꾸면 이전 대상의 사전점검·브리지 검증 결과는 무효다. */
   const selectContext = useCallback((context: string) => {
@@ -84,11 +102,11 @@ export function useDeployTarget() {
           : { kind: 'unverified', candidates: [], reason_code: 'not_probed', detail: null },
       integration_level: null,
     });
-  }, [managedContext]);
+  }, [managedContext, setTarget]);
 
   const patchTarget = useCallback((patch: Partial<DeployTarget>) => {
     setTarget((prev) => (prev ? { ...prev, ...patch } : prev));
-  }, []);
+  }, [setTarget]);
 
   const runPreflight = useCallback(async () => {
     if (!target) return;
@@ -142,7 +160,7 @@ export function useDeployTarget() {
     } finally {
       setBusy(null);
     }
-  }, [target, t]);
+  }, [target, setTarget, t]);
 
   /** 배포 가능 여부와 그 사유. 버튼 비활성화와 안내 문구가 같은 판단을 쓰도록 한곳에서 계산한다. */
   const blockers: string[] = [];
@@ -176,6 +194,6 @@ export function useDeployTarget() {
     runPreflight,
     detectBridge,
     save,
-    reload: loadTarget,
+    reload,
   };
 }

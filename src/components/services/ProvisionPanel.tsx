@@ -2,11 +2,13 @@ import React from 'react';
 import { Boxes, ExternalLink, RefreshCw, Zap, ArrowUpRight, Radio } from 'lucide-react';
 import { useColima } from '../../hooks/useColima';
 import { useDeployTarget } from '../../hooks/useDeployTarget';
+import { useHostPorts } from '../../hooks/useHostPorts';
 import { usePrefect } from '../../hooks/usePrefect';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
 import { useTranslation } from '../../i18n/i18nContext';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
 import { dashboardEndpoints } from '../../lib/dashboardEndpoints';
+import { isExternalTarget } from '../../lib/deployTargetScope';
 import { openEndpoint } from '../../lib/openEndpoint';
 import type { OperationSummary } from '../../types/ipc';
 
@@ -32,6 +34,14 @@ export const ProvisionPanel: React.FC = () => {
     void refreshServices();
   }, [refreshServices]);
 
+  // 카드의 포트도 링크와 같은 시점에 다시 읽는다(#376).
+  const { ports, refresh: refreshPorts } = useHostPorts();
+  const refreshEndpoints = () => Promise.all([refreshServices(), refreshPorts()]);
+  const portLabel = (...keys: string[]) =>
+    keys.every((key) => ports[key])
+      ? t('provision.port', { port: keys.map((key) => ports[key]).join('/') })
+      : t('provision.portUnknown');
+
   const { target, managedContext, isColima } = useDeployTarget();
 
   const isRunning = status?.is_running ?? false;
@@ -55,7 +65,7 @@ export const ProvisionPanel: React.FC = () => {
 
   // 상태 카드의 MLflow/SeaweedFS는 항상 colima의 것이고 배포 버튼은 저장된 대상에 작동한다(#374).
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
-  const showColimaStatusNote = target !== null && managedContext !== null && !isColima;
+  const showColimaStatusNote = isExternalTarget(target, managedContext);
 
   // 파이프라인 탭이 아닌 대시보드 카드이므로 5초 폴링 없이 마운트(탭 진입) 시 1회만 조회한다.
   const { status: prefectStatus } = usePrefect(false);
@@ -102,7 +112,7 @@ export const ProvisionPanel: React.FC = () => {
         <div className="p-3 rounded-lg bg-surfaceRaised flex items-center justify-between">
           <div>
             <div className="text-bodyStrong text-ink">{t('provision.mlflowTracking')}</div>
-            <div className="text-caption text-inkFaint mt-0.5">Port 5001</div>
+            <div className="text-caption text-inkFaint mt-0.5">{portLabel('mlflow')}</div>
           </div>
           <div className="flex flex-col items-end gap-1">
             <div className="flex items-center gap-1.5 text-caption text-inkMuted">
@@ -120,7 +130,7 @@ export const ProvisionPanel: React.FC = () => {
         <div className="p-3 rounded-lg bg-surfaceRaised flex items-center justify-between">
           <div>
             <div className="text-bodyStrong text-ink">{t('provision.seaweedfsStorage')}</div>
-            <div className="text-caption text-inkFaint mt-0.5">Port 8333/8888</div>
+            <div className="text-caption text-inkFaint mt-0.5">{portLabel('seaweedfs-s3', 'seaweedfs-filer')}</div>
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
             <span className={`w-2 h-2 rounded-full ${seaweedfsReady ? 'bg-success' : 'bg-inkFaint'}`} />
@@ -149,7 +159,7 @@ export const ProvisionPanel: React.FC = () => {
         <div className="p-3 rounded-lg bg-surfaceRaised flex items-center justify-between">
           <div>
             <div className="text-bodyStrong text-ink">{t('provision.prefectOrchestration')}</div>
-            <div className="text-caption text-inkFaint mt-0.5">Port 4200</div>
+            <div className="text-caption text-inkFaint mt-0.5">{portLabel('prefect')}</div>
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
             <span className={`w-2 h-2 rounded-full ${prefectReady ? 'bg-success' : 'bg-inkFaint'}`} />
@@ -170,7 +180,7 @@ export const ProvisionPanel: React.FC = () => {
         </button>
 
         <button
-          onClick={() => void startPortForward().then(refreshServices)}
+          onClick={() => void startPortForward().then(refreshEndpoints)}
           disabled={loading || !clusterUsable}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-ink text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
@@ -191,7 +201,7 @@ export const ProvisionPanel: React.FC = () => {
         </button>
 
         <button
-          onClick={() => void stopPortForward().then(refreshServices)}
+          onClick={() => void stopPortForward().then(refreshEndpoints)}
           disabled={loading || !clusterUsable}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-inkMuted text-bodyStrong rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
