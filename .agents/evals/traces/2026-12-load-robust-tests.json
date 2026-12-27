@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-load-robust-tests",
+  "task": "Fix #359: Rust tests must not fail because the host is busy, without proving less",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "docs/mistakes-log.md",
+      "src-tauri/Cargo.toml",
+      "src-tauri/src/commands/local_inference.rs",
+      "src-tauri/src/commands/metrics.rs",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/commands/mlx/reader_tests.rs",
+      "src-tauri/src/commands/mlx/stop_tests.rs",
+      "src-tauri/src/commands/mlx/survivor_tests.rs",
+      "src-tauri/src/commands/mlx/training_staging/tests/file_operations.rs",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/services/adapter_staging/tests.rs",
+      "src-tauri/src/services/cumetal/harness/tests.rs",
+      "src-tauri/src/services/cumetal/setup/tests.rs",
+      "src-tauri/src/services/mlx_lifecycle/session/tests.rs",
+      "src-tauri/src/services/mlx_lifecycle/tests.rs",
+      "src-tauri/src/services/mlx_serving_recovery.rs",
+      "src-tauri/src/services/model_download/removal/tests.rs",
+      "src-tauri/src/services/model_download/tests/resume.rs",
+      "src-tauri/src/test_wait.rs",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-load-robust-tests.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is test code in src-tauri (with a cfg(test) helper module and a tokio test-util dev-dependency) and one mistakes-log row. No product code change, no cluster operation, ~/.kubemetal not touched, the app not started."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Tests from main 8c3c109 under 28 self-started busy loops on 14 cores failed: affected set, 2 of 2 runs (9 and 1 failing tests); a later measurement 1 of 6 affected runs and 2 of 4 full runs.",
+      "evidence": [
+        "test:stress affected set on 8c3c109: load 47-70, runs=2 failed_runs=2",
+        "test:stress affected set on 8c3c109: load 28-41, runs=6 failed_runs=1",
+        "test:stress full suite on 8c3c109: load 43-51, runs=4 failed_runs=2"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Waits for observable conditions with one 120 s hang limit, tokio paused time where timing has no real process or where no timer may end the work, stand-ins that outlive the limit, and cleanup guards. Review findings on the first version were confirmed by mutation and fixed."
+    },
+    {
+      "id": "e4",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Changed tests were checked by breaking the product code they guard and restoring it; the reported mutation of each test made it fail. Three mutations were not detected and are limits: an ESRCH-is-error arm no test reaches, a longer pipe drain while nothing holds the pipe, and a first re-exec mutation that was ineffective and was replaced by one that fails. Without the fix for the seam guard, an early refusal passed esrch_from_sigkill_is_success; with it the test fails. A lingering child, SIGTERM and kill-before-drain mutations of cumetal setup fail the frozen-clock tests.",
+      "scope": "macOS Apple Silicon, isolated worktree; mutations of src-tauri product code, restored afterwards. Not mutated: adapter_deletion_admission_lock_serializes_start_with_deletion (limit only) and the local_inference kill_on_drop line.",
+      "evidence": [
+        "test:targeted cargo test --lib under each mutation: non-zero exit with the named test failing"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Every part of make verify on e7c2a10 code, run separately; test_simulated_gpu.sh in the foreground. The license check first failed on a missing pnpm store index and passed after pnpm install --frozen-lockfile --force. Under load the fixed tests had no failures.",
+      "scope": "macOS Apple Silicon, Python 3.14 for the Python suites; other sessions shared the host",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 854 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, scripts/ci 77, airgap bundle 4: all OK",
+        "test:pnpm test:frontend 153 passed, 0 failed; tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests, test_check_manifests, license self-test and check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0",
+        "test:stress on 8f0e76b: affected set runs=4 failed_runs=0 (load 46-62), full suite runs=4 failed_runs=0 (load 40-46)",
+        "test:stress on e7c2a10, tests touched after that: runs=10 failed_runs=0"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The load failures that were reproduced no longer occur in these runs. Not verified: load average near 255 as originally seen, CI runners, a release build. Some tests still depend on a 3 s stop grace, a 2 s pipe drain or short negative waits.",
+      "evidence": [
+        "e2",
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "#359 fixed on branch test/load-robust-tests; not pushed.",
+      "state": "A"
+    }
+  ]
+}
