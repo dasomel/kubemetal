@@ -51,7 +51,8 @@ for (const language of ['ko', 'en']) {
     assert.deepEqual(titles, STAGES.map((s) => translations[language][`pipeline.${s}Title`]));
     assert.ok(html.includes('class="@container"'), 'the stages need a query container');
     assert.doesNotMatch(html, /[\s"]md:/, 'no viewport breakpoint');
-    assert.doesNotMatch(html, /[\s"]truncate[\s"]/, 'no ellipsis');
+    assert.match(html, /"flex flex-col @4xl:flex-row [^"]*"/, 'a list that becomes one row');
+    assert.doesNotMatch(html, /[\s":](truncate|line-clamp-)/, 'no ellipsis at any width');
     assert.doesNotMatch(html, /flex-row-reverse|flex-col-reverse|[\s:"]order-/, 'reading order is visual order');
   });
 }
