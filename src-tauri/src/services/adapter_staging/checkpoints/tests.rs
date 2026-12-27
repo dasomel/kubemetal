@@ -243,6 +243,30 @@ fn record_that_cannot_be_read_after_the_scan_still_fails_the_list() {
 }
 
 #[test]
+fn resume_listing_does_not_hash_the_final_adapter_of_a_verified_record() {
+    // A promotion whose record was not updated: verified, out/ gone, final adapter in place.
+    let root = TempRoot::new();
+    let mut a = attempt(&root.0, "promoted-unrecorded");
+    mark_running(&mut a, 1, Some(1)).unwrap();
+    fs::write(a.out_dir().join("adapters.safetensors"), b"weights").unwrap();
+    fs::write(a.out_dir().join("adapter_config.json"), b"{}").unwrap();
+    transition(&mut a, AttemptState::ExitedOk).unwrap();
+    verify_out(&mut a).unwrap();
+    promote(&mut a, &()).unwrap();
+    persist(&mut a, |r| r.state = AttemptState::Verified).unwrap();
+
+    let checks = || FINAL_ADAPTER_CHECKS.with(std::cell::Cell::get);
+    let before = checks();
+    assert!(listed(&root.0).is_empty());
+    assert_eq!(checks(), before, "resume listing read the final adapter");
+    assert_eq!(
+        list_attempts(&root.0)[0].status,
+        AttemptStatus::WouldConvergePromoted
+    );
+    assert_eq!(checks(), before + 1);
+}
+
+#[test]
 fn empty_recovery_fields_are_omitted_for_older_readers() {
     let root = TempRoot::new();
     let attempt = attempt(&root.0, "fresh");

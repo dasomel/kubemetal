@@ -676,6 +676,12 @@ fn out_gone(lstat: io::Result<fs::Metadata>) -> io::Result<bool> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Final-adapter checks made on this thread: each one hashes the whole adapter.
+    static FINAL_ADAPTER_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Read-only precondition shared by `reconcile` (which then persists `Promoted`) and
 /// `list_attempts` (which only reports it): out/ is gone and the final adapter is the
 /// verified content. D46: one definition, so the inventory cannot drift from the repair.
@@ -683,6 +689,8 @@ fn verified_out_gone_converges(
     root: &Path,
     record: &AttemptRecord,
 ) -> std::result::Result<(), String> {
+    #[cfg(test)]
+    FINAL_ADAPTER_CHECKS.with(|checks| checks.set(checks.get() + 1));
     let Some(expected) = record.manifest_sha256.as_deref() else {
         return Err("verified record without manifest_sha256".into());
     };
@@ -779,19 +787,24 @@ pub enum AttemptStatus {
 /// Does not take the `adapter_admission` lock: a listing racing a promotion/delete may
 /// transiently show `would_converge_promoted` or `unknown`; acceptable for a read-only view.
 pub fn list_attempts(root: &Path) -> Vec<AttemptSummary> {
-    list_attempts_with(root, &|pid, start| {
+    let is_alive = |pid, start: Option<u64>| {
         crate::services::process::pid_is_alive(pid)
             && start.is_none_or(|s| crate::services::process::process_start_time(pid) == Some(s))
-    })
+    };
+    list_attempts_with(root, &is_alive, true)
 }
 
 /// Strictly read-only (D46): no record write, rename or delete, and no call into
 /// `reconcile`. Missing staging is an empty inventory; any other enumeration failure is one
 /// `ScanFailed` row, never an empty list (D22). Reasons carry `root` stripped, so no
 /// absolute path reaches the frontend.
+///
+/// Without `check_final`, a `verified` record is reported as recorded: telling whether it
+/// converged hashes the whole final adapter, too costly for a caller that polls.
 fn list_attempts_with(
     root: &Path,
     is_alive: &dyn Fn(u32, Option<u64>) -> bool,
+    check_final: bool,
 ) -> Vec<AttemptSummary> {
     let staging = staging_root(root);
     let redact = |reason: String| reason.replace(&root.display().to_string(), "<root>");
@@ -816,7 +829,8 @@ fn list_attempts_with(
     names
         .into_iter()
         .map(|name| {
-            let (adapter_name, status) = list_one(root, &staging.join(&name), is_alive);
+            let (adapter_name, status) =
+                list_one(root, &staging.join(&name), is_alive, check_final);
             let status = match status {
                 AttemptStatus::Unknown { reason } => AttemptStatus::Unknown {
                     reason: redact(reason),
@@ -837,6 +851,7 @@ fn list_one(
     root: &Path,
     dir: &Path,
     is_alive: &dyn Fn(u32, Option<u64>) -> bool,
+    check_final: bool,
 ) -> (Option<String>, AttemptStatus) {
     let unknown = |name: Option<String>, reason: String| (name, AttemptStatus::Unknown { reason });
     if let Err(e) = ensure_real_dir(dir, false) {
@@ -853,16 +868,18 @@ fn list_one(
             Some(pid) if is_alive(pid, record.start_time) => AttemptStatus::Running,
             Some(_) => AttemptStatus::Interrupted,
         },
-        AttemptState::Verified => match out_gone(fs::symlink_metadata(dir.join(OUT_DIR))) {
-            Ok(false) => AttemptStatus::Unchanged {
-                state: AttemptState::Verified,
-            },
-            Err(e) => return unknown(name, format!("cannot tell whether out/ is gone: {e}")),
-            Ok(true) => match verified_out_gone_converges(root, &record) {
-                Ok(()) => AttemptStatus::WouldConvergePromoted,
-                Err(reason) => return unknown(name, reason),
-            },
-        },
+        AttemptState::Verified if check_final => {
+            match out_gone(fs::symlink_metadata(dir.join(OUT_DIR))) {
+                Ok(false) => AttemptStatus::Unchanged {
+                    state: AttemptState::Verified,
+                },
+                Err(e) => return unknown(name, format!("cannot tell whether out/ is gone: {e}")),
+                Ok(true) => match verified_out_gone_converges(root, &record) {
+                    Ok(()) => AttemptStatus::WouldConvergePromoted,
+                    Err(reason) => return unknown(name, reason),
+                },
+            }
+        }
         state => AttemptStatus::Unchanged { state },
     };
     (name, status)

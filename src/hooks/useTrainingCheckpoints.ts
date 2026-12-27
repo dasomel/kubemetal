@@ -30,7 +30,8 @@ export function useTrainingCheckpoints(trainingStatus?: string) {
     fetchSources();
     // D49: a source can appear without any status change here (a stopped run's record settles
     // late; a leftover trainer of an earlier app session ends), and the card stays mounted
-    // while its tab is hidden. Cost: a read-only request every 3 s while nothing trains.
+    // while its tab is hidden. Cost: every 3 s while nothing trains, the backend reads each attempt
+    // record and probes the pids of Running ones; it hashes no adapter.
     const timer = isTrainingActive(trainingStatus)
       ? undefined
       : window.setInterval(fetchSources, 3000);

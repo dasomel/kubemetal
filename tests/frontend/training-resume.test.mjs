@@ -10,7 +10,7 @@ assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
 const timers = new Map();
 let timerId = 0;
 globalThis.window = {
-  setInterval: (fn) => { timers.set(++timerId, fn); return timerId; },
+  setInterval: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
   clearInterval: (id) => { timers.delete(id); },
 };
 const backend = { rows: [], calls: 0 };
@@ -95,7 +95,7 @@ function mount(component, props) {
     return view;
   };
   view.poll = async () => {
-    for (const fn of [...timers.values()]) fn();
+    for (const { fn } of [...timers.values()]) fn();
     await settle();
     view.render();
   };
@@ -145,7 +145,7 @@ test('the list is polled whenever no training is active, and only then', async (
   backend.rows = [];
   for (const status of [undefined, 'done', 'killed', 'error']) {
     const view = await loaded(hook(status));
-    assert.equal(timers.size, 1, `${status}`);
+    assert.deepEqual([...timers.values()].map((timer) => timer.ms), [3000], `${status}`);
     view.unmount();
     assert.equal(timers.size, 0, `${status} after unmount`);
   }

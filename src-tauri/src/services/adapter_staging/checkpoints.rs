@@ -197,7 +197,9 @@ pub struct ResumeSource {
 }
 
 pub fn list_resume_sources(root: &Path) -> Result<Vec<ResumeSource>> {
-    resume_sources_from(root, list_attempts(root))
+    // Only the unreadable rows are used from the inventory (`is_resume_candidate` judges
+    // liveness itself, and `verified` records are never sources), so it probes neither.
+    resume_sources_from(root, list_attempts_with(root, &|_, _| false, false))
 }
 
 fn resume_sources_from(root: &Path, rows: Vec<AttemptSummary>) -> Result<Vec<ResumeSource>> {

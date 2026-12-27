@@ -772,7 +772,7 @@ fn tree_snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 }
 
 fn listed(root: &Path, alive: bool) -> Vec<AttemptSummary> {
-    list_attempts_with(root, &|_, _| alive)
+    list_attempts_with(root, &|_, _| alive, true)
 }
 
 fn status_of(list: &[AttemptSummary], id: &str) -> AttemptStatus {
@@ -874,10 +874,14 @@ fn list_passes_recorded_identity_to_the_liveness_probe() {
     let mut r = create_attempt(&t.0, &spec("r")).unwrap();
     mark_running(&mut r, 4242, Some(99)).unwrap();
     let seen = std::cell::Cell::new(None);
-    list_attempts_with(&t.0, &|pid, start| {
-        seen.set(Some((pid, start)));
-        true
-    });
+    list_attempts_with(
+        &t.0,
+        &|pid, start| {
+            seen.set(Some((pid, start)));
+            true
+        },
+        true,
+    );
     assert_eq!(seen.get(), Some((4242, Some(99))));
 }
 
