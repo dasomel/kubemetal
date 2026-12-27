@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_wait::ChildGuard;
 use std::path::PathBuf;
 
 #[test]
@@ -177,17 +178,17 @@ async fn live_trainer_processes_started_with_dash_u_are_recognised() {
         &["-u", "-m", "mlx_lm", "lora", "--train"][..],
     ] {
         let ready = lib.join(format!("ready-{}", args[2]));
-        let mut child = std::process::Command::new(&python)
+        let child = std::process::Command::new(&python)
             .args(args)
             .env("PYTHONPATH", &lib)
             .env("KM_READY", &ready)
             .spawn()
             .unwrap();
+        let child = ChildGuard(child);
         let pid = child.id();
         wait_until_running(&ready).await;
         let verdict = inspect_mlx_process(pid).await;
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(child);
         assert!(
             matches!(&verdict, CmdlineVerification::Mlx(cmd) if cmd.ends_with(&args.join(" "))),
             "{args:?}: {verdict:?}"
@@ -207,20 +208,20 @@ async fn scan_rejects_real_report_process_with_wrapper_argument() {
         "import time\nopen(__file__+'.ready','w').close()\ntime.sleep(300)\n",
     )
     .unwrap();
-    let mut child =
+    let child =
         std::process::Command::new(crate::services::process::resolve_cli_path("python3").unwrap())
             .arg(&report)
             .arg("dir/scripts/mlx/finetune_wrapper.py")
             .spawn()
             .unwrap();
+    let child = ChildGuard(child);
     let pid = child.id();
     let marker = markers.join(format!("training-{pid}.pid"));
     std::fs::write(&marker, pid.to_string()).unwrap();
     wait_until_running(&dir.join("report.ready")).await;
     let argv = crate::services::process::get_process_argv(pid).await;
     let result = scan_orphaned_mlx_processes(&markers, &[]).await;
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
     let _ = std::fs::remove_dir_all(dir);
     let argv = argv.expect("native macOS argv must be observed");
     assert_eq!(argv[1], report.to_str().unwrap());
@@ -265,18 +266,18 @@ async fn scan_detects_live_pid_marker() {
         "import time\nopen(__file__+'.ready','w').close()\ntime.sleep(300)\n",
     )
     .unwrap();
-    let mut child = std::process::Command::new("python3")
+    let child = std::process::Command::new("python3")
         .arg(&script_path)
         .spawn()
         .expect("failed to spawn dummy finetune_wrapper");
+    let child = ChildGuard(child);
     let pid = child.id();
     let marker_file = dir.join(format!("training-{pid}.pid"));
     std::fs::write(&marker_file, pid.to_string()).unwrap();
 
     wait_until_running(&script_path.with_extension("py.ready")).await;
     let result = scan_orphaned_mlx_processes(&dir, &[]).await.unwrap();
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
     let _ = std::fs::remove_dir_all(&script_dir);
 
     assert_eq!(result.orphans.len(), 1);

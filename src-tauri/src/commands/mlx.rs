@@ -3026,6 +3026,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = leader.id();
+        let group = crate::test_wait::GroupKill(pid);
         // Existence is not completion: python creates the file empty before writing
         // the pid, so poll until the content parses.
         let child_pid: u32 = crate::test_wait::eventually("child pid written", || {
@@ -3046,14 +3047,9 @@ mod tests {
             .await
             .unwrap_or_default();
         let exited = !child_cmdline.contains("finetune_wrapper.py");
-        // Cleanup is limited to the group created above even when the assertion fails.
         let child_still_alive =
             services::process::process_still_in_group(child_pid, child_start_time, pid);
-        if child_still_alive {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-        }
+        drop(group);
         let _ = reaper.await;
         let _ = std::fs::remove_dir_all(root);
         if child_is_mlx {
@@ -3111,6 +3107,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = leader.id();
+        let group = crate::test_wait::GroupKill(pid);
         let trainer_pid: u32 = crate::test_wait::eventually("trainer started", || {
             std::fs::read_to_string(&pid_file).ok()?.trim().parse().ok()
         })
@@ -3121,9 +3118,7 @@ mod tests {
         let result = terminate_pid(pid, true, Some(start_time)).await;
         let trainer_survived =
             services::process::process_still_in_group(trainer_pid, trainer_start, pid);
-        if trainer_survived {
-            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
-        }
+        drop(group);
         let _ = reaper.await;
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(result, Ok(()));
@@ -3842,44 +3837,31 @@ mod tests {
     /// #58: 진행 중인 중지에 되돌리기가 끼어들지 못한다(플래그 확인만 하던 때는 끼어들었다).
     #[tokio::test]
     async fn a_revert_cannot_begin_while_a_user_stop_is_running() {
-        // The stand-in says when SIGTERM arrived and exits only once `release` exists.
-        let release = std::env::temp_dir().join(format!("kubemetal-58-{}", std::process::id()));
-        let _ = std::fs::remove_file(&release);
-        let mut child = tokio::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                "trap 'echo term; n=0; while [ ! -e \"$0\" ] && [ $n -lt 6000 ]; do sleep 0.05; \
-                 n=$((n+1)); done; exit 0' TERM; echo r; while :; do sleep 0.05; done",
-            ])
-            .arg(&release)
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let mut ready = BufReader::new(child.stdout.take().unwrap()).lines();
-        ready.next_line().await.unwrap();
+        // The stand-in ignores SIGTERM, so the stop runs the whole grace and then ends it
+        // with SIGKILL. Both take as long as they take: nothing here has to happen in time.
+        let (child, root) = sigterm_ignoring_child(true);
         let state = MlxState::default();
-        *state.serving.lock().unwrap() = Some(dummy_serving_status(child.id().unwrap()));
-        let reaper = tokio::spawn(async move { child.wait().await });
+        *state.serving.lock().unwrap() = Some(dummy_serving_status(child.id()));
 
-        // The stop is not polled after `term` arrives, so it cannot finish before the check,
-        // however late this task runs.
+        // Checked after every poll that left the stop running, so never after it ended.
         let mut stop = std::pin::pin!(stop_model_serving_exclusive(&state));
-        tokio::select! {
-            biased;
-            line = ready.next_line() => assert_eq!(line.unwrap().as_deref(), Some("term")),
-            stopped = &mut stop => panic!("the stop ended early: {stopped:?}"),
-        }
-        let revert_refused = state.claim_serving_lifecycle().is_err();
-        std::fs::write(&release, "").unwrap();
-        let stopped = stop.await;
+        let stopped = loop {
+            tokio::select! {
+                biased;
+                stopped = &mut stop => break stopped,
+                () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+            }
+            assert!(
+                state.claim_serving_lifecycle().is_err(),
+                "a revert began during the stop"
+            );
+        };
 
-        assert!(revert_refused, "a revert began during the stop");
         assert!(stopped.is_ok(), "{stopped:?}");
         assert!(state.serving.lock().unwrap().is_none());
         assert!(state.claim_serving_lifecycle().is_ok());
-        reaper.await.unwrap().unwrap();
-        let _ = std::fs::remove_file(&release);
+        drop(child);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// #58: 프로세스가 살아 있다는 것만으로는 성공도 실패도 아니다.
@@ -4457,6 +4439,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = leader.id();
+        let _group = crate::test_wait::GroupKill(pid);
         crate::test_wait::eventually("handler installed", || ready.exists().then_some(())).await;
         assert_eq!(unsafe { libc::kill(-(pid as i32), libc::SIGSTOP) }, 0);
         // The app's reader reaps the wrapper; an unreaped zombie still counts as alive.
@@ -4515,7 +4498,7 @@ mod tests {
     }
 
     /// A child that ignores SIGTERM. `mlx` gives it an argv the classifier accepts.
-    fn sigterm_ignoring_child(mlx: bool) -> (std::process::Child, std::path::PathBuf) {
+    fn sigterm_ignoring_child(mlx: bool) -> (crate::test_wait::ChildGuard, std::path::PathBuf) {
         use std::os::unix::process::CommandExt;
         static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
@@ -4543,12 +4526,13 @@ mod tests {
             .process_group(0)
             .spawn()
             .unwrap();
+        let child = crate::test_wait::ChildGuard(child);
         crate::test_wait::wait_for("child ready", || ready.exists().then_some(()));
         (child, root)
     }
 
     /// Kills and reaps a test child from inside a seam, so it is gone at that exact point.
-    fn end_child(mut child: std::process::Child) -> Box<dyn FnOnce() + Send> {
+    fn end_child(mut child: crate::test_wait::ChildGuard) -> Box<dyn FnOnce() + Send> {
         Box::new(move || {
             child.kill().unwrap();
             child.wait().unwrap();

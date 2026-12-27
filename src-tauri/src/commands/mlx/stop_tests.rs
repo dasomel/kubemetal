@@ -102,11 +102,34 @@ impl Run {
     }
 }
 
+impl Run {
+    /// A trainer can outlive the leader. Only members of this run's group that also name this
+    /// run's directory are signaled.
+    fn kill_group_stand_ins(&self) {
+        let ps = std::process::Command::new("/bin/ps")
+            .args(["-axww", "-o", "pid=,pgid=,command="])
+            .output();
+        let Ok(ps) = ps else { return };
+        let root = self.root.to_string_lossy();
+        for line in String::from_utf8_lossy(&ps.stdout).lines() {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next().and_then(|f| f.parse::<i32>().ok());
+            let group = fields.next().and_then(|f| f.parse::<u32>().ok());
+            if let (Some(pid), true) = (pid, group == Some(self.pid)) {
+                if line.contains(root.as_ref()) {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+        }
+    }
+}
+
 impl Drop for Run {
     fn drop(&mut self) {
         if !matches!(child_state(self.pid), ChildState::NotOurs) {
             unsafe { libc::kill(self.pid as i32, libc::SIGKILL) };
         }
+        self.kill_group_stand_ins();
         if let Some(child) = &mut self.child {
             let _ = child.wait();
         }

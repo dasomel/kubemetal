@@ -29,3 +29,55 @@ pub(crate) async fn eventually<T>(what: &str, mut found: impl FnMut() -> Option<
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
+
+/// Runs `work` with tokio's clock frozen, so no timer can finish it: it has to end by itself.
+/// Fails after [`HANG_LIMIT`]. Needs a current-thread runtime.
+pub(crate) async fn without_timers<T>(what: &str, work: impl std::future::Future<Output = T>) -> T {
+    tokio::time::pause();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    // An unfinished blocking task stops the paused clock from advancing on its own.
+    let hold = tokio::task::spawn_blocking(move || held.recv_timeout(HANG_LIMIT));
+    let out = tokio::select! {
+        biased;
+        out = work => out,
+        _ = hold => panic!("never without a timer: {what}"),
+    };
+    drop(release);
+    tokio::time::resume();
+    out
+}
+
+/// A child of this test, killed and reaped on drop, so that a failed assertion leaves nothing.
+pub(crate) struct ChildGuard(pub(crate) std::process::Child);
+
+impl std::ops::Deref for ChildGuard {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ChildGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        // Neither call signals a pid that was already waited for.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Kills what is left of a process group this test created, on drop.
+pub(crate) struct GroupKill(pub(crate) u32);
+
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        if !crate::services::process::process_group_is_empty(self.0) {
+            unsafe { libc::kill(-(self.0 as i32), libc::SIGKILL) };
+        }
+    }
+}

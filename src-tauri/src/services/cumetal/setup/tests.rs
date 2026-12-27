@@ -1,4 +1,4 @@
-use crate::test_wait::{eventually, HANG_LIMIT};
+use crate::test_wait::{eventually, without_timers, HANG_LIMIT};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -853,11 +853,9 @@ async fn system_runner_cancel_kills_the_process_group() {
     })
     .await;
     tx.send(true).unwrap();
-    // The cancel must not wait for the child (300 s) or the step timeout (600 s).
-    let outcome = tokio::time::timeout(HANG_LIMIT, run)
-        .await
-        .expect("the cancel waited for the child")
-        .unwrap();
+    // SIGTERM alone ends `sleep`, so the cancel needs neither the grace before SIGKILL nor the
+    // child's own exit.
+    let outcome = without_timers("cancelled by SIGTERM", run).await.unwrap();
     assert!(matches!(outcome, ChildOutcome::Cancelled));
 }
 
@@ -995,10 +993,9 @@ async fn normal_exit_kills_lingering_group_members_and_does_not_hang() {
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
     let (_tx, rx) = watch::channel(false);
     let run = SystemSetupRunner.run_child(spec, JobLog(job.clone()), rx);
-    // The step must not wait for the lingering child, which holds the pipes for 300 s.
-    let outcome = tokio::time::timeout(HANG_LIMIT, run)
-        .await
-        .expect("the step waited for the lingering child");
+    // The lingering child holds the pipes. The group is killed before they are drained, so the
+    // step ends without the drain limit, which cannot fire here.
+    let outcome = without_timers("the lingering child was killed before the drain", run).await;
     assert!(matches!(
         outcome,
         ChildOutcome::Exited { code: Some(0), .. }
