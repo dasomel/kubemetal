@@ -153,6 +153,27 @@ fn read_colima_status(
     })))
 }
 
+/// `get_cluster_status`가 스택을 조회하는 kubectl 인자.
+///
+/// 이 조회는 colima의 상태이므로 네임스페이스도 colima 컨텍스트의 것이어야 한다.
+/// `active_context()`는 저장된 배포 대상의 네임스페이스라, 외부 대상(`kubemetal`, D26)이
+/// 저장돼 있으면 colima의 `default`에 있는 스택을 놓친다(#374). colima 대상에 지정한
+/// 커스텀 네임스페이스는 `namespace_for_context`가 유지한다.
+fn stack_query_args() -> [String; 8] {
+    let namespace = crate::services::deploy_target::namespace_for_context(colima_context());
+    [
+        "--context",
+        colima_context(),
+        "get",
+        "deploy",
+        "-n",
+        &namespace,
+        "-o",
+        "json",
+    ]
+    .map(String::from)
+}
+
 #[tauri::command]
 pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
     let output = colima_command()?
@@ -170,21 +191,8 @@ pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
     let kubernetes_active = raw.kubernetes;
 
     let (stack, stack_probe_error) = if kubernetes_active {
-        // 이 함수는 colima 수명주기 상태(`colima status`)를 다루므로 컨텍스트도 colima가
-        // 맞다. 다만 네임스페이스는 활성 대상을 따른다 — colima를 쓰면서 전용 ns에
-        // 배포한 경우까지 default로 조회하면 스택이 없다고 오판한다.
-        let (_, namespace) = crate::services::deploy_target::active_context();
         let deploy_out = external_command("kubectl")?
-            .args([
-                "--context",
-                colima_context(),
-                "get",
-                "deploy",
-                "-n",
-                &namespace,
-                "-o",
-                "json",
-            ])
+            .args(stack_query_args())
             .output()
             .await
             .map_err(|e| format!("kubectl get deploy failed: {e}"))?;
@@ -1017,5 +1025,44 @@ mod tests {
             assert_eq!(h.status, HealthState::Failed, "{success} {stdout} {stderr}");
             assert_eq!(h.cause_code.as_deref(), Some("probe_failed"));
         }
+    }
+
+    /// #374: 실제로 보내는 인자의 `-n` 값을, 저장된 대상이 `target`일 때 읽는다.
+    fn queried_namespace(target: Option<crate::services::deploy_target::DeployTarget>) -> String {
+        use crate::services::deploy_target::{
+            clear_active, set_active, DeployTarget, ACTIVE_TARGET_TEST_LOCK,
+        };
+        let _guard = ACTIVE_TARGET_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match &target {
+            Some(target) => set_active(target),
+            None => clear_active(),
+        }
+        let args = stack_query_args();
+        set_active(&DeployTarget::for_context(colima_context()));
+
+        assert_eq!(args[..2], ["--context", colima_context()]);
+        assert_eq!(args[4], "-n");
+        args[5].clone()
+    }
+
+    #[test]
+    fn stack_query_ignores_a_saved_external_target() {
+        let external = crate::services::deploy_target::DeployTarget::for_context("some-external");
+        assert_eq!(queried_namespace(Some(external)), "default");
+    }
+
+    #[test]
+    fn stack_query_follows_the_colima_targets_custom_namespace() {
+        let mut custom =
+            crate::services::deploy_target::DeployTarget::for_context(colima_context());
+        custom.namespace = "team-ml".into();
+        assert_eq!(queried_namespace(Some(custom)), "team-ml");
+    }
+
+    #[test]
+    fn stack_query_without_a_saved_target_uses_default() {
+        assert_eq!(queried_namespace(None), "default");
     }
 }
