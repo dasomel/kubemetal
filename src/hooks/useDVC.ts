@@ -50,7 +50,7 @@ export function useDVC(active: boolean = false) {
           bucketName: 'dvc-repo',
           commitMessage: `[${tag}] ${messageStr}`,
         });
-        await message(res || t('dvc.toast.tagDone', { tag }), { title: 'KubeMetal', kind: 'info' });
+        await message(res || t('dvc.toast.tagDone'), { title: 'KubeMetal', kind: 'info' });
         await fetchStatus();
       } catch (err) {
         await message(t('dvc.toast.tagFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });

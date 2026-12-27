@@ -160,22 +160,29 @@ pub(crate) fn default_lancedb_dir() -> Result<PathBuf, String> {
     Ok(home_dir()?.join(".kubemetal").join("lancedb"))
 }
 
-/// `.dvc/config`에서 `endpointurl` 값을 읽는다(`dvc remote modify <name> endpointurl <url>`로
-/// 기록된 형식, ingest_host.py/rag_host.py의 dvc-commit 경로가 남기는 실제 파일). 없거나
-/// 파싱 불가면 `None` — 호출부는 이를 "조회 불가"로 정직하게 리턴해야 한다.
-fn parse_dvc_remote_url(config_path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(config_path).ok()?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let rest = trimmed.strip_prefix("endpointurl")?;
-        if let Some(val) = rest.trim_start().strip_prefix('=') {
-            let val = val.trim();
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
-    }
-    None
+/// `scripts/rag/dvc_backup.py`가 원격 검증까지 끝난 백업에만 남기는 기록.
+const DVC_BACKUP_MARKER: &str = ".kubemetal-backup.json";
+
+#[derive(Deserialize)]
+struct BackupMarker {
+    source: PathBuf,
+    remote_url: String,
+    verified_at: String,
+}
+
+/// `data_dir` 또는 그 안의 항목을 대상으로 한 가장 최근의 검증된 백업. 기록이 없거나 읽을 수
+/// 없으면 `None` — 데이터 폴더의 `.dvc` 존재는 백업의 증거가 아니다(D22).
+fn latest_verified_backup(backup_root: &Path, data_dir: &Path) -> Option<BackupMarker> {
+    // 파이썬 쪽 `source`는 심볼릭 링크를 푼 경로다.
+    let data_dir = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    std::fs::read_dir(backup_root)
+        .ok()?
+        .filter_map(|entry| {
+            let text = std::fs::read_to_string(entry.ok()?.path().join(DVC_BACKUP_MARKER)).ok()?;
+            serde_json::from_str::<BackupMarker>(&text).ok()
+        })
+        .filter(|marker| marker.source.starts_with(&data_dir))
+        .max_by(|a, b| a.verified_at.cmp(&b.verified_at))
 }
 
 /// `ingest_host.py`/`rag_host.py`의 `dvc init`은 항상 `--no-scm`(git 저장소 미생성)으로
@@ -235,25 +242,24 @@ pub async fn get_dvc_status() -> Result<DvcStatus, String> {
     };
     let dataset_path = Some(db_dir.to_string_lossy().to_string());
 
-    let dvc_dir = db_dir.join(".dvc");
-    if !dvc_dir.is_dir() {
+    let backup_root = home_dir()?.join(".kubemetal").join("dvc-backup");
+    let Some(backup) = latest_verified_backup(&backup_root, &db_dir) else {
         return Ok(DvcStatus {
             initialized: false,
             remote_url: None,
             current_tag: None,
             dataset_path,
             tags: Vec::new(),
-            last_error: Some("DVC is not initialized yet — run dvc_commit_dataset first.".into()),
+            last_error: Some("No verified DVC backup yet — run a backup.".into()),
         });
-    }
+    };
 
-    let remote_url = parse_dvc_remote_url(&dvc_dir.join("config"));
     let tags = fetch_git_tags(&db_dir).await;
     let current_tag = tags.first().map(|t| t.tag.clone());
 
     Ok(DvcStatus {
         initialized: true,
-        remote_url,
+        remote_url: Some(backup.remote_url),
         current_tag,
         dataset_path,
         tags,
@@ -736,33 +742,99 @@ pub async fn dvc_commit_dataset(
         .await
         .map_err(|e| format!("Failed to run DVC commit process: {e}"))?;
 
-    let stdout_str = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() {
-        return Err(format!(
-            "DVC commit failed: {}",
-            if stdout_str.trim().is_empty() {
-                String::from_utf8_lossy(&output.stderr).to_string()
-            } else {
-                stdout_str.to_string()
-            }
-        ));
-    }
+    dvc_commit_result(
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
 
-    let res: serde_json::Value = serde_json::from_str(&stdout_str)
-        .map_err(|e| format!("JSON parse failed ({e}): {stdout_str}"))?;
-
-    if res.get("status").and_then(|v| v.as_str()) != Some("ok") {
-        let err_msg = res
+/// 성공은 스크립트가 `ok`와 검증 결과 메시지를 함께 낸 경우뿐이다.
+fn dvc_commit_result(exited_ok: bool, stdout: &str, stderr: &str) -> Result<String, String> {
+    let res: serde_json::Value = serde_json::from_str(stdout).map_err(|e| {
+        let detail = if stdout.trim().is_empty() {
+            stderr
+        } else {
+            stdout
+        };
+        format!("DVC backup failed without a result ({e}): {detail}")
+    })?;
+    let ok = exited_ok && res.get("status").and_then(|v| v.as_str()) == Some("ok");
+    match res.get("message").and_then(|v| v.as_str()) {
+        Some(message) if ok => Ok(message.to_string()),
+        _ => Err(res
             .get("error")
             .and_then(|v| v.as_str())
-            .unwrap_or("An unknown error occurred.");
-        return Err(format!("DVC error: {err_msg}"));
+            .unwrap_or("DVC backup failed: the script reported no result.")
+            .to_string()),
+    }
+}
+
+#[cfg(test)]
+mod dvc_backup_tests {
+    use super::*;
+
+    fn write_marker(root: &Path, repo: &str, source: &Path, url: &str, at: &str) {
+        let dir = root.join(repo);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker =
+            serde_json::json!({"source": source, "remote_url": url, "verified_at": at, "files": 1});
+        std::fs::write(dir.join(DVC_BACKUP_MARKER), marker.to_string()).unwrap();
     }
 
-    let msg = res
-        .get("message")
-        .and_then(|v| v.as_str())
-        .unwrap_or("DVC dataset versioning complete");
+    #[test]
+    fn dvc_status_counts_only_verified_backups_of_the_data_dir() {
+        let tmp = std::env::temp_dir().join(format!("km-dvc-status-{}", std::process::id()));
+        let data = tmp.join("lance db");
+        let root = tmp.join("dvc-backup");
+        // An old-style repository inside the data directory proves nothing.
+        std::fs::create_dir_all(data.join(".dvc")).unwrap();
+        assert!(latest_verified_backup(&root, &data).is_none());
 
-    Ok(msg.to_string())
+        let data_real = std::fs::canonicalize(&data).unwrap();
+        write_marker(
+            &root,
+            "other",
+            &tmp.join("elsewhere"),
+            "http://x",
+            "2026-03",
+        );
+        assert!(latest_verified_backup(&root, &data).is_none());
+
+        write_marker(&root, "all", &data_real, "http://old", "2026-01");
+        write_marker(
+            &root,
+            "one",
+            &data_real.join("a.lance"),
+            "http://new",
+            "2026-02",
+        );
+        let latest = latest_verified_backup(&root, &data).unwrap();
+        assert_eq!(latest.remote_url, "http://new");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn dvc_backup_marker_name_matches_the_script() {
+        let script = include_str!("../../../scripts/rag/dvc_backup.py");
+        assert!(script.contains(&format!("MARKER = \"{DVC_BACKUP_MARKER}\"")));
+    }
+
+    #[test]
+    fn dvc_commit_result_needs_ok_and_a_message() {
+        let ok = r#"{"status":"ok","message":"verified"}"#;
+        assert_eq!(dvc_commit_result(true, ok, "").unwrap(), "verified");
+        assert!(dvc_commit_result(false, ok, "").is_err());
+        let odd = r#"{"status":"error","message":"verified"}"#;
+        assert!(dvc_commit_result(true, odd, "").is_err());
+        assert!(dvc_commit_result(true, r#"{"status":"ok"}"#, "").is_err());
+        let failed = r#"{"status":"error","error":"DVC backup failed at dvc add: boom"}"#;
+        assert_eq!(
+            dvc_commit_result(false, failed, "").unwrap_err(),
+            "DVC backup failed at dvc add: boom"
+        );
+        assert!(dvc_commit_result(false, "", "Traceback")
+            .unwrap_err()
+            .contains("Traceback"));
+    }
 }

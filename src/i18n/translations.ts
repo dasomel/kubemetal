@@ -956,7 +956,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'dvc.err.statusLoad': 'DVC 상태 로드 오류:',
     'dvc.toast.initDone': 'DVC 저장소가 초기화되었습니다.',
     'dvc.toast.initFailed': 'DVC 초기화 실패: {error}',
-    'dvc.toast.tagDone': "DVC 데이터셋 버전 '{tag}' 커밋 완료",
+    'dvc.toast.tagDone': 'DVC 백업 완료 (태그는 저장되지 않음)',
     'dvc.toast.tagFailed': 'DVC 버전 생성 실패: {error}',
 
     // RAG toasts/errors (hooks/useRAG)
@@ -2344,7 +2344,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'dvc.err.statusLoad': 'DVC status load error:',
     'dvc.toast.initDone': 'DVC repository has been initialized.',
     'dvc.toast.initFailed': 'DVC initialization failed: {error}',
-    'dvc.toast.tagDone': "DVC dataset version '{tag}' committed",
+    'dvc.toast.tagDone': 'DVC backup finished (no tag was saved)',
     'dvc.toast.tagFailed': 'DVC version creation failed: {error}',
 
     // RAG toasts/errors (hooks/useRAG)

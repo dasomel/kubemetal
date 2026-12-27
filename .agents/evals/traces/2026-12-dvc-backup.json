@@ -1,0 +1,86 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-dvc-backup",
+  "task": "Fix #386: a DVC backup reported as successful can really be restored",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      "src-tauri/src/commands/rag.rs",
+      "scripts/rag/dvc_backup.py",
+      "scripts/rag/rag_host.py",
+      "scripts/data/ingest_host.py",
+      "src/hooks/useDVC.ts",
+      "src/i18n/translations.ts",
+      "tests/rag/test_dvc_backup.py",
+      "tests/rag/s3_stub.py",
+      "docs/02-requirements.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-12-dvc-backup.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #386: a DVC backup reported as successful can be restored and every failure is reported as one, for the DVC card and the ingest backup. Tag name, description and list (#388) are not built. ~/.kubemetal was not written, and no cluster or real SeaweedFS was contacted; the real dvc 3.67.1 ran with HOME and its config, cache and remote in temporary directories against a loopback S3 stand-in."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "The old script and the new tests were run against db28da3.",
+      "evidence": [
+        "test:old rag_host.py dvc-commit on a directory with real dvc: rc 0, 'DVC push success', 0 objects on the remote, secret in .dvc/config",
+        "test:dvc add . inside the data directory: rc 1; the following dvc push: 'Everything is up to date', rc 0",
+        "test:tests/rag/test_dvc_backup.py (20 tests at that time) against the old scripts: 25 failures and 3 errors counting subtests",
+        "test:old parse_dvc_remote_url on the config the old code wrote: None"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "One module for both callers: the data is APFS-cloned into its own repository under ~/.kubemetal/dvc-backup, every dvc step and the tracked file count and size are checked, each remote object is asked for and re-uploaded if missing, and only then is success returned and recorded. Credentials travel only in the environment. get_dvc_status reads that record."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Ran every part of make verify on base db28da3, independent parts concurrently and test_simulated_gpu.sh in its own foreground call. Only this trace changed afterwards.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 931 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 177 (includes the real dvc round trips), mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 206 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Mutation check: each new check was broken once and at least one test failed; the sources were restored. The remote re-check after upload and the script status check in Rust survived at first and got their own tests.",
+      "status": "passed",
+      "scope": "Same host, DVC tests in Python and Rust",
+      "evidence": [
+        "test:20 mutations of dvc_backup.py and ingest_host.py",
+        "test:6 mutations of rag.rs"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Directory and single file round trips with the real dvc restore byte-identical content and leave the originals' bytes, inode, mode and mtime unchanged; a 500 row LanceDB table was restored and opened. Not verified: the running Tauri app and its UI, the real SeaweedFS, a backup during a concurrent ingestion, and a process killed mid-backup.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #386 on branch fix/dvc-backup-truth; app-level runtime check against the real SeaweedFS remains.",
+      "state": "A"
+    }
+  ]
+}
