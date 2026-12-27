@@ -37,41 +37,41 @@ const dotClass: Record<DotColor, string> = {
 const StageCard: React.FC<{ stage: StageInfo }> = ({ stage }) => {
   const Icon = stage.icon;
   return (
-    <div className="flex-1 rounded-xl bg-surface p-4 shadow-panel min-w-0">
-      <div className="flex items-center gap-2 mb-3">
+    <div className="flex-1 rounded-xl bg-surface p-4 @4xl:px-md @6xl:px-lg shadow-panel min-w-0 break-keep wrap-break-word">
+      <div className="flex items-center gap-2 mb-3 @4xl:flex-col @4xl:items-start @4xl:gap-1">
         <Icon className="w-4 h-4 text-primary shrink-0" />
-        <h3 className="text-bodyStrong text-ink truncate">{stage.title}</h3>
+        <h3 className="text-bodyStrong text-ink min-w-0 max-w-full @4xl:tracking-tight @6xl:tracking-normal">{stage.title}</h3>
       </div>
 
-      {stage.scope && <div className="text-caption text-inkMuted mb-1.5 break-words">{stage.scope}</div>}
+      {stage.scope && <div className="text-caption text-inkMuted mb-1.5">{stage.scope}</div>}
 
       <div className="flex items-center gap-1.5 text-caption text-inkMuted mb-1.5">
         <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass[stage.dot]}`} />
-        <span className="break-words leading-tight">{stage.statusText}</span>
+        <span className="min-w-0 leading-tight">{stage.statusText}</span>
       </div>
 
-      {stage.detail && <div className="text-caption text-inkFaint mb-1.5 break-all leading-tight">{stage.detail}</div>}
+      {stage.detail && <div className="text-caption text-inkFaint mb-1.5 wrap-anywhere leading-tight">{stage.detail}</div>}
 
       {stage.link && (
         <button
           type="button"
           onClick={() => openEndpoint(stage.link!.url)}
-          className="mt-1 px-2.5 py-1 rounded-md bg-surfaceRaised hover:brightness-95 text-primary text-caption flex items-center gap-1 max-w-full text-left break-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          className="mt-1 px-2.5 py-1 rounded-md bg-surfaceRaised hover:brightness-95 text-primary text-caption flex items-center gap-1 max-w-full text-left wrap-anywhere focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
-          <span className="truncate">{stage.link.label}</span>
+          <span className="min-w-0">{stage.link.label}</span>
           <ArrowUpRight className="w-3 h-3 shrink-0" />
         </button>
       )}
 
-      {stage.hint && <div className="text-caption text-inkFaint mt-2 pt-2 border-t border-hairline/8 break-words">{stage.hint}</div>}
+      {stage.hint && <div className="text-caption text-inkFaint mt-2 pt-2 border-t border-hairline/8">{stage.hint}</div>}
     </div>
   );
 };
 
 const Connector: React.FC = () => (
-  <div className="flex md:flex-col items-center justify-center text-inkFaint shrink-0 py-1 md:py-0 md:px-1">
-    <ChevronDown className="w-5 h-5 md:hidden" />
-    <ChevronRight className="w-5 h-5 hidden md:block" />
+  <div className="flex @4xl:flex-col items-center justify-center text-inkFaint shrink-0 py-1 @4xl:py-0">
+    <ChevronDown className="w-5 h-5 @4xl:hidden" />
+    <ChevronRight className="w-3 h-3 hidden @4xl:block" />
   </div>
 );
 
@@ -354,13 +354,17 @@ export const PipelineView: React.FC = () => {
 
       <OrchestrationCard />
 
-      <div className="flex flex-col md:flex-row items-stretch gap-1">
-        {stages.map((stage, i) => (
-          <React.Fragment key={stage.key}>
-            <StageCard stage={stage} />
-            {i < stages.length - 1 && <Connector />}
-          </React.Fragment>
-        ))}
+      {/* #382: the sidebar takes part of the window, so the row/list switch follows the width
+          of this area (@4xl = 56rem, the narrowest seven columns stay readable), not the viewport. */}
+      <div className="@container">
+        <div className="flex flex-col @4xl:flex-row items-stretch gap-1 @4xl:gap-0">
+          {stages.map((stage, i) => (
+            <React.Fragment key={stage.key}>
+              <StageCard stage={stage} />
+              {i < stages.length - 1 && <Connector />}
+            </React.Fragment>
+          ))}
+        </div>
       </div>
 
       <div className="flex justify-end">
