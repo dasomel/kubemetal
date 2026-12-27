@@ -367,10 +367,16 @@ export interface CredentialItem {
   value: string;
 }
 
+/** A live dashboard forward that goes elsewhere than the saved deploy target (#387). */
+export interface StaleForward {
+  service: string;
+  target: string;
+}
+
 export interface ServiceAccess {
   service: string;
   url: string;
-  health: 'ok' | 'unreachable';
+  health: 'ok' | 'unreachable' | 'other_target';
   credential_hint: string | null;
   credentials: CredentialItem[];
 }

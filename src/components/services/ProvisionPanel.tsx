@@ -5,11 +5,13 @@ import { useDeployTarget } from '../../hooks/useDeployTarget';
 import { useHostPorts } from '../../hooks/useHostPorts';
 import { usePrefect } from '../../hooks/usePrefect';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
+import { useStaleForwards } from '../../hooks/useStaleForwards';
 import { useTranslation } from '../../i18n/i18nContext';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
 import { dashboardEndpoints } from '../../lib/dashboardEndpoints';
 import { isExternalTarget } from '../../lib/deployTargetScope';
 import { openEndpoint } from '../../lib/openEndpoint';
+import { StaleForwardNotice } from '../common/StaleForwardNotice';
 import type { OperationSummary } from '../../types/ipc';
 
 export const ProvisionPanel: React.FC = () => {
@@ -36,7 +38,8 @@ export const ProvisionPanel: React.FC = () => {
 
   // 카드의 포트도 링크와 같은 시점에 다시 읽는다(#376).
   const { ports, refresh: refreshPorts } = useHostPorts();
-  const refreshEndpoints = () => Promise.all([refreshServices(), refreshPorts()]);
+  const { stale, refresh: refreshStale } = useStaleForwards();
+  const refreshEndpoints = () => Promise.all([refreshServices(), refreshPorts(), refreshStale()]);
   const portLabel = (...keys: string[]) =>
     keys.every((key) => ports[key])
       ? t('provision.port', { port: keys.map((key) => ports[key]).join('/') })
@@ -70,6 +73,7 @@ export const ProvisionPanel: React.FC = () => {
   // 파이프라인 탭이 아닌 대시보드 카드이므로 5초 폴링 없이 마운트(탭 진입) 시 1회만 조회한다.
   const { status: prefectStatus } = usePrefect(false);
   const prefectReady = prefectStatus?.server_ready ?? false;
+  const prefectStale = stale.some((forward) => forward.service === 'prefect');
 
   const handleProvision = async () => {
     setConfirmingProvision(true);
@@ -162,8 +166,8 @@ export const ProvisionPanel: React.FC = () => {
             <div className="text-caption text-inkFaint mt-0.5">{portLabel('prefect')}</div>
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
-            <span className={`w-2 h-2 rounded-full ${prefectReady ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{prefectReady ? t('provision.prefectReady') : t('provision.prefectNotReady')}</span>
+            <span className={`w-2 h-2 rounded-full ${prefectStale ? 'bg-warning' : prefectReady ? 'bg-success' : 'bg-inkFaint'}`} />
+            <span>{prefectStale ? t('forward.previousTarget') : prefectReady ? t('provision.prefectReady') : t('provision.prefectNotReady')}</span>
           </div>
         </div>
       </div>
@@ -202,12 +206,18 @@ export const ProvisionPanel: React.FC = () => {
 
         <button
           onClick={() => void stopPortForward().then(refreshEndpoints)}
-          disabled={loading || !clusterUsable}
+          disabled={loading || (!clusterUsable && stale.length === 0)}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-inkMuted text-bodyStrong rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
           {t('provision.stopForwardingBtn')}
         </button>
       </div>
+
+      {stale.length > 0 && (
+        <div className="mb-4">
+          <StaleForwardNotice stale={stale} />
+        </div>
+      )}
 
       {isL1 && (
         <div className="p-3 rounded-lg bg-surfaceRaised text-caption text-warning mb-4">
@@ -237,6 +247,9 @@ export const ProvisionPanel: React.FC = () => {
                   className="px-3 py-1.5 rounded-md bg-surfaceRaised hover:brightness-95 text-primary flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   {svc.service} ({svc.url})
+                  {svc.health === 'other_target' && (
+                    <span className="text-warning">{t('forward.previousTarget')}</span>
+                  )}
                   <ArrowUpRight className="w-3 h-3" />
                 </button>
               ) : (

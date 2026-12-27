@@ -4,6 +4,8 @@ import { ChevronDown, ChevronRight, Server, Database, Cpu, Archive, Rocket, Flas
 import { useColima } from '../../hooks/useColima';
 import { useExternalTarget } from '../../hooks/useDeployTarget';
 import { useHostPorts } from '../../hooks/useHostPorts';
+import { useStaleForwards } from '../../hooks/useStaleForwards';
+import { StaleForwardNotice } from '../common/StaleForwardNotice';
 import { useModelHub } from '../../hooks/useModelHub';
 import { useMlx } from '../../hooks/useMlx';
 import { useRegisteredModels } from '../../hooks/useRegisteredModels';
@@ -85,6 +87,9 @@ export const PipelineView: React.FC = () => {
   const externalTarget = useExternalTarget();
   // 링크 URL은 백엔드가 배정한 실제 호스트 포트에서 온다(D1 개정).
   const { urlFor } = useHostPorts();
+  const { stale } = useStaleForwards();
+  // The kagent Ops tab opens the UI of a named cluster; this link could not say which (#387).
+  const kagentUiStale = stale.some((forward) => forward.service === 'kagent-ui');
   const { localModels, downloads } = useModelHub();
   const { mlxStatus } = useMlx();
   const registered = useRegisteredModels();
@@ -328,7 +333,7 @@ export const PipelineView: React.FC = () => {
         dot: 'inkFaint',
         statusText: t('pipeline.kagentCheckTab'),
         hint: t('pipeline.kagentHint'),
-        link: { label: 'kagent UI', url: urlFor('kagent-ui') },
+        link: kagentUiStale ? undefined : { label: 'kagent UI', url: urlFor('kagent-ui') },
       }
     : {
         key: 'kagent',
@@ -351,6 +356,8 @@ export const PipelineView: React.FC = () => {
           {t('pipeline.subtitle')}
         </p>
       </div>
+
+      <StaleForwardNotice stale={stale} />
 
       <OrchestrationCard />
 

@@ -69,7 +69,7 @@ use commands::modelhub::{
 };
 use commands::omlx_settings::set_omlx_model_settings_sparse;
 use commands::port_forward::{
-    open_kagent_ui, start_port_forward, stop_port_forward, PortForwardState,
+    get_stale_forwards, open_kagent_ui, start_port_forward, stop_port_forward, PortForwardState,
 };
 use commands::prefect::{
     get_eval_results, get_prefect_status, setup_eval_env, setup_prefect_env, start_prefect_runner,
@@ -134,6 +134,7 @@ pub fn run() {
             start_port_forward,
             stop_port_forward,
             open_kagent_ui,
+            get_stale_forwards,
             search_hf_models,
             download_hf_model,
             get_model_downloads,

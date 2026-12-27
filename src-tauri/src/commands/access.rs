@@ -4,6 +4,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::commands::mlx::MlxState;
+use crate::commands::port_forward::{stale_forwards, PortForwardState, StaleForward};
 use crate::services::ports;
 use crate::services::process::external_command;
 
@@ -19,7 +20,7 @@ pub struct CredentialItem {
 pub struct ServiceAccess {
     pub service: String,
     pub url: String,
-    pub health: String, // "ok" | "unreachable"
+    pub health: String, // "ok" | "unreachable" | "other_target"
     pub credential_hint: Option<String>,
     pub credentials: Vec<CredentialItem>,
 }
@@ -201,8 +202,31 @@ pub(crate) async fn resolve_s3_credentials() -> (String, String) {
     (access_key, secret_key)
 }
 
+/// #387: a forward to another target keeps its URL, but is not reported as this target's: its
+/// health is not `ok`, and the saved target's S3 credentials are not shown beside it.
+fn mark_other_target(services: &mut [ServiceAccess], stale: &[StaleForward]) {
+    for service in services {
+        let key = match service.service.as_str() {
+            "MLflow" => "mlflow",
+            "SeaweedFS S3 API" => "seaweedfs-s3",
+            "SeaweedFS Filer UI" => "seaweedfs-filer",
+            _ => continue,
+        };
+        if stale.iter().any(|f| f.service == key) {
+            service.health = "other_target".into();
+            if key == "seaweedfs-s3" {
+                service.credentials.clear();
+                service.credential_hint = None;
+            }
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn get_service_access(state: State<'_, MlxState>) -> Result<Vec<ServiceAccess>, String> {
+pub async fn get_service_access(
+    state: State<'_, MlxState>,
+    forwards: State<'_, PortForwardState>,
+) -> Result<Vec<ServiceAccess>, String> {
     // 포워딩이 실제로 잡은 호스트 포트를 따른다 — D1 포트가 점유돼 대체 포트로 밀렸을 수
     // 있고, 그때 여기가 옛 숫자를 보면 화면의 링크와 헬스가 통째로 엉뚱한 곳을 가리킨다.
     // 포워딩 전이면 D1 우선값이 나오므로 기존 동작은 그대로다.
@@ -241,7 +265,7 @@ pub async fn get_service_access(state: State<'_, MlxState>) -> Result<Vec<Servic
         ),
     };
 
-    Ok(vec![
+    let mut services = vec![
         ServiceAccess {
             service: "MLflow".into(),
             url: mlflow_url,
@@ -270,11 +294,50 @@ pub async fn get_service_access(state: State<'_, MlxState>) -> Result<Vec<Servic
             credential_hint: serving_hint,
             credentials: Vec::new(),
         },
-    ])
+    ];
+    let (context, namespace) = crate::services::deploy_target::active_context();
+    mark_other_target(
+        &mut services,
+        &stale_forwards(&forwards, &context, &namespace)?,
+    );
+    Ok(services)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forward_elsewhere_is_not_ok_and_hides_the_saved_targets_credentials() {
+        let access = |name: &str| ServiceAccess {
+            service: name.into(),
+            url: "http://127.0.0.1:1".into(),
+            health: "ok".into(),
+            credential_hint: Some("hint".into()),
+            credentials: vec![CredentialItem {
+                key: "access-key-id".into(),
+                value: "v".into(),
+            }],
+        };
+        let mut services = [
+            access("MLflow"),
+            access("SeaweedFS S3 API"),
+            access("SeaweedFS Filer UI"),
+            access("Model Serving"),
+        ];
+        let stale = ["mlflow", "seaweedfs-s3"].map(|key| StaleForward {
+            service: key.into(),
+            target: "a".into(),
+        });
+
+        mark_other_target(&mut services, &stale);
+
+        let health: Vec<&str> = services.iter().map(|s| s.health.as_str()).collect();
+        assert_eq!(health, ["other_target", "other_target", "ok", "ok"]);
+        assert!(services[1].credentials.is_empty() && services[1].credential_hint.is_none());
+        assert!(!services[2].credentials.is_empty());
+        assert!(services.iter().all(|s| !s.url.is_empty()));
+    }
     /// SeaweedFS S3 플레이스홀더 자격증명은 **네 곳**에 같은 값으로 존재한다:
     /// 매니페스트(`seaweedfs-s3-credentials.yaml`), Rust 폴백(`resolve_s3_credentials`),
     /// 그리고 파이썬 두 곳(`ingest_host.py`·`rag_host.py`의 env 기본값).

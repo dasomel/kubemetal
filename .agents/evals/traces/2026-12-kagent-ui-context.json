@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-kagent-ui-context",
+  "task": "Fix #387: a port-forward is reused and presented only for the context it was started with",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      "src-tauri/src/commands/port_forward.rs",
+      "src-tauri/src/commands/port_forward/context_tests.rs",
+      "src-tauri/src/commands/access.rs",
+      "src-tauri/src/ipc_types_drift.rs",
+      "src-tauri/src/lib.rs",
+      "src/components/access/AccessConsole.tsx",
+      "src/components/common/StaleForwardNotice.tsx",
+      "src/components/pipeline/PipelineView.tsx",
+      "src/components/services/ProvisionPanel.tsx",
+      "src/hooks/useServiceAccess.ts",
+      "src/hooks/useStaleForwards.ts",
+      "src/i18n/translations.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/colima-scope-labels.test.mjs",
+      "tests/frontend/stale-forwards.test.mjs",
+      "docs/02-requirements.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-12-kagent-ui-context.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #387: record what each forward was started with, reuse only for that context while alive and answering, and say on screen when a forward still goes to a previous target. No forward is ended or restarted on a target change. No app start, no kubectl, no cluster, nothing done in ~/.kubemetal; tests use sleep stand-ins and injected probes."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "After a seam-only change, the new tests were run before the fix.",
+      "evidence": [
+        "test:cargo test --locked --lib context_tests before the fix: 2 passed, 6 failed; the two that passed pin behaviour to keep (two contexts, stop ends all)",
+        "test:pnpm test:frontend with the new test against the old components: 206 passed, 7 failed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "A forward holds its context, namespace, port and child. open_kagent_ui no longer consults the saved target; an unanswering temporary forward is killed instead of dropped. get_stale_forwards lists live dashboard forwards going elsewhere; get_service_access marks them other_target and omits the saved target's S3 credentials; the provisioning card, access console and pipeline say so."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on base db28da3, independent parts concurrently and test_simulated_gpu.sh in its own foreground call. Only this trace was added afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 938 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 214 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutation check: each new condition was broken once and at least one test failed; the sources were restored (same diff hash before and after). Five frontend mutations first failed only at compile time and were redone in a compiling form.",
+      "scope": "Same host, port_forward, access and frontend tests",
+      "evidence": [
+        "test:Rust mutations of the job context, alive and answer checks, the temporary forward alive and answer checks and its kill, the stale alive, context, namespace and fixed-namespace conditions, both halves of stop, and the access health, credentials and hint",
+        "test:frontend mutations of the three notices, the kagent link, the stop button, the endpoint and Prefect labels, the console status, credential text and start hint, and both reads on a saved target"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Tests show that a forward is reused only for its own context and that stale dashboard forwards are named in both languages. Not verified: the running Tauri app and its UI, a real kubectl port-forward or cluster, and that start_port_forward records the values it passes to kubectl (read in the source only).",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #387 on branch fix/kagent-ui-context; app-level runtime check remains.",
+      "state": "A"
+    }
+  ]
+}
