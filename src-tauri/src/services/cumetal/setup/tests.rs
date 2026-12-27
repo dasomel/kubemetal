@@ -1,4 +1,4 @@
-use crate::test_wait::{eventually, without_timers, HANG_LIMIT};
+use crate::test_wait::{eventually, without_timers, GroupKill, HANG_LIMIT};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -952,6 +952,20 @@ async fn first_pid(job: &Arc<Mutex<Option<SetupJob>>>) -> u32 {
     .await
 }
 
+/// Kills what a failed test would leave of the step's group, which the step names with
+/// `echo group $$`.
+struct StepGroup(Arc<Mutex<Option<SetupJob>>>);
+
+impl Drop for StepGroup {
+    fn drop(&mut self) {
+        let job = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let lines = job.iter().flat_map(|job| job.lines.iter());
+        for group in lines.filter_map(|l| l.strip_prefix("group ")?.parse().ok()) {
+            drop(GroupKill(group));
+        }
+    }
+}
+
 /// Leader exits on SIGTERM but its child ignores TERM: the group still gets SIGKILL.
 #[tokio::test]
 async fn cancel_kills_grandchildren_even_after_the_leader_exits() {
@@ -959,13 +973,14 @@ async fn cancel_kills_grandchildren_even_after_the_leader_exits() {
         program: "sh".into(),
         args: vec![
             "-c".into(),
-            "(trap '' TERM; echo ready; sleep 300) & echo $!; wait".into(),
+            "echo group $$; (trap '' TERM; echo ready; sleep 300) & echo $!; wait".into(),
         ],
         env: Vec::new(),
         env_remove: Vec::new(),
         timeout: Duration::from_secs(600),
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
+    let _leftovers = StepGroup(job.clone());
     let (tx, rx) = watch::channel(false);
     let run = tokio::spawn(SystemSetupRunner.run_child(spec, JobLog(job.clone()), rx));
     let grandchild = first_pid(&job).await;
@@ -985,12 +1000,13 @@ async fn cancel_kills_grandchildren_even_after_the_leader_exits() {
 async fn normal_exit_kills_lingering_group_members_and_does_not_hang() {
     let spec = ChildSpec {
         program: "sh".into(),
-        args: vec!["-c".into(), "sleep 300 & echo $!".into()],
+        args: vec!["-c".into(), "echo group $$; sleep 300 & echo $!".into()],
         env: Vec::new(),
         env_remove: Vec::new(),
         timeout: Duration::from_secs(600),
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
+    let _leftovers = StepGroup(job.clone());
     let (_tx, rx) = watch::channel(false);
     let run = SystemSetupRunner.run_child(spec, JobLog(job.clone()), rx);
     // The lingering child holds the pipes. The group is killed before they are drained, so the
