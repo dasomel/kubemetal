@@ -174,3 +174,15 @@ test('#13 AC11 recovery reasons render translated labels, never the raw code, wi
     assert.equal(labels.size, Object.keys(recovery).length, 'success and failure labels must differ');
   }
 });
+
+test('#370 a failed automatic pause says so and that training was still running, unlike a pause', () => {
+  for (const lang of ['en', 'ko']) {
+    const label = translations[lang]['mlx.guardrail.history.pauseFailed'];
+    const hint = translations[lang]['mlx.guardrail.history.pauseFailedHint'];
+    assert.ok(label && hint, `${lang} texts`);
+    const failed = render({ ...empty, events: [event(1, { action: 'pause_failed', reason: 'thermal', details: 'thermal_state=serious, error=denied' })] }, lang);
+    for (const value of [label, hint, translations[lang]['mlx.causeThermal'], 'error=denied']) assert.ok(failed.includes(value), value);
+    assert.ok(!failed.includes('pause_failed'), `raw action leaked in ${lang}`);
+    assert.ok(!render({ ...empty, events: [event(1)] }, lang).includes(hint));
+  }
+});

@@ -84,6 +84,7 @@ export const GuardrailEventHistoryView: React.FC<{ state: HistoryState; onRefres
     pause: t('mlx.guardrail.history.pause'),
     resume: t('mlx.guardrail.history.resume'),
     reconcile: t('mlx.guardrail.history.reconcile'),
+    pause_failed: t('mlx.guardrail.history.pauseFailed'),
   };
   const reasons: Record<string, string> = {
     manual: t('mlx.guardrail.history.manual'),
@@ -137,6 +138,9 @@ export const GuardrailEventHistoryView: React.FC<{ state: HistoryState; onRefres
             <div>{t('mlx.guardrail.history.reason')}: {reasons[event.reason] ?? event.reason}</div>
             <div>{t('mlx.guardrail.history.pid')}: {event.pid ?? t('mlx.guardrail.history.noPid')}</div>
             <div className="font-mono text-inkMuted">{t('mlx.guardrail.history.ref')}: {event.correlation_id}</div>
+            {event.action === 'pause_failed' && (
+              <p className="mt-2 text-warning">{t('mlx.guardrail.history.pauseFailedHint')}</p>
+            )}
             {event.details && <p className="mt-2 text-inkMuted">{event.details}</p>}
           </li>
         ))}

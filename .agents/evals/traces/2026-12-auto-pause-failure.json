@@ -1,0 +1,83 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-auto-pause-failure",
+  "task": "Fix #370: record a failed automatic guardrail pause once and never overwrite a user's pause",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      "src-tauri/src/commands/guardrails.rs",
+      "src-tauri/src/commands/guardrails_pause_tests.rs",
+      "src/components/mlx/GuardrailEventHistory.tsx",
+      "src/i18n/translations.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/guardrail-history.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-12-auto-pause-failure.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #370: record a failed automatic pause once per cause while the run is verifiably still training, never replace a user's pause, show it in the history, D16 amendment, the IPC row and the mistakes log. The pmset result, IPC shapes and automatic stopping are unchanged. No app start, no real training, no cluster, nothing done in ~/.kubemetal; tests signal only processes they created."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "After a seam-only change to the loop, the new tests were run before the fix.",
+      "evidence": [
+        "test:cargo test --locked --lib commands::guardrails before the fix: 20 passed, 7 failed (no pause_failed event; a user pause replaced by paused_memory_pressure). The normal automatic pause and the exited-leader tests passed, as expected.",
+        "test:pnpm test:frontend with the new test against the old component: 203 passed, 1 failed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "An automatic pause applies only to a running run, checked under the slot lock. After a failure the slot and the wrapper are checked again under the lock and pause_failed is recorded only while the run is still running; reported causes are kept per loop and reset when the condition clears or a pause succeeds. The history labels the action and says training was still running when recorded. The loop takes the host readings and the stop signal as parameters for tests. A poisoned slot lock is left as it was."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on base db1d8fb, independent parts concurrently and test_simulated_gpu.sh in its own foreground call. Only this trace changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 914 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 204 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutation check: each new condition was broken once and at least one test failed; the sources were restored.",
+      "scope": "Same host, guardrail and frontend tests",
+      "evidence": [
+        "test:Rust mutations of the running-only filter, the pid, status and leader parts of the second look, the once-per-failure check, each cause reset, the unreadable memory and thermal exceptions, the reset on a seen pause and on a successful pause",
+        "test:frontend mutations: the old component without the label and hint; the hint shown on every event"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Tests of the real loop with a paused clock and an injected failing signal show one pause_failed per cause and continuous failure, none for races, and no overwritten user pause. Not verified: the running Tauri app and its UI, a real MLX training run, a real kill(2) failure or a real pressure, battery or thermal condition.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #370 on branch fix/auto-pause-failure; app-level runtime check remains.",
+      "state": "A"
+    }
+  ]
+}
