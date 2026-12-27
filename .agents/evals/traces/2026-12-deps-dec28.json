@@ -1,0 +1,65 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-deps-dec28",
+  "task": "Combine the Dependabot updates #361-#367 (harden-runner, libc, @types/react, tokio, typescript, lucide-react, vite)",
+  "changeContext": {
+    "paths": [
+      ".github/workflows/**",
+      ".github/workflows/supply-chain-fixture.yml",
+      "src-tauri/Cargo.lock",
+      "package.json",
+      "pnpm-lock.yaml",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-deps-dec28.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is seven updates: step-security/harden-runner 2.24.0 -> 2.24.1, libc 0.2.191 -> 0.2.192, tokio 1.54.2 -> 1.55.0, @types/react 19.3.3 -> 19.3.4, typescript 7.0.2 -> 7.1.2, lucide-react 1.91.0 -> 1.94.0 and vite 8.4.3 -> 8.4.5, with their transitive changes. No application code change."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "The log of #361's Agent Behavior run 51622364496 shows behavior-contract failing at 'Require operational trace for high-risk changes' with 'High-risk change requires an operational trace change under .agents/evals/traces/'."
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Applied each pull request's own diff with a three-way merge and added this trace. A set comparison of lockfile entries against the pull request branches found no unexplained addition, change or removal. The harden-runner commit SHA equals upstream tag v2.24.1, resolved through the GitHub API."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Every part of make verify passed locally, with the Rust library tests run three times because of the tokio update. Rust advisory/source policy and the trivy HIGH/CRITICAL scan passed.",
+      "scope": "Local macOS worktree",
+      "evidence": [
+        "test:every make verify part exit 0; cargo test --lib 854 passed, 0 failed, 13 ignored in each of 3 runs; frontend 153 passed",
+        "policy:make supply-chain-check reported advisories ok, sources ok",
+        "artifact:trivy fs reported 0 HIGH/CRITICAL vulnerabilities in pnpm-lock.yaml and both Cargo.lock files"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "environment_limit",
+      "summary": "supply-chain-fixture.yml runs only on workflow_dispatch and this branch was not pushed, so harden-runner 2.24.1 has not been exercised on a GitHub runner. The desktop app was not launched or bundled."
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The combined versions pass the local gates. The harden-runner egress behavior remains to be checked by dispatching the fixture after push.",
+      "evidence": [
+        "e4"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Combined update prepared on a local branch for review.",
+      "state": "A"
+    }
+  ]
+}
