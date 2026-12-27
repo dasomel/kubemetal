@@ -16,6 +16,8 @@ use crate::services::mlx_lifecycle::mlflow_convergence;
 #[cfg(test)]
 mod reader_tests;
 #[cfg(test)]
+mod run_id_tests;
+#[cfg(test)]
 mod stop_tests;
 #[cfg(test)]
 mod survivor_tests;

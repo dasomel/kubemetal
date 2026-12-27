@@ -105,14 +105,26 @@ pub enum CloseOutcome {
     Unreachable(String),
     /// The run could not be read: an error, or an answer that is not about this run.
     Unverified(String),
-    /// MLflow said `RUNNING`, but the update is not confirmed.
+    /// MLflow said `RUNNING`, but it refused or did not confirm the update.
     UpdateFailed(String),
+    /// MLflow said `RUNNING`, and no answer to the update arrived.
+    UpdateUnanswered(String),
 }
 
-/// One request, as `(status, body, raw stdout)`. `Err` means no answer arrived.
-async fn mlflow_request(args: &[&str]) -> Result<(u16, String, String), String> {
+/// Largest reply read. A run's `runs/get` holds one latest value per metric key plus its
+/// params and tags, far below this; a run over it is left as it is.
+const MAX_REPLY_BYTES: &str = "16777216";
+
+enum RequestError {
+    NoAnswer(String),
+    TooLarge(String),
+}
+
+/// One request, as `(status, body, raw stdout)`.
+async fn mlflow_request(args: &[&str]) -> Result<(u16, String, String), RequestError> {
+    use RequestError::{NoAnswer, TooLarge};
     let mut cmd = crate::services::process::external_command("curl")
-        .map_err(|e| format!("Failed to resolve curl: {e}"))?;
+        .map_err(|e| NoAnswer(format!("Failed to resolve curl: {e}")))?;
     let out = cmd
         .args([
             "-s",
@@ -121,19 +133,26 @@ async fn mlflow_request(args: &[&str]) -> Result<(u16, String, String), String> 
             "3",
             "--max-time",
             "10",
+            "--max-filesize",
+            MAX_REPLY_BYTES,
             "-w",
             "\n%{http_code}",
         ])
         .args(args)
         .output()
         .await
-        .map_err(|e| format!("Failed to reach MLflow: {e}"))?;
+        .map_err(|e| NoAnswer(format!("Failed to reach MLflow: {e}")))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("curl process failed: {}", stderr.trim()));
+        let error = format!("curl process failed: {}", stderr.trim());
+        // curl's CURLE_FILESIZE_EXCEEDED: this run's reply, not the server, is the problem.
+        return Err(match out.status.code() {
+            Some(63) => TooLarge(format!("MLflow reply exceeds the size limit: {error}")),
+            _ => NoAnswer(error),
+        });
     }
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let (code, body) = parse_curl_http_response(&stdout)?;
+    let (code, body) = parse_curl_http_response(&stdout).map_err(NoAnswer)?;
     Ok((code, body, stdout))
 }
 
@@ -173,7 +192,8 @@ pub async fn reconcile_mlflow_run(
     let (code, body, stdout) = match mlflow_request(&["-G", "--data-urlencode", &query, &url]).await
     {
         Ok(reply) => reply,
-        Err(e) => return CloseOutcome::Unreachable(e),
+        Err(RequestError::NoAnswer(e)) => return CloseOutcome::Unreachable(e),
+        Err(RequestError::TooLarge(e)) => return CloseOutcome::Unverified(e),
     };
     if is_unknown_run(code, &body) {
         return CloseOutcome::Gone;
@@ -188,6 +208,10 @@ pub async fn reconcile_mlflow_run(
     let run = &reply["run"];
     if run["info"]["run_id"].as_str() != Some(run_id) {
         return CloseOutcome::Unverified("MLflow did not answer about this run".into());
+    }
+    // A run the user deleted still reads `RUNNING` and refuses updates.
+    if run["info"]["lifecycle_stage"].as_str() == Some("deleted") {
+        return CloseOutcome::NotRunning;
     }
     match run["info"]["status"].as_str() {
         Some("RUNNING") => {}
@@ -211,7 +235,8 @@ pub async fn reconcile_mlflow_run(
     let args = ["-H", "Content-Type: application/json", "-d", &update, &url];
     let (code, body, stdout) = match mlflow_request(&args).await {
         Ok(reply) => reply,
-        Err(e) => return CloseOutcome::UpdateFailed(e),
+        Err(RequestError::NoAnswer(e)) => return CloseOutcome::UpdateUnanswered(e),
+        Err(RequestError::TooLarge(e)) => return CloseOutcome::UpdateFailed(e),
     };
     if is_unknown_run(code, &body) {
         return CloseOutcome::Gone;

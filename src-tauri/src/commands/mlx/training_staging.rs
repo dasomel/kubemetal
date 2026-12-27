@@ -91,7 +91,11 @@ pub(super) fn apply_event(training: &mut TrainingStatus, value: &Value) {
             }
         }
         Some("mlflow_run_started") => {
-            if let Some(id) = value.get("run_id").and_then(Value::as_str) {
+            if let Some(id) = value
+                .get("run_id")
+                .and_then(Value::as_str)
+                .filter(|id| adapter_staging::valid_mlflow_run_id(id))
+            {
                 training.mlflow_run_id = Some(id.into());
             }
         }

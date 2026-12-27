@@ -1,7 +1,7 @@
 //! A local stand-in for the MLflow tracking API, on a free port. Reply shapes are the ones
 //! MLflow 3.14.0 returned (`run.info`, `run.data.metrics`, `run_info`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,11 @@ pub struct Script {
     pub update: Option<(u16, String)>,
     /// Closes the connection instead of answering.
     pub hang_up: bool,
+    pub hang_up_update: bool,
+    /// Runs deleted by the user: MLflow still reports them `RUNNING`.
+    pub deleted: HashSet<String>,
+    /// Runs whose `runs/get` reply is larger than the app reads.
+    pub huge: HashSet<String>,
     pub gets: Vec<String>,
     pub updates: Vec<Value>,
 }
@@ -88,14 +93,19 @@ impl Fake {
 
 fn answer(script: &Mutex<Script>, request: &str, body: &[u8]) -> Option<(u16, String)> {
     let mut script = script.lock().unwrap();
-    let target = request.split(' ').nth(1)?;
-    if let Some(id) = target.strip_prefix("/api/2.0/mlflow/runs/get?run_id=") {
+    let mut words = request.split(' ');
+    let (method, target) = (words.next()?, words.next()?);
+    let get = target.strip_prefix("/api/2.0/mlflow/runs/get?run_id=");
+    if let (true, Some(id)) = (method == "GET", get) {
         script.gets.push(id.into());
         if script.hang_up {
             return None;
         }
         if let Some(reply) = &script.get {
             return Some(reply.clone());
+        }
+        if script.huge.contains(id) {
+            return Some((200, " ".repeat(17 * 1024 * 1024)));
         }
         let Some((status, start, metrics)) = script.runs.get(id) else {
             return Some((
@@ -109,13 +119,20 @@ fn answer(script: &Mutex<Script>, request: &str, body: &[u8]) -> Option<(u16, St
             .map(|(i, at)| json!({"key": format!("m{i}"), "value": 1.0, "timestamp": at}))
             .collect();
         let run = json!({"run": {
-            "info": {"run_id": id, "status": status, "start_time": start},
+            "info": {"run_id": id, "status": status, "start_time": start,
+                     "lifecycle_stage": if script.deleted.contains(id) { "deleted" } else { "active" }},
             "data": {"metrics": metrics},
         }});
         return Some((200, run.to_string()));
     }
+    if (method, target) != ("POST", "/api/2.0/mlflow/runs/update") {
+        return Some((404, String::new()));
+    }
     let update: Value = serde_json::from_slice(body).ok()?;
     script.updates.push(update.clone());
+    if script.hang_up_update {
+        return None;
+    }
     if let Some(reply) = &script.update {
         return Some(reply.clone());
     }

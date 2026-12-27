@@ -35,7 +35,7 @@ pub use checkpoints::{
     list_resume_sources, prepare_resume, record_checkpoint, Checkpoint, ResumeSource,
 };
 
-pub use mlflow_runs::{list_ended_mlflow_runs, record_mlflow_run, EndedRun};
+pub use mlflow_runs::{list_ended_mlflow_runs, record_mlflow_run, valid_mlflow_run_id, EndedRun};
 
 const STAGING_DIR: &str = "adapter-staging";
 const ADAPTERS_DIR: &str = "adapters";

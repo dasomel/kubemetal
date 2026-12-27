@@ -14,7 +14,7 @@ use super::{
 use crate::services::adapter_staging::{list_ended_mlflow_runs, EndedRun};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// One closer at a time in this process. Holds the runs whose failed update was already
 /// recorded in this session.
@@ -83,12 +83,20 @@ pub(crate) async fn converge(
             status: if failed { "FAILED" } else { "KILLED" },
         };
         let run_id = &reconciliation.run_id;
-        let outcome = match reconcile_mlflow_run(base_url, &reconciliation, None).await {
+        let closed = reconcile_mlflow_run(base_url, &reconciliation, None).await;
+        // A hanging server would hold the lock for every remaining run.
+        let unanswered = matches!(closed, CloseOutcome::UpdateUnanswered(_));
+        let outcome = match closed {
             CloseOutcome::Closed { end_time, source } => Ok((end_time, source)),
-            CloseOutcome::UpdateFailed(e) if reported.insert(run_id.clone()) => Err(e),
-            CloseOutcome::UpdateFailed(e) => {
-                eprintln!("[mlflow] Closing run {run_id} failed again: {e}");
-                continue;
+            CloseOutcome::UpdateFailed(e) | CloseOutcome::UpdateUnanswered(e) => {
+                if !reported.insert(run_id.clone()) {
+                    eprintln!("[mlflow] Closing run {run_id} failed again: {e}");
+                    if unanswered {
+                        break;
+                    }
+                    continue;
+                }
+                Err(e)
             }
             // Left for the next trigger.
             CloseOutcome::Unreachable(e) => {
@@ -111,6 +119,9 @@ pub(crate) async fn converge(
             None,
             &outcome,
         ));
+        if unanswered {
+            break;
+        }
     }
     events
 }
@@ -131,7 +142,8 @@ pub(crate) async fn close_in_session<R: tauri::Runtime>(
         CloseOutcome::Closed { end_time, source } => Ok((end_time, source)),
         CloseOutcome::Unreachable(e)
         | CloseOutcome::Unverified(e)
-        | CloseOutcome::UpdateFailed(e) => {
+        | CloseOutcome::UpdateFailed(e)
+        | CloseOutcome::UpdateUnanswered(e) => {
             eprintln!("[mlx] MLflow run reconciliation for {run_id} failed: {e}");
             reported.insert(run_id.clone());
             Err(e)

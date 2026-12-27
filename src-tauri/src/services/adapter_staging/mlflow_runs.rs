@@ -10,8 +10,20 @@ pub struct EndedRun {
     pub pid: Option<u32>,
 }
 
+/// Whether `id` can be a run id MLflow issued (32 hex digits as of 3.14). It reaches a
+/// process argument and event texts, so anything else is dropped where it enters.
+pub fn valid_mlflow_run_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 /// Writes the run id the wrapper reported into the attempt's record.
 pub fn record_mlflow_run(attempt: &mut Attempt, run_id: &str) -> Result<()> {
+    if !valid_mlflow_run_id(run_id) {
+        return other("Invalid MLflow run id");
+    }
     persist(attempt, |r| r.mlflow_run_id = Some(run_id.into()))
 }
 
@@ -46,6 +58,13 @@ pub fn list_ended_mlflow_runs(root: &Path) -> Result<Vec<EndedRun>> {
             _ => continue,
         };
         if let Some(run_id) = record.mlflow_run_id {
+            if !valid_mlflow_run_id(&run_id) {
+                eprintln!(
+                    "[mlflow] Attempt {} holds an invalid MLflow run id; left out",
+                    record.attempt_id
+                );
+                continue;
+            }
             ended.push(EndedRun {
                 run_id,
                 failed,

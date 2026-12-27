@@ -13,6 +13,7 @@
       "src-tauri/**",
       "src-tauri/src/commands/mlx.rs",
       "src-tauri/src/commands/mlx/reader_tests.rs",
+      "src-tauri/src/commands/mlx/run_id_tests.rs",
       "src-tauri/src/commands/mlx/training_staging.rs",
       "src-tauri/src/commands/port_forward.rs",
       "src-tauri/src/lib.rs",
@@ -22,6 +23,7 @@
       "src-tauri/src/services/mlx_lifecycle/mlflow_convergence.rs",
       "src-tauri/src/services/mlx_lifecycle/mlflow_convergence/tests.rs",
       "src-tauri/src/services/mlx_lifecycle/mlflow_convergence/tests/fake.rs",
+      "src-tauri/src/services/mlx_lifecycle/mlflow_convergence/tests/limits.rs",
       "src-tauri/src/services/mlx_lifecycle/mlflow_convergence/tests/watched_exit.rs",
       "src-tauri/src/services/mlx_lifecycle/mod.rs",
       "src-tauri/src/services/mlx_lifecycle/reconcile.rs",
@@ -52,21 +54,28 @@
     },
     {
       "id": "e4",
-      "type": "regression_verification",
-      "status": "passed",
-      "summary": "Ran every part of make verify on the final code, independent parts in parallel and test_simulated_gpu.sh in its own call. Docs and this trace aside, nothing changed afterwards.",
-      "scope": "macOS Apple Silicon, isolated worktree",
+      "type": "bug_fix",
+      "summary": "Approval review (no Critical or High) findings fixed: a deleted run is left alone; a run id MLflow cannot have issued is dropped where it enters; an unanswered update ends the round; replies are capped at 16 MiB and an oversized one fails only its run; the fake accepts only the real routes; D69 and the start_port_forward row corrected.",
       "evidence": [
-        "test:cargo test --locked --lib three times: 888 passed, 0 failed, 13 ignored each",
-        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
-        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
-        "test:pnpm test:frontend: 163 passed, 0 failed",
-        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, license self-test and check, pnpm build: exit 0",
-        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+        "test:before the change, the new tests for a deleted run, invalid ids, an unanswered update, an oversized update reply and the fake's routes failed",
+        "test:a real MLflow 3.14.0 showed a deleted run as RUNNING with lifecycle_stage deleted and refused runs/update with 400; runs/delete and runs/update both worked as escape hatches"
       ]
     },
     {
       "id": "e5",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "After the review fixes: the Rust library suite three times, fmt, clippy, frontend tests and the IPC check, independent parts in parallel. The other make verify parts ran on 9152631 only; the review fixes touch Rust and docs.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 897 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check, clippy --all-targets -D warnings, check_ipc_types: exit 0",
+        "test:pnpm test:frontend: 163 passed, 0 failed",
+        "test:on 9152631: the Python suites, sbom, digest lock, repair port, simulated GPU, tsc, design.md lint, version checks, license check and pnpm build: exit 0"
+      ]
+    },
+    {
+      "id": "e6",
       "type": "verification",
       "status": "passed",
       "summary": "Each new condition was broken once. Two of the first 25 mutations survived (a reply without a status, an HTTP error around a confirming body) and one did not apply; after adding the two cases all three failed a test. Removing the new UI label failed a frontend test.",
@@ -77,7 +86,17 @@
       ]
     },
     {
-      "id": "e6",
+      "id": "e7",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Each new condition of the review fixes was broken once and a test failed: 17 mutations. The oversized-reply test depended on listing order; it now takes each run as the large one and still catches the exit-code mutation.",
+      "scope": "Same host, mlflow, reader_tests and run_id tests",
+      "evidence": [
+        "test:17 mutations, every one made a test fail"
+      ]
+    },
+    {
+      "id": "e8",
       "type": "verification",
       "status": "passed",
       "summary": "A temporary uncommitted test ran the new code against a real MLflow 3.14.0 server on a free port: a RUNNING run of a failed record became FAILED with end_time equal to its newest metric, an unknown id produced no event, and a second round changed nothing.",
@@ -87,17 +106,18 @@
       ]
     },
     {
-      "id": "e7",
+      "id": "e9",
       "type": "completion_claim",
-      "summary": "In tests against a fake MLflow and one run against a real local MLflow server, an ended run is closed and other runs are left alone. Not verified: the running Tauri app and its UI, the startup and port-forward triggers in a running app, the wiring of the observed exit time from the reader, the in-cluster MLflow through a real port-forward, a real training run and a real app crash.",
+      "summary": "In tests against a fake MLflow and one run of the first commit against a real local MLflow server, an ended run is closed and other runs are left alone. Not verified: the running Tauri app and its UI, the startup and port-forward triggers in a running app, the in-cluster MLflow through a real port-forward, a real training run and a real app crash.",
       "evidence": [
-        "e4",
         "e5",
-        "e6"
+        "e6",
+        "e7",
+        "e8"
       ]
     },
     {
-      "id": "e8",
+      "id": "e10",
       "type": "task_outcome",
       "summary": "Fixed #377 on branch fix/mlflow-run-convergence; app-level runtime check remains.",
       "state": "A"

@@ -14,7 +14,8 @@ use crate::services::adapter_staging::{self, Attempt, AttemptSpec, AttemptState}
 use crate::services::process::{process_group_is_empty, process_start_time};
 use crate::test_wait::wait_for;
 
-mod fake;
+pub(crate) mod fake;
+mod limits;
 mod watched_exit;
 use fake::Fake;
 
