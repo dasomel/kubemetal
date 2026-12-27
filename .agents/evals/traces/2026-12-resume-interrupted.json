@@ -1,0 +1,95 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-resume-interrupted",
+  "task": "Fix #372: resume an mlx-lm fine-tune cut off by an app quit or crash from its last verified checkpoint",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/services/adapter_staging/checkpoints.rs",
+      "src-tauri/src/services/adapter_staging/checkpoints/tests.rs",
+      "src/components/mlx/MlxFineTuneCard.tsx",
+      "src/i18n/translations.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/training-resume.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-12-resume-interrupted.json",
+      "src/hooks/useTrainingCheckpoints.ts",
+      "docs/04-architecture.md",
+      "src-tauri/src/services/adapter_staging.rs",
+      "src-tauri/src/services/adapter_staging/tests.rs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #372: resume eligibility for interrupted mlx-lm runs, the wording of such a row, D49, the IPC row and the mistakes log. No record is written, reconcile is not called, manifest checks are unchanged. No app start, no real training, nothing done in ~/.kubemetal; tests signal only process groups they start. Approval review then returned FAIL: the list is now also refreshed while no training is active, and three eligibility and listing defects and one stale doc line are fixed."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "The new tests were run before each fix.",
+      "evidence": [
+        "test:cargo test --locked --lib adapter_staging::checkpoints before the fix: 9 passed, 5 failed (interrupted, reused-pid and survivor-group-ended sources were not offered)",
+        "test:pnpm test:frontend before the UI change: 154 passed, 1 failed (no wording for an interrupted row). The fresh-start load test passed without any change: the list was already loaded on mount.",
+        "test:review round, cargo test --locked --lib adapter_staging::checkpoints before the fixes: 15 passed, 3 failed (start time 0 accepted, out-of-range pid accepted, vanished attempt failed the list)",
+        "test:review round, pnpm test:frontend against the previous hook: the later-fetch, idle-polling and selection-with-refresh tests failed",
+        "test:re-review, resume_listing_does_not_hash_the_final_adapter_of_a_verified_record before the fix: failed (1 final-adapter check, expected 0)"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "One read-only eligibility function is used by list_resume_sources and again by prepare_resume. A Running record is accepted only when its run is proven over: pid gone and process group empty (D68), or pid reused with a different start time. Resume copies from the app-made checkpoints/<iter> snapshot, never from out/. Start time 0 is unknown, pid 0 or above i32::MAX is refused, and only an attempt removed after the scan is skipped. The UI polls every 3 s whenever no training is active and keeps the list identity when unchanged. The polled resume listing no longer runs the convergence check of verified records, which hashes the final adapter; list_adapter_staging is unchanged."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify after the review fixes on top of the merge of origin/main (a02c5df), independent parts concurrently and test_simulated_gpu.sh in its own call. Only this trace changed afterwards. After the re-review fix the Rust, frontend, format, lint, type, IPC type and build parts were run again; the other parts above are from before that fix.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14.7 for the Python suites",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 867 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 159 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0",
+        "test:after the re-review fix, cargo test --locked --lib three times: 868 passed, 0 failed, 13 ignored each; pnpm test:frontend 159 passed; fmt --check, clippy -D warnings, tsc, check_ipc_types, pnpm build: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutation check: each new condition was broken once and at least one test failed; the sources were restored.",
+      "scope": "Same host, adapter_staging and frontend tests",
+      "evidence": [
+        "test:Rust mutations of the owner check, missing pid, Running arm, runtime, other states, start-time comparison, unknown start time, reused pid, group emptiness, base model, interrupted flag, and the eligibility call in the list and in prepare_resume",
+        "test:frontend mutations: no fetch on mount without a training status; no interrupted wording in the option",
+        "test:review round Rust mutations: zero start time, each half of the pid range check, vanished row not skipped, every read error skipped",
+        "test:review round frontend mutations: no polling without a status, polling while training, interval not cleared, late response written, unchanged list replaced, selection reset on refresh",
+        "test:re-review mutations: resume listing runs the check, staging inventory skips it, poll interval of one hour"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Tests with real stand-in processes show an interrupted run's verified checkpoint is listed and copied for resume while live, unproven and other sources are refused. Not verified: the running Tauri app and its UI, a real MLX training run cut off by an app quit or crash, a second real app instance. The hook and card ran on a test hook runtime, not in a browser.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #372 on branch fix/resume-interrupted-training; app-level runtime check remains.",
+      "state": "A"
+    }
+  ]
+}

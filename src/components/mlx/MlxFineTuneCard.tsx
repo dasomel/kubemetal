@@ -213,7 +213,7 @@ export const MlxFineTuneCard: React.FC<MlxFineTuneCardProps> = ({
                   {/* D49: model paths in the picker may be symlinks; Rust checks canonical equality. */}
                   {sources.map((s) => (
                     <option key={s.attempt_id} value={s.attempt_id}>
-                      {s.adapter_name} · {s.checkpoint.iter} · {s.attempt_id} · {s.base_model}
+                      {s.adapter_name} · {s.checkpoint.iter}{s.interrupted ? ` · ${t('mlx.resumeInterrupted')}` : ''} · {s.attempt_id} · {s.base_model}
                     </option>
                   ))}
                 </select>

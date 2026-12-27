@@ -1,6 +1,7 @@
 //! D49: immutable recovery snapshots, independent of mutable training output.
 //! Cost: one retained copy per save; escape hatch: disable saves by a larger interval.
 use super::*;
+use crate::services::process;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,14 +120,10 @@ pub fn prepare_resume(attempt: &mut Attempt, source_id: &str) -> Result<PathBuf>
         root: attempt.root.clone(),
         record: read_record(&source_dir)?,
     };
-    if !matches!(
-        source.record.state,
-        AttemptState::Failed | AttemptState::Killed
-    ) || source.record.runtime != "mlx-lm"
-        || source.record.base_model != attempt.record.base_model
+    if !is_resume_candidate(&source.record) || source.record.base_model != attempt.record.base_model
     {
         return other(
-            "Resume source must be a failed/killed mlx-lm attempt with the same base model",
+            "Resume source must be a stopped or interrupted mlx-lm attempt with the same base model",
         );
     }
     let checkpoint = source
@@ -156,36 +153,82 @@ pub fn prepare_resume(attempt: &mut Attempt, source_id: &str) -> Result<PathBuf>
     Ok(destination.join("adapters.safetensors"))
 }
 
+/// D49: the one decision for the list and, evaluated again, for `prepare_resume`. Read-only:
+/// an interrupted run's record stays `Running` on disk.
+fn is_resume_candidate(record: &AttemptRecord) -> bool {
+    record.runtime == "mlx-lm"
+        && match record.state {
+            AttemptState::Failed | AttemptState::Killed => true,
+            AttemptState::Running => record
+                .pid
+                .is_some_and(|pid| run_has_ended(pid, record.start_time)),
+            _ => false,
+        }
+}
+
+/// Whether the run behind a `Running` record is proven over; anything unknown is not.
+fn run_has_ended(pid: u32, start_time: Option<u64>) -> bool {
+    // Not a process id: a corrupt record proves nothing.
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    if process::pid_is_alive(pid) {
+        // A different start time means the number was given to another process, which
+        // cannot happen while the run's process group still has a member.
+        // sysinfo reads 0 for a process this user may not inspect (root's): unknown.
+        process::process_start_time(pid)
+            .filter(|now| *now > 0)
+            .zip(start_time.filter(|then| *then > 0))
+            .is_some_and(|(now, then)| now != then)
+    } else {
+        // D68: the trainer can outlive its wrapper.
+        process::process_group_is_empty(pid)
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ResumeSource {
     pub attempt_id: String,
     pub adapter_name: String,
     pub base_model: String,
     pub checkpoint: Checkpoint,
+    /// The run ended without a recorded result: its record still says `Running`.
+    pub interrupted: bool,
 }
 
 pub fn list_resume_sources(root: &Path) -> Result<Vec<ResumeSource>> {
+    // Only the unreadable rows are used from the inventory (`is_resume_candidate` judges
+    // liveness itself, and `verified` records are never sources), so it probes neither.
+    resume_sources_from(root, list_attempts_with(root, &|_, _| false, false))
+}
+
+fn resume_sources_from(root: &Path, rows: Vec<AttemptSummary>) -> Result<Vec<ResumeSource>> {
     let mut sources = Vec::new();
-    for row in list_attempts(root) {
+    for row in rows {
         if matches!(row.status, AttemptStatus::ScanFailed { .. }) {
             return other("Cannot enumerate staging recovery sources");
         }
-        if !matches!(
-            row.status,
-            AttemptStatus::Unchanged {
-                state: AttemptState::Failed | AttemptState::Killed
-            }
-        ) {
+        if matches!(row.status, AttemptStatus::Unknown { .. }) {
             continue;
         }
-        let record = read_record(&staging_root(root).join(&row.attempt_id))?;
-        if record.runtime == "mlx-lm" {
+        let dir = staging_root(root).join(&row.attempt_id);
+        let record = match read_record(&dir) {
+            Ok(record) => record,
+            // Removed since the scan, so there is nothing to offer. D22: the rest surfaces.
+            Err(_) if matches!(fs::symlink_metadata(&dir), Err(e) if e.kind() == io::ErrorKind::NotFound) => {
+                continue
+            }
+            Err(e) => return Err(e),
+        };
+        if is_resume_candidate(&record) {
+            let interrupted = record.state == AttemptState::Running;
             if let Some(checkpoint) = record.last_checkpoint {
                 sources.push(ResumeSource {
                     attempt_id: record.attempt_id,
                     adapter_name: record.adapter_name,
                     base_model: record.base_model,
                     checkpoint,
+                    interrupted,
                 });
             }
         }

@@ -742,6 +742,8 @@ export interface AdapterResumeSource {
   adapter_name: string;
   base_model: string;
   checkpoint: { iter: number; manifest_sha256: string };
+  /** The run ended without a recorded result (the app quit or crashed). */
+  interrupted: boolean;
 }
 
 export interface TrainingCheckpointEvent {
