@@ -9,6 +9,7 @@ use super::survivor_tests::{terminal_only_without_trainer, until, Survivor};
 use super::*;
 use crate::commands::guardrails::GuardrailState;
 use crate::services::mlx_lifecycle::write_pid_marker;
+use crate::test_wait::{wait_for, HANG_LIMIT};
 
 pub(super) fn app(state: MlxState) -> tauri::App<MockRuntime> {
     mock_builder()
@@ -84,7 +85,7 @@ impl Reader {
 
     /// Fails instead of hanging when the reader never returns.
     async fn finish(&mut self) -> String {
-        let ended = tokio::time::timeout(Duration::from_secs(20), &mut self.task).await;
+        let ended = tokio::time::timeout(HANG_LIMIT, &mut self.task).await;
         ended.expect("the reader never returned").unwrap();
         assert!(!self.marker.exists());
         status(&self.state())
@@ -118,10 +119,7 @@ async fn a_successful_run_is_promoted_and_reaped_only_after_that() {
             reader.go();
             // The runtime needs this thread: drive it until finalize is what is left.
             tokio::task::block_in_place(|| {
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                while reader.marker.exists() && std::time::Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                wait_for("marker removed", || (!reader.marker.exists()).then_some(()));
                 std::thread::sleep(Duration::from_millis(300));
             });
             let observed = (reader.marker.exists(), child_state(pid));
@@ -196,7 +194,7 @@ async fn the_reader_publishes_nothing_while_a_trainer_lives() {
 async fn a_process_that_left_the_group_cannot_hold_the_run_open() {
     for loop_body in ["time.sleep(.1)", "print('noise',flush=True)"] {
         let spawn = format!(
-            "holder=subprocess.Popen([sys.executable,'-c','import time\\nend=time.time()+60\\nwhile time.time()<end: {}'],start_new_session=True)\n\
+            "holder=subprocess.Popen([sys.executable,'-c','import time\\nend=time.time()+300\\nwhile time.time()<end: {}'],start_new_session=True)\n\
              open(root+'/holder','w').write(str(holder.pid))\n",
             loop_body.replace('\'', "\\'")
         );
@@ -205,7 +203,7 @@ async fn a_process_that_left_the_group_cannot_hold_the_run_open() {
         let holder: u32 = holder.parse().unwrap();
         let start = services::process::process_start_time(holder);
         reader.go();
-        let outcome = tokio::time::timeout(Duration::from_secs(15), &mut reader.task).await;
+        let outcome = tokio::time::timeout(HANG_LIMIT, &mut reader.task).await;
         // SIGPIPE may already have ended the noisy one once the reader closed the pipe.
         let alive = start.is_some() && services::process::process_start_time(holder) == start;
         if alive {

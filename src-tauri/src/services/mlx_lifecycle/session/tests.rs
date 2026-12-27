@@ -1,26 +1,12 @@
 use super::super::scan_orphaned_mlx_processes;
 use super::{is_tracked_pid, tracked_mlx_pids};
 use crate::commands::mlx::{MlxRuntime, MlxState, ServingStatus, TrainingStatus};
-use crate::services::process::{external_command, get_process_cmdline};
+use crate::services::process::external_command;
 
-/// macOS의 python3는 spawn 직후 자신을 Python.framework 경로로 재실행(re-exec)한다(실측
-/// 2026-09-28, GitHub #13 HIGH-2). 스폰 직후 곧바로 스캔하면 재실행 전 argv로 경합해
-/// 통과하므로 classify_mlx_cmdline의 재실행 후 basename 판정 회귀(HIGH-1)를 잡지 못한다.
-/// argv가 스폰 시점 값과 달라지거나(재실행 완료) 최대 1.5초가 지날 때까지 폴링한다.
-async fn wait_for_argv_settled(pid: u32) {
-    let initial = get_process_cmdline(pid).await.unwrap_or_default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    loop {
-        if std::time::Instant::now() >= deadline {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(current) = get_process_cmdline(pid).await {
-            if current != initial {
-                return;
-            }
-        }
-    }
+/// macOS의 python3는 spawn 직후 Python.framework 경로로 재실행(re-exec)한다(GitHub #13
+/// HIGH-2). 스크립트가 쓴 `ready` 파일이 보이면 재실행 후의 argv를 읽게 된다.
+async fn wait_until_running(ready: &std::path::Path) {
+    crate::test_wait::eventually("stand-in running", || ready.exists().then_some(())).await;
 }
 
 fn state_with_pids(training_pid: u32, serving_pid: u32) -> MlxState {
@@ -94,20 +80,24 @@ async fn scan_excludes_session_markers_without_deleting_them() {
     tokio::fs::create_dir_all(script.parent().unwrap())
         .await
         .unwrap();
-    tokio::fs::write(&script, "import time\ntime.sleep(30)\n")
-        .await
-        .unwrap();
-    let spawn = || {
+    tokio::fs::write(
+        &script,
+        "import sys,time\nopen(sys.argv[1],'w').close()\ntime.sleep(300)\n",
+    )
+    .await
+    .unwrap();
+    let spawn = |ready: &str| {
         external_command("python3")
             .unwrap()
             .arg(&script)
+            .arg(dir.join(ready))
             .stdin(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .unwrap()
     };
-    let mut owned = spawn();
-    let mut orphan = spawn();
+    let mut owned = spawn("owned.ready");
+    let mut orphan = spawn("orphan.ready");
     let training_pid = owned.id().unwrap();
     // MLX가 아닌 테스트 프로세스도 추적 중이면 ps 조회/삭제 전에 제외해야 한다.
     let serving_pid = std::process::id();
@@ -127,7 +117,7 @@ async fn scan_excludes_session_markers_without_deleting_them() {
 
     // orphan_pid만 추적되지 않아 classify_mlx_cmdline을 실제로 거친다(HIGH-2) — 재실행
     // 전 argv로 스캔하면 이 테스트가 재실행 후 basename 판정 회귀를 잡지 못한다.
-    wait_for_argv_settled(orphan_pid).await;
+    wait_until_running(&dir.join("orphan.ready")).await;
     let tracked = tracked_mlx_pids(&state_with_pids(training_pid, serving_pid)).unwrap();
     let scan = scan_orphaned_mlx_processes(&markers, &tracked)
         .await
