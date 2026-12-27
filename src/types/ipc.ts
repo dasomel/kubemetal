@@ -378,7 +378,7 @@ export interface ServiceAccess {
 export interface GuardrailEvent {
   correlation_id: string;
   timestamp: string;
-  action: 'pause' | 'resume' | 'reconcile';
+  action: 'pause' | 'resume' | 'reconcile' | 'pause_failed';
   reason: string;
   pid: number | null;
   details: string | null;

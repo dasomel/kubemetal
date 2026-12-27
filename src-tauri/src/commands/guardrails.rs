@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,8 +18,9 @@ use crate::services::process::{child_state, external_command, ChildState};
 pub struct GuardrailEvent {
     pub correlation_id: String,
     pub timestamp: String,
-    pub action: String, // "pause" | "resume" | "reconcile"
+    pub action: String, // "pause" | "resume" | "reconcile" | "pause_failed"
     // pause/resume: "memory_pressure" | "battery" | "thermal" | "manual"
+    // pause_failed (자동 일시정지 실패, 학습은 계속 실행 중): "memory_pressure" | "battery" | "thermal"
     // reconcile: "wake" | "wake_error" | "orphan_terminated" | "orphan_termination_failed"
     //   | "mlflow_run_killed" | "mlflow_reconcile_failed" | "unexpected_exit" | "setup_failed"
     pub reason: String,
@@ -142,7 +144,7 @@ fn thermal_should_pause(state: Option<&str>) -> bool {
 /// - memory_pressure_level == "critical"이면 원인과 무관하게 항상 거부(D16: critical은
 ///   오버라이드 불가 정책 — 방치하면 jetsam이 프로세스를 죽인다).
 /// - memory_pressure_level == "unknown"(측정 실패, `measure_memory_pressure_level`이
-///   sysctl 실행/파싱에 실패했을 때의 값)도 거부한다 — **fail-closed**. 아래 thermal의
+///   `sysctlbyname` 호출이 실패하거나 값이 예상과 다를 때의 값)도 거부한다 — **fail-closed**. 아래 thermal의
 ///   판정 불가(None)는 통과시키는 것과 반대 방향이다: 실제로는 critical인데 측정에만
 ///   실패했을 경우 그대로 통과시키면 jetsam이 프로세스를 죽이는 비대칭 리스크가 있고,
 ///   thermal과 달리 memory에는 critical 외의 상태에 대한 사후 안전망(자동 SIGSTOP)이
@@ -200,7 +202,7 @@ fn thermal_should_auto_pause(
     thermal_pause_enabled && thermal_should_pause(thermal_state) && !overridden
 }
 
-/// `sysctl -n kern.memorystatus_vm_pressure_level` 원시 출력을 정규화한다(D16).
+/// `kern.memorystatus_vm_pressure_level` 값을 정규화한다(D16).
 /// 실기기 확인(2026-07-21, 일반 사용자 권한, sudo 불필요): 1=normal, 2=warn, 4=critical.
 fn map_pressure_level(raw: &str) -> &'static str {
     match raw.trim() {
@@ -218,39 +220,107 @@ fn parse_on_battery(text: &str) -> bool {
     text.contains("Battery Power")
 }
 
-pub(crate) async fn measure_memory_pressure_level() -> String {
-    let mut cmd = match external_command("sysctl") {
-        Ok(c) => c,
-        Err(_) => return "unknown".into(),
+/// Limit for `pmset`, well inside the 5 s guardrail tick. Measured over 100 runs: at most
+/// 21 ms.
+const PROBE_LIMIT: Duration = Duration::from_secs(2);
+
+/// Stdout of a child that ends successfully within `limit`, else `None`. A child that runs
+/// longer is killed. It is reaped in the background, so one that cannot die yet does not
+/// hold the caller, and is counted in `unreaped` until then.
+async fn stdout_within(
+    mut child: tokio::process::Child,
+    limit: Duration,
+    unreaped: &'static AtomicUsize,
+) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let mut out = child.stdout.take()?;
+    let read = async {
+        let mut text = String::new();
+        out.read_to_string(&mut text).await.ok()?;
+        child.wait().await.ok()?.success().then_some(text)
     };
-    let output = cmd
-        .args(["-n", "kern.memorystatus_vm_pressure_level"])
-        .output()
-        .await;
-    match output {
-        Ok(out) if out.status.success() => {
-            map_pressure_level(&String::from_utf8_lossy(&out.stdout)).to_string()
+    let finished = tokio::time::timeout(limit, read).await;
+    match finished {
+        Ok(text) => text,
+        Err(_) => {
+            let _ = child.start_kill();
+            unreaped.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+                unreaped.fetch_sub(1, Ordering::SeqCst);
+            });
+            None
         }
-        _ => "unknown".into(),
     }
 }
 
-async fn measure_on_battery() -> bool {
-    let mut cmd = match external_command("pmset") {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    let output = cmd.args(["-g", "batt"]).output().await;
-    match output {
-        Ok(out) if out.status.success() => parse_on_battery(&String::from_utf8_lossy(&out.stdout)),
-        _ => false,
+/// Runs a host probe under [`PROBE_LIMIT`]. None is started while a killed one is unreaped,
+/// so a probe that cannot die does not gain a sibling on every tick.
+async fn bounded_stdout(
+    mut cmd: tokio::process::Command,
+    unreaped: &'static AtomicUsize,
+) -> Option<String> {
+    if unreaped.load(Ordering::SeqCst) != 0 {
+        return None;
     }
+    let child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    stdout_within(child, PROBE_LIMIT, unreaped).await
+}
+
+/// The value `sysctlbyname` returned, unless the call failed or did not fill exactly an int.
+fn int_from_sysctl(rc: libc::c_int, size: usize, value: libc::c_int) -> Option<libc::c_int> {
+    (rc == 0 && size == std::mem::size_of::<libc::c_int>()).then_some(value)
+}
+
+/// An integer sysctl, read in this process.
+fn read_sysctl_int(name: &std::ffi::CStr) -> Option<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&value);
+    // SAFETY: `name` is NUL-terminated, `value` is valid for `size` bytes, which the kernel
+    // does not write past (a longer value fails with ENOMEM), and nothing is set.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            std::ptr::from_mut(&mut value).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    int_from_sysctl(rc, size, value)
+}
+
+/// The level for a sysctl reading; a failed one is `unknown`, never `normal` (D22).
+fn pressure_level_from(value: Option<libc::c_int>) -> &'static str {
+    value.map_or("unknown", |value| map_pressure_level(&value.to_string()))
+}
+
+/// No child process and so no time limit (D16): starting one takes longest just when memory
+/// is short, which is when this reading matters.
+pub(crate) async fn measure_memory_pressure_level() -> String {
+    let value = read_sysctl_int(c"kern.memorystatus_vm_pressure_level");
+    pressure_level_from(value).to_string()
+}
+
+/// `None` when the power source could not be read.
+async fn measure_on_battery() -> Option<bool> {
+    let mut cmd = external_command("pmset").ok()?;
+    cmd.args(["-g", "batt"]);
+    static UNREAPED: AtomicUsize = AtomicUsize::new(0);
+    bounded_stdout(cmd, &UNREAPED)
+        .await
+        .map(|text| parse_on_battery(&text))
 }
 
 #[tauri::command]
 pub async fn get_guardrail_status(app: tauri::AppHandle) -> Result<GuardrailStatus, String> {
     let memory_pressure_level = measure_memory_pressure_level().await;
-    let on_battery = measure_on_battery().await;
+    let on_battery = measure_on_battery().await.unwrap_or(false);
 
     let guardrail_state = app.state::<GuardrailState>();
     let battery_pause_enabled = *guardrail_state
@@ -402,44 +472,114 @@ pub(crate) fn guardrail_step(status: &str) -> GuardrailStep {
     }
 }
 
+/// Why a pause or resume did not happen.
+#[derive(Debug)]
+pub(crate) enum TransitionError {
+    /// The run is not one this transition applies to: nothing was signaled.
+    NotApplicable(String),
+    /// The signal was due and failed.
+    Signal(String),
+}
+
+impl From<TransitionError> for String {
+    fn from(error: TransitionError) -> Self {
+        match error {
+            TransitionError::NotApplicable(text) | TransitionError::Signal(text) => text,
+        }
+    }
+}
+
 /// Signals the training group and records the new status, both under the slot lock so a
 /// concurrent Stop (D68) either happens after, and continues the group, or is seen here.
+/// An automatic pause (`paused_<cause>`) applies only to a `running` run, so it never
+/// replaces a pause the user made after the loop read the status (D16).
 fn signal_transition(
     slot: &std::sync::Mutex<Option<crate::commands::mlx::TrainingStatus>>,
     pid: u32,
     status: &str,
     signal: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
-    let mut guard = slot.lock().map_err(|e| e.to_string())?;
+) -> Result<(), TransitionError> {
+    let mut guard = slot
+        .lock()
+        .map_err(|e| TransitionError::NotApplicable(e.to_string()))?;
     let training = guard
         .as_mut()
         .filter(|t| {
             t.pid == pid
                 && t.status != "stopping"
+                && (!status.starts_with("paused_") || t.status == "running")
                 && crate::services::mlx_lifecycle::is_non_terminal_training_status(&t.status)
         })
-        .ok_or_else(|| format!("training {pid} is stopping or has ended; not signaled"))?;
-    signal()?;
+        .ok_or_else(|| {
+            TransitionError::NotApplicable(format!(
+                "training {pid} is stopping or has ended; not signaled"
+            ))
+        })?;
+    signal().map_err(TransitionError::Signal)?;
     training.status = status.to_string();
     Ok(())
 }
 
-async fn pause_pid(
-    app: &tauri::AppHandle,
+async fn pause_pid<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     pid: u32,
     status: &str,
     reason: &str,
     details: Option<String>,
-) -> Result<GuardrailEvent, String> {
-    signal_transition(&app.state::<MlxState>().training, pid, status, || {
-        signal_pid(pid, libc::SIGSTOP)
-    })?;
+    stop: impl FnOnce() -> Result<(), String>,
+) -> Result<GuardrailEvent, TransitionError> {
+    signal_transition(&app.state::<MlxState>().training, pid, status, stop)?;
     let event = record_guardrail_event(app, "pause", reason, Some(pid), details);
     Ok(event)
 }
 
-async fn resume_pid(
-    app: &tauri::AppHandle,
+/// Records a failed automatic pause only if the run it meant is verifiably still training:
+/// otherwise the failure was a race with its end, a Stop or another pause. Recorded under
+/// the slot lock, so a pause that succeeds later is also recorded later.
+fn record_pause_failure<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    pid: u32,
+    reason: &str,
+    details: String,
+) -> bool {
+    let mlx_state = app.state::<MlxState>();
+    let Ok(guard) = mlx_state.training.lock() else {
+        return false;
+    };
+    let training = guard.as_ref().filter(|t| t.pid == pid);
+    if !training.is_some_and(|t| t.status == "running")
+        || !matches!(child_state(pid), ChildState::Running)
+    {
+        return false;
+    }
+    record_guardrail_event(app, "pause_failed", reason, Some(pid), Some(details));
+    true
+}
+
+/// Keeps `reported` and the history in step with one automatic pause attempt.
+fn note_pause_attempt<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    pid: u32,
+    cause: &'static str,
+    details: &str,
+    attempt: Result<(), TransitionError>,
+    reported: &mut HashSet<&'static str>,
+) {
+    match attempt {
+        Ok(()) => reported.clear(),
+        // Another pause, a Stop or the run's end came first: nothing failed.
+        Err(TransitionError::NotApplicable(_)) => {}
+        Err(TransitionError::Signal(error)) => {
+            let details = format!("{details}, error={error}");
+            if !reported.contains(cause) && record_pause_failure(app, pid, cause, details) {
+                reported.insert(cause);
+            }
+        }
+    }
+}
+
+async fn resume_pid<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     pid: u32,
     reason: &str,
     details: Option<String>,
@@ -461,12 +601,17 @@ pub async fn pause_mlx_training(app: tauri::AppHandle) -> Result<bool, String> {
             _ => return Err("no running training to pause".into()),
         }
     };
-    pause_pid(&app, pid, "paused", "manual", None).await?;
+    pause_pid(&app, pid, "paused", "manual", None, || {
+        signal_pid(pid, libc::SIGSTOP)
+    })
+    .await?;
     Ok(true)
 }
 
 #[tauri::command]
-pub async fn resume_mlx_training(app: tauri::AppHandle) -> Result<bool, String> {
+pub async fn resume_mlx_training<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<bool, String> {
     let (pid, status) = {
         let mlx_state = app.state::<MlxState>();
         let guard = mlx_state.training.lock().map_err(|e| e.to_string())?;
@@ -537,7 +682,8 @@ pub fn start_caffeinate(app: &tauri::AppHandle, pid: u32) {
 /// memory pressure가 warn/critical이면 자동 SIGSTOP(paused_memory_pressure), 배터리 일시정지가
 /// 켜져 있고 배터리 구동 중이면 자동 SIGSTOP(paused_battery)한다. 재개는 사용자 조작
 /// (`resume_mlx_training`)에 맡기며, 학습이 done/error/killed로 종료되거나 학습 항목이
-/// 교체되면 루프가 스스로 종료된다.
+/// 교체되면 루프가 스스로 종료된다. 자동 일시정지가 실패하면 계속 재시도하고, 이어지는
+/// 실패는 원인별로 `pause_failed` 1건만 남긴다(D16).
 pub fn spawn_guardrail_loop(app: tauri::AppHandle, pid: u32) {
     tokio::spawn(guardrail_loop(app, pid));
 }
@@ -545,7 +691,7 @@ pub fn spawn_guardrail_loop(app: tauri::AppHandle, pid: u32) {
 /// 이 루프(pid)의 오버라이드만 지운다. 무조건 비우면 학습 교체 직후 구 루프의 마지막
 /// 틱이 신규 학습의 오버라이드를 지울 수 있다(경합 — 재정지 1회로 자가 치유되지만
 /// 사용자 의사를 한 번 무시하게 된다).
-fn clear_resume_overrides_for_pid(app: &tauri::AppHandle, pid: u32) {
+fn clear_resume_overrides_for_pid<R: tauri::Runtime>(app: &tauri::AppHandle<R>, pid: u32) {
     if let Ok(mut guard) = app.state::<GuardrailState>().resume_overrides.lock() {
         if let Some((stored_pid, _)) = *guard {
             if stored_pid == pid {
@@ -555,7 +701,7 @@ fn clear_resume_overrides_for_pid(app: &tauri::AppHandle, pid: u32) {
     }
 }
 
-fn clear_resume_overrides_if_not_pid(app: &tauri::AppHandle, pid: u32) {
+fn clear_resume_overrides_if_not_pid<R: tauri::Runtime>(app: &tauri::AppHandle<R>, pid: u32) {
     if let Ok(mut guard) = app.state::<GuardrailState>().resume_overrides.lock() {
         if let Some((stored_pid, _)) = *guard {
             if stored_pid != pid {
@@ -565,7 +711,7 @@ fn clear_resume_overrides_if_not_pid(app: &tauri::AppHandle, pid: u32) {
     }
 }
 
-fn get_active_overrides(app: &tauri::AppHandle, pid: u32) -> HashSet<String> {
+fn get_active_overrides<R: tauri::Runtime>(app: &tauri::AppHandle<R>, pid: u32) -> HashSet<String> {
     if let Ok(guard) = app.state::<GuardrailState>().resume_overrides.lock() {
         if let Some((stored_pid, set)) = guard.as_ref() {
             if *stored_pid == pid {
@@ -577,8 +723,34 @@ fn get_active_overrides(app: &tauri::AppHandle, pid: u32) -> HashSet<String> {
 }
 
 async fn guardrail_loop(app: tauri::AppHandle, pid: u32) {
+    guardrail_loop_with(
+        app,
+        pid,
+        measure_memory_pressure_level,
+        measure_on_battery,
+        crate::commands::metrics::read_thermal_state,
+        |pid| signal_pid(pid, libc::SIGSTOP),
+    )
+    .await
+}
+
+/// The loop, with each host reading and the stop signal passed in so tests can drive them.
+async fn guardrail_loop_with<R, M, B>(
+    app: tauri::AppHandle<R>,
+    pid: u32,
+    memory_level: impl Fn() -> M,
+    power: impl Fn() -> B,
+    thermal_reading: impl Fn() -> Option<String>,
+    stop: impl Fn(u32) -> Result<(), String>,
+) where
+    R: tauri::Runtime,
+    M: std::future::Future<Output = String>,
+    B: std::future::Future<Output = Option<bool>>,
+{
     clear_resume_overrides_if_not_pid(&app, pid);
 
+    // Causes whose current run of failed pauses is already recorded.
+    let mut reported: HashSet<&'static str> = HashSet::new();
     let mut interval = tokio::time::interval(Duration::from_secs(5));
     interval.tick().await; // 첫 tick은 즉시 발생 — 소비만 하고 그 다음 tick부터 5초 간격 검사
 
@@ -610,71 +782,90 @@ async fn guardrail_loop(app: tauri::AppHandle, pid: u32) {
             }
             // 이미 일시정지 상태(수동 포함) — 재개는 사용자 조작에 맡긴다. D68: "stopping"도
             // 루프는 살아 있되 건드리지 않는다.
-            GuardrailStep::Wait => continue,
+            GuardrailStep::Wait => {
+                if status.starts_with("paused") {
+                    reported.clear();
+                }
+                continue;
+            }
             GuardrailStep::Check => {}
         }
 
         let overrides = get_active_overrides(&app, pid);
 
-        let level = measure_memory_pressure_level().await;
-        let mem_override = overrides.contains("memory_pressure");
-        if memory_should_auto_pause(&level, mem_override) {
-            let _ = pause_pid(
-                &app,
-                pid,
-                "paused_memory_pressure",
-                "memory_pressure",
-                Some(format!("level={level}")),
-            )
-            .await;
-            continue;
-        }
-
-        let battery_pause_enabled = {
-            match app.state::<GuardrailState>().battery_pause_enabled.lock() {
-                Ok(g) => *g,
-                Err(_) => false,
+        // Each reading is judged before the next is taken, memory first: a slow probe must
+        // not delay the most urgent protection. A reading that failed or timed out neither
+        // pauses nor shows that its condition ended (D22).
+        let due = 'due: {
+            let level = memory_level().await;
+            if memory_should_auto_pause(&level, overrides.contains("memory_pressure")) {
+                let details = format!("level={level}");
+                break 'due Some(("memory_pressure", "paused_memory_pressure", details));
             }
-        };
-        let bat_override = overrides.contains("battery");
-        if battery_should_auto_pause(
-            measure_on_battery().await,
-            battery_pause_enabled,
-            bat_override,
-        ) {
-            let _ = pause_pid(
-                &app,
-                pid,
-                "paused_battery",
-                "battery",
-                Some("on_battery=true".to_string()),
-            )
-            .await;
-            continue;
-        }
-
-        // 발열은 옵트인이다. 켜져 있어도 serious 이상에서만 멈춘다 — fair는 부하가
-        // 걸린 정상 상태에서도 흔해서, 거기서 멈추면 학습이 사실상 불가능해진다.
-        // Fails open (false) on poison here, unlike check_current_spawn_admission's
-        // fail-closed error in mlx.rs: this loop only decides whether to *auto-pause*
-        // an already-running training, and thermal pause is opt-in by default, so
-        // "can't read the setting" degrading to "don't auto-pause" preserves the
-        // pre-existing opt-in default rather than blocking new spawns on a poisoned lock.
-        let thermal_pause_enabled = {
-            match app.state::<GuardrailState>().thermal_pause_enabled.lock() {
-                Ok(g) => *g,
-                Err(_) => false,
+            if level != "unknown" {
+                reported.remove("memory_pressure");
             }
+
+            let on_battery = power().await;
+            let battery_pause_enabled = {
+                match app.state::<GuardrailState>().battery_pause_enabled.lock() {
+                    Ok(g) => *g,
+                    Err(_) => false,
+                }
+            };
+            if let Some(on_battery) = on_battery {
+                if battery_should_auto_pause(
+                    on_battery,
+                    battery_pause_enabled,
+                    overrides.contains("battery"),
+                ) {
+                    let details = "on_battery=true".to_string();
+                    break 'due Some(("battery", "paused_battery", details));
+                }
+                reported.remove("battery");
+            }
+
+            // 발열은 옵트인이다. 켜져 있어도 serious 이상에서만 멈춘다 — fair는 부하가
+            // 걸린 정상 상태에서도 흔해서, 거기서 멈추면 학습이 사실상 불가능해진다.
+            // Fails open (false) on poison here, unlike check_current_spawn_admission's
+            // fail-closed error in mlx.rs: this loop only decides whether to *auto-pause*
+            // an already-running training, and thermal pause is opt-in by default, so
+            // "can't read the setting" degrading to "don't auto-pause" preserves the
+            // pre-existing opt-in default rather than blocking new spawns on a poisoned lock.
+            let thermal_pause_enabled = {
+                match app.state::<GuardrailState>().thermal_pause_enabled.lock() {
+                    Ok(g) => *g,
+                    Err(_) => false,
+                }
+            };
+            if let Some(state) = thermal_reading() {
+                if thermal_should_auto_pause(
+                    Some(&state),
+                    thermal_pause_enabled,
+                    overrides.contains("thermal"),
+                ) {
+                    let details = format!("thermal_state={state}");
+                    break 'due Some(("thermal", "paused_thermal", details));
+                }
+                reported.remove("thermal");
+            }
+            None
         };
-        let th_override = overrides.contains("thermal");
-        let thermal_st = crate::commands::metrics::read_thermal_state();
-        if thermal_should_auto_pause(thermal_st.as_deref(), thermal_pause_enabled, th_override) {
-            let details = format!(
-                "thermal_state={}",
-                thermal_st.as_deref().unwrap_or("unknown")
-            );
-            let _ = pause_pid(&app, pid, "paused_thermal", "thermal", Some(details)).await;
-        }
+        let Some((cause, paused_status, details)) = due else {
+            continue;
+        };
+
+        let attempt = pause_pid(
+            &app,
+            pid,
+            paused_status,
+            cause,
+            Some(details.clone()),
+            || stop(pid),
+        )
+        .await
+        .map(drop);
+        note_pause_attempt(&app, pid, cause, &details, attempt, &mut reported);
     }
 }
 
@@ -897,3 +1088,7 @@ mod tests {
         assert!(id2.starts_with("gr-"));
     }
 }
+
+#[cfg(test)]
+#[path = "guardrails_pause_tests.rs"]
+mod pause_tests;
