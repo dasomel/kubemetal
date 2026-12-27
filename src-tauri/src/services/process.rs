@@ -12,7 +12,7 @@ const SEARCH_PATHS: [&str; 6] = [
     "/usr/local/bin",    // Intel Homebrew / 수동 설치
     "/usr/bin",
     "/bin",      // bash, sh 등 기본 셸
-    "/usr/sbin", // sysctl 등 (G006 하드웨어 가드레일 — memory pressure 조회)
+    "/usr/sbin", // sysctl, ioreg 등 하드웨어 조회
     "/sbin",
 ];
 

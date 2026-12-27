@@ -16,6 +16,7 @@
       "docs/02-requirements.md",
       "docs/03-mvp-design.md",
       "docs/mistakes-log.md",
+      "src-tauri/src/services/process.rs",
       ".agents/evals/traces/2026-12-auto-pause-failure.json"
     ]
   },
@@ -101,12 +102,51 @@
       ]
     },
     {
+      "id": "e12",
+      "type": "reproduction",
+      "summary": "Re-review failed with one High: under heavy swap starting sysctl can take more than 2 s, and the limit then discards a slow but correct critical reading. Two fixes on the premise of asking an external process had failed, so the premise was changed.",
+      "evidence": [
+        "review: with a 3 s memory probe training was never paused, where main paused once the answer arrived",
+        "test:the first-poll test of the memory reading before the change: failed (the reading waited on a child process)",
+        "test:the unreaped-probe test on a seam that ignored the counter: 40 passed, 1 failed"
+      ]
+    },
+    {
+      "id": "e13",
+      "type": "bug_fix",
+      "summary": "kern.memorystatus_vm_pressure_level is read in the app process with sysctlbyname, with no child and no time limit; a failed call or a size other than an int is unknown; the level mapping is unchanged. The 2 s limit is for pmset only, and no pmset is started while a killed one is unreaped. This replaces the memory part of e9."
+    },
+    {
+      "id": "e14",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify again, independent parts concurrently and test_simulated_gpu.sh in its own foreground call. Only this trace changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree; no memory pressure was created",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 928 passed, 0 failed, 13 ignored each, including the comparison of the in-process value with sysctl -n",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 204 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e15",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutation check of the new and earlier conditions: 34 mutations, each made at least one test fail; the sources were restored. A failed reading reported as normal and a probe started while unreaped survived at first and got stronger tests.",
+      "scope": "Same host, guardrail tests",
+      "evidence": [
+        "test:mutations including a memory read that waits on a process, a wrong sysctl name, an accepted failed call or size, a failed reading reported as normal, and the three parts of the unreaped count"
+      ]
+    },
+    {
       "id": "e6",
       "type": "completion_claim",
       "summary": "Tests of the real loop with a paused clock and an injected failing signal show one pause_failed per cause and continuous failure, none for races, and no overwritten user pause. Not verified: the running Tauri app and its UI, a real MLX training run, a real kill(2) failure or a real pressure, battery or thermal condition.",
       "evidence": [
-        "e10",
-        "e11"
+        "e14",
+        "e15"
       ]
     },
     {

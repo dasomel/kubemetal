@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -143,7 +144,7 @@ fn thermal_should_pause(state: Option<&str>) -> bool {
 /// - memory_pressure_level == "critical"이면 원인과 무관하게 항상 거부(D16: critical은
 ///   오버라이드 불가 정책 — 방치하면 jetsam이 프로세스를 죽인다).
 /// - memory_pressure_level == "unknown"(측정 실패, `measure_memory_pressure_level`이
-///   sysctl 실행/파싱에 실패했을 때의 값)도 거부한다 — **fail-closed**. 아래 thermal의
+///   `sysctlbyname` 호출이 실패하거나 값이 예상과 다를 때의 값)도 거부한다 — **fail-closed**. 아래 thermal의
 ///   판정 불가(None)는 통과시키는 것과 반대 방향이다: 실제로는 critical인데 측정에만
 ///   실패했을 경우 그대로 통과시키면 jetsam이 프로세스를 죽이는 비대칭 리스크가 있고,
 ///   thermal과 달리 memory에는 critical 외의 상태에 대한 사후 안전망(자동 SIGSTOP)이
@@ -201,7 +202,7 @@ fn thermal_should_auto_pause(
     thermal_pause_enabled && thermal_should_pause(thermal_state) && !overridden
 }
 
-/// `sysctl -n kern.memorystatus_vm_pressure_level` 원시 출력을 정규화한다(D16).
+/// `kern.memorystatus_vm_pressure_level` 값을 정규화한다(D16).
 /// 실기기 확인(2026-07-21, 일반 사용자 권한, sudo 불필요): 1=normal, 2=warn, 4=critical.
 fn map_pressure_level(raw: &str) -> &'static str {
     match raw.trim() {
@@ -219,14 +220,18 @@ fn parse_on_battery(text: &str) -> bool {
     text.contains("Battery Power")
 }
 
-/// Limit for one host probe. Measured over 100 runs each: `sysctl` at most 11 ms, `pmset` at
-/// most 21 ms. Two probes that both time out still fit in the 5 s guardrail tick.
+/// Limit for `pmset`, well inside the 5 s guardrail tick. Measured over 100 runs: at most
+/// 21 ms.
 const PROBE_LIMIT: Duration = Duration::from_secs(2);
 
 /// Stdout of a child that ends successfully within `limit`, else `None`. A child that runs
 /// longer is killed. It is reaped in the background, so one that cannot die yet does not
-/// hold the caller.
-async fn stdout_within(mut child: tokio::process::Child, limit: Duration) -> Option<String> {
+/// hold the caller, and is counted in `unreaped` until then.
+async fn stdout_within(
+    mut child: tokio::process::Child,
+    limit: Duration,
+    unreaped: &'static AtomicUsize,
+) -> Option<String> {
     use tokio::io::AsyncReadExt;
     let mut out = child.stdout.take()?;
     let read = async {
@@ -239,40 +244,75 @@ async fn stdout_within(mut child: tokio::process::Child, limit: Duration) -> Opt
         Ok(text) => text,
         Err(_) => {
             let _ = child.start_kill();
-            tokio::spawn(async move { child.wait().await });
+            unreaped.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+                unreaped.fetch_sub(1, Ordering::SeqCst);
+            });
             None
         }
     }
 }
 
-/// Runs a host probe under [`PROBE_LIMIT`].
-async fn bounded_stdout(mut cmd: tokio::process::Command) -> Option<String> {
+/// Runs a host probe under [`PROBE_LIMIT`]. None is started while a killed one is unreaped,
+/// so a probe that cannot die does not gain a sibling on every tick.
+async fn bounded_stdout(
+    mut cmd: tokio::process::Command,
+    unreaped: &'static AtomicUsize,
+) -> Option<String> {
+    if unreaped.load(Ordering::SeqCst) != 0 {
+        return None;
+    }
     let child = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .ok()?;
-    stdout_within(child, PROBE_LIMIT).await
+    stdout_within(child, PROBE_LIMIT, unreaped).await
 }
 
-pub(crate) async fn measure_memory_pressure_level() -> String {
-    let mut cmd = match external_command("sysctl") {
-        Ok(c) => c,
-        Err(_) => return "unknown".into(),
+/// The value `sysctlbyname` returned, unless the call failed or did not fill exactly an int.
+fn int_from_sysctl(rc: libc::c_int, size: usize, value: libc::c_int) -> Option<libc::c_int> {
+    (rc == 0 && size == std::mem::size_of::<libc::c_int>()).then_some(value)
+}
+
+/// An integer sysctl, read in this process.
+fn read_sysctl_int(name: &std::ffi::CStr) -> Option<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&value);
+    // SAFETY: `name` is NUL-terminated, `value` is valid for `size` bytes, which the kernel
+    // does not write past (a longer value fails with ENOMEM), and nothing is set.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            std::ptr::from_mut(&mut value).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
     };
-    cmd.args(["-n", "kern.memorystatus_vm_pressure_level"]);
-    match bounded_stdout(cmd).await {
-        Some(text) => map_pressure_level(&text).to_string(),
-        None => "unknown".into(),
-    }
+    int_from_sysctl(rc, size, value)
+}
+
+/// The level for a sysctl reading; a failed one is `unknown`, never `normal` (D22).
+fn pressure_level_from(value: Option<libc::c_int>) -> &'static str {
+    value.map_or("unknown", |value| map_pressure_level(&value.to_string()))
+}
+
+/// No child process and so no time limit (D16): starting one takes longest just when memory
+/// is short, which is when this reading matters.
+pub(crate) async fn measure_memory_pressure_level() -> String {
+    let value = read_sysctl_int(c"kern.memorystatus_vm_pressure_level");
+    pressure_level_from(value).to_string()
 }
 
 /// `None` when the power source could not be read.
 async fn measure_on_battery() -> Option<bool> {
     let mut cmd = external_command("pmset").ok()?;
     cmd.args(["-g", "batt"]);
-    bounded_stdout(cmd)
+    static UNREAPED: AtomicUsize = AtomicUsize::new(0);
+    bounded_stdout(cmd, &UNREAPED)
         .await
         .map(|text| parse_on_battery(&text))
 }

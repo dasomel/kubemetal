@@ -2,6 +2,7 @@
 //! only processes these tests created are signaled.
 use super::*;
 use crate::test_wait::{eventually, wait_for, without_timers, ChildGuard, GroupKill};
+use std::future::Future;
 use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -469,9 +470,9 @@ fn start_with_hanging_battery(
         pid,
         move || memory.memory(),
         || async {
-            bounded_stdout(hanging())
-                .await
-                .map(|t| parse_on_battery(&t))
+            static UNREAPED: AtomicUsize = AtomicUsize::new(0);
+            let text = bounded_stdout(hanging(), &UNREAPED).await;
+            text.map(|t| parse_on_battery(&t))
         },
         || None,
         move |pid| signal_pid(pid, libc::SIGSTOP),
@@ -595,7 +596,8 @@ async fn a_read_that_times_out_is_unknown_and_its_process_is_ended() {
     let pid = child.id().unwrap();
     let _cleanup = GroupKill(pid);
 
-    let read = stdout_within(child, PROBE_LIMIT);
+    static UNREAPED: AtomicUsize = AtomicUsize::new(0);
+    let read = stdout_within(child, PROBE_LIMIT, &UNREAPED);
     let out = tokio::time::timeout(crate::test_wait::HANG_LIMIT, read).await;
     assert_eq!(out.expect("the read is not bounded"), None);
 
@@ -610,10 +612,11 @@ async fn a_read_that_times_out_is_unknown_and_its_process_is_ended() {
 async fn a_read_returns_output_only_on_success() {
     let mut echo = tokio::process::Command::new("/bin/echo");
     echo.arg("4");
-    let out = without_timers("echo", bounded_stdout(echo)).await;
+    static UNREAPED: AtomicUsize = AtomicUsize::new(0);
+    let out = without_timers("echo", bounded_stdout(echo, &UNREAPED)).await;
     assert_eq!(out.as_deref(), Some("4\n"));
     let failing = tokio::process::Command::new("/usr/bin/false");
-    let out = without_timers("false", bounded_stdout(failing)).await;
+    let out = without_timers("false", bounded_stdout(failing, &UNREAPED)).await;
     assert_eq!(out, None);
 }
 
@@ -632,8 +635,9 @@ async fn a_dropped_probe_ends_its_process() {
                 text.strip_suffix('\n')?.parse::<u32>().ok()
             })
         });
+        static UNREAPED: AtomicUsize = AtomicUsize::new(0);
         tokio::select! {
-            _ = bounded_stdout(cmd) => panic!("the probe ended by itself"),
+            _ = bounded_stdout(cmd, &UNREAPED) => panic!("the probe ended by itself"),
             pid = started => pid.unwrap(),
         }
     })
@@ -674,4 +678,91 @@ fn a_failure_is_not_recorded_once_the_run_has_changed() {
         assert_eq!(events(&app), vec![], "{name}");
         assert!(reported.is_empty(), "{name}");
     }
+}
+
+/// A memory reading that has to wait for anything, a process start above all, is slowest just
+/// when memory is short. It must be there on the first poll.
+#[tokio::test]
+async fn the_memory_reading_is_ready_on_its_first_poll() {
+    let reading = std::pin::pin!(measure_memory_pressure_level());
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let first = reading.poll(&mut context);
+    assert!(first.is_ready(), "the memory reading waited");
+}
+
+/// The value read in this process is the one the `sysctl` command prints on this Mac.
+#[tokio::test]
+async fn the_memory_reading_matches_the_sysctl_command() {
+    let command = || {
+        let out = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "kern.memorystatus_vm_pressure_level"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        map_pressure_level(&String::from_utf8_lossy(&out.stdout))
+    };
+    // The level can change between two reads: compare only around a stable one.
+    for _ in 0..50 {
+        let before = command();
+        let read = measure_memory_pressure_level().await;
+        if command() == before {
+            assert_ne!(read, "unknown");
+            assert_eq!(read, before);
+            return;
+        }
+    }
+    panic!("the pressure level never held still");
+}
+
+/// A killed probe that has not been reaped yet, one stuck in the kernel for instance, must not
+/// be joined by another on every tick.
+#[tokio::test]
+async fn no_probe_starts_while_the_killed_one_is_not_reaped() {
+    static UNREAPED: AtomicUsize = AtomicUsize::new(0);
+    let file = std::env::temp_dir().join(format!("km-unreaped-{}", std::process::id()));
+    let touch = || {
+        let mut cmd = tokio::process::Command::new("/usr/bin/touch");
+        cmd.arg(&file);
+        cmd
+    };
+    // Only the paused clock can end this one.
+    tokio::time::pause();
+    assert_eq!(bounded_stdout(hanging(), &UNREAPED).await, None);
+    tokio::time::resume();
+    assert_eq!(UNREAPED.load(Ordering::SeqCst), 1);
+
+    // The reaping task cannot run before this test next waits, and with the clock frozen a
+    // probe that did start would run to its end.
+    let refused = without_timers("refused", bounded_stdout(touch(), &UNREAPED)).await;
+    assert_eq!(refused, None);
+    assert!(!file.exists(), "a second probe was started");
+
+    eventually("killed probe reaped", || {
+        (UNREAPED.load(Ordering::SeqCst) == 0).then_some(())
+    })
+    .await;
+    let out = without_timers("touch", bounded_stdout(touch(), &UNREAPED)).await;
+    assert_eq!(out.as_deref(), Some(""));
+    std::fs::remove_file(&file).unwrap();
+}
+
+#[test]
+fn a_sysctl_value_is_used_only_when_the_call_returned_an_int() {
+    assert_eq!(int_from_sysctl(0, 4, 4), Some(4));
+    assert_eq!(int_from_sysctl(-1, 4, 4), None);
+    assert_eq!(int_from_sysctl(0, 1, 4), None);
+    assert_eq!(int_from_sysctl(0, 8, 4), None);
+
+    assert!(read_sysctl_int(c"hw.ncpu").is_some_and(|cpus| cpus > 0));
+    // 8 bytes, and a name that does not exist.
+    assert_eq!(read_sysctl_int(c"hw.memsize"), None);
+    assert_eq!(read_sysctl_int(c"kern.kubemetal_no_such_name"), None);
+}
+
+#[test]
+fn a_pressure_reading_maps_to_its_level_and_a_failed_one_to_unknown() {
+    for (value, level) in [(1, "normal"), (2, "warn"), (4, "critical"), (3, "unknown")] {
+        assert_eq!(pressure_level_from(Some(value)), level);
+    }
+    assert_eq!(pressure_level_from(None), "unknown");
 }
