@@ -5,7 +5,6 @@
   "task": "Prepare the 0.3.9 release commit: version bump and changelog for the changes since v0.3.8",
   "changeContext": {
     "paths": [
-      "src-tauri/**",
       "src-tauri/Cargo.toml",
       "src-tauri/Cargo.lock",
       "package.json",
@@ -47,7 +46,7 @@
     {
       "id": "e5",
       "type": "verification",
-      "summary": "The release workflow and the published dmg are checked after the tag, outside this commit.",
+      "summary": "Not checked yet: the release workflow, the published dmg and in-app update discovery, which can only be checked after the tag. This event covers only the static check of version metadata.",
       "status": "passed",
       "scope": "Static checks on version metadata only",
       "evidence": [

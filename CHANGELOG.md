@@ -6,12 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.3.9] - 2026-12-28
 
-After updating: rebuild any air-gap bundle made with an earlier version, re-test fine-tuned adapters served with mlx-lm and re-run evaluations recorded earlier, and restart a Prefect runner that was started before the update.
+After updating: rebuild any air-gap bundle made with an earlier version, re-test fine-tuned adapters served with mlx-lm and re-run evaluations recorded earlier. A Prefect runner started before the update may still be running although the app no longer shows it: end its `host_runner.py` process, then start the runner again.
 
 ### Added
 
-- The app keeps a history of the last 20 MLX and oMLX server starts, and you can revert to the previous verified configuration or to a chosen entry after a confirmation.
-- MLX Studio tells you when a running model server stops answering. It only notifies: the app does not stop or restart the server by itself. A server that took longer than about a minute to start is not watched.
+- Serving revert, which before only returned to the last known-good MLX configuration, now has a history of the last 20 server starts that is kept across app restarts. You can also choose any entry in it, and oMLX is covered too. Each revert asks for confirmation.
+- MLX Studio tells you when a running mlx-lm or mlx-vlm model server stops answering. It only notifies: the app does not stop or restart the server by itself. A server that has not answered a test request within about 3 minutes of starting is not watched, and oMLX servers are not watched.
 - The playground now stops a request that hangs, with adjustable limits for the first response, a stalled stream and a non-streaming reply, and marks requests that are much slower than usual for that model.
 - The dashboard health summary shows each component as ready, pending, warning, failed, stopped or unknown with the cause, and includes a saved external deploy target.
 - A download staging attempt can be removed from the Model Hub after a confirmation; attempts in use by a KubeMetal download are refused.
@@ -20,19 +20,23 @@ After updating: rebuild any air-gap bundle made with an earlier version, re-test
 
 ### Changed
 
-- Evaluation now runs only against the mlx-lm server the app itself started, with exactly the model and adapter it serves; otherwise it fails and records nothing. Servers started by hand or left from an earlier app session, oMLX and mlx-vlm cannot be evaluated; restart serving from MLX Studio.
+- From the app, evaluation now runs only against the mlx-lm server the app itself started, with exactly the model and adapter it serves; otherwise it fails and records nothing. Servers started by hand or left from an earlier app session, oMLX and mlx-vlm cannot be evaluated this way; restart serving from MLX Studio.
 - A fine-tuning run now counts as finished only when all of its processes have exited. Until then it shows as stopping and a new run, an environment rebuild and the GPU benchmark are refused. If a leftover process cannot be identified, the app shows the error and waits until it exits or you end it outside the app.
 
 ### Fixed
 
 - Serving a fine-tuned adapter with mlx-lm could answer with the base model while showing the adapter as served. The adapter is now applied, and serving fails if the app cannot show that it was. Test again anything you judged from adapter answers in earlier versions.
-- Evaluation could measure a different model from the one being served. Re-run evaluations recorded with earlier versions before relying on their numbers, and stop and start a Prefect runner that was started before the update.
+- Evaluation could measure a different model from the one being served. Re-run evaluations recorded with earlier versions before relying on their numbers. A Prefect runner started before the update may still be running although the app shows it as not running and cannot stop it: end the `host_runner.py` process (for example with `pkill -f host_runner.py` in Terminal), then start the runner again from the app.
 - Stopping fine-tuning, or the end of its launcher process, could report the run as over while training was still running, which let a second run start and ended the memory, battery and thermal guardrails.
-- Installing from an air-gap bundle applied files that are not part of the stack, such as the test deployment `e2e-broken-nginx` and the kagent `security-agent`, and always reported a failure. It now applies only the KubeMetal stack. Bundles made with earlier versions are refused before anything is changed: download the packages again (`kubectl` is needed on that machine). If you installed from an old bundle, check for those two resources and remove any you did not want.
+- Installing from an air-gap bundle applied files that are not part of the stack, such as a test deployment and a kagent agent, and always reported a failure. It now applies only the KubeMetal stack. Bundles made with earlier versions are refused before anything is changed: download the packages again on the internet-connected machine, which needs `kubectl`. If you installed from an old bundle, check the app's Colima cluster (context `colima-kubemetal` by default) for the Deployment `e2e-broken-nginx` in namespace `default` and remove it, and for the Agent `security-agent` in namespace `kagent`: if you had enabled that agent in the app, turn it off and on again to restore the app's definition; otherwise remove it (turning it off in the app deletes it).
 - A refused cluster connection could be reported as an expired login, hiding the real error. Login errors now keep the original `kubectl` message.
-- The dashboard could show a green status for a stopped or unhealthy component, and a failed cluster query could read as a stack that was never provisioned.
+- A component card on the dashboard health summary showed a green dot whenever its check returned a result, even if Colima was stopped or kagent had pod problems, and a failed Colima deployment query showed MLflow and SeaweedFS as not ready instead of an error.
 - After the Mac wakes from sleep, the training and serving tabs now say when a process has not been confirmed yet.
-- Korean document search finds identifiers followed by particles (for example `D26은`), matches decomposed Hangul and full-width letters, and Auto mode sends more forms of Korean questions to hybrid search.
+- Korean document search in lexical and hybrid modes now finds identifiers followed by particles (for example `D26은`) and matches decomposed Hangul and full-width letters; dense search is unchanged. Auto mode also sends more forms of Korean questions to hybrid search.
+
+### Security
+
+- Update serde_json for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
 
 ## [0.3.8] - 2026-12-07
 
