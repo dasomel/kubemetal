@@ -1,4 +1,8 @@
 use super::*;
+use crate::services::process::{child_state, ChildState};
+use crate::test_wait::{wait_for, ChildGuard, GroupKill};
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 
 fn attempt(root: &Path, name: &str) -> Attempt {
     create_attempt(
@@ -23,6 +27,177 @@ fn saved(a: &Attempt) {
     fs::write(a.out_dir().join("adapter_config.json"), b"{}").unwrap();
 }
 
+/// A checkpointed record left `Running`, as a vanished app leaves it, owned by `pid`.
+fn left_running(root: &Path, name: &str, pid: u32, start_time: Option<u64>) -> Attempt {
+    let mut a = attempt(root, name);
+    mark_running(&mut a, pid, start_time).unwrap();
+    saved(&a);
+    record_checkpoint(&mut a, 2).unwrap();
+    a
+}
+
+fn start_of(pid: u32) -> Option<u64> {
+    Some(wait_for("child start time", || {
+        crate::services::process::process_start_time(pid)
+    }))
+}
+
+/// A process leading its own group, as the training wrapper does.
+fn leader(script: &str) -> ChildGuard {
+    ChildGuard(
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    )
+}
+
+/// The pid and start time of an owner that has exited and been reaped.
+fn dead_owner() -> (u32, Option<u64>) {
+    let mut child = leader("exec sleep 300");
+    let identity = (child.id(), start_of(child.id()));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    identity
+}
+
+fn listed(root: &Path) -> Vec<String> {
+    let rows = list_resume_sources(root).unwrap();
+    rows.into_iter().map(|row| row.attempt_id).collect()
+}
+
+/// The list and `prepare_resume` have to give the same answer for one source.
+fn assert_offered(root: &Path, source: &Attempt, offered: bool) {
+    let id = &source.record.attempt_id;
+    assert_eq!(listed(root).contains(id), offered, "list");
+    let mut next = attempt(root, "next");
+    let resumed = prepare_resume(&mut next, id);
+    assert_eq!(resumed.is_ok(), offered, "prepare_resume: {resumed:?}");
+    if offered {
+        assert_eq!(fs::read(resumed.unwrap()).unwrap(), b"fixture weights");
+        assert!(verify_manifest(&next.dir().join("resume"))
+            .unwrap()
+            .is_valid());
+    }
+}
+
+#[test]
+fn interrupted_run_with_a_dead_owner_is_resumable_and_its_record_is_not_written() {
+    let root = TempRoot::new();
+    let (pid, start) = dead_owner();
+    let source = left_running(&root.0, "interrupted", pid, start);
+    let before = fs::read(source.dir().join(RECORD_FILE)).unwrap();
+    assert!(list_resume_sources(&root.0).unwrap()[0].interrupted);
+    assert_offered(&root.0, &source, true);
+    assert_eq!(fs::read(source.dir().join(RECORD_FILE)).unwrap(), before);
+}
+
+#[test]
+fn run_with_a_live_owner_is_refused() {
+    // Another instance's run is this case too: the record names a process that still lives.
+    let root = TempRoot::new();
+    let owner = leader("exec sleep 300");
+    let source = left_running(&root.0, "live", owner.id(), start_of(owner.id()));
+    assert_offered(&root.0, &source, false);
+    let unknown_start = left_running(&root.0, "live-unknown-start", owner.id(), None);
+    assert_offered(&root.0, &unknown_start, false);
+}
+
+#[test]
+fn owner_that_exited_but_is_not_reaped_is_refused() {
+    // D68: a running instance keeps the wrapper unreaped until it has recorded the outcome.
+    let root = TempRoot::new();
+    let owner = leader("exec sleep 300");
+    let start = start_of(owner.id());
+    assert_eq!(unsafe { libc::kill(owner.id() as i32, libc::SIGKILL) }, 0);
+    wait_for("owner exit", || {
+        matches!(child_state(owner.id()), ChildState::Exited(_)).then_some(())
+    });
+    let source = left_running(&root.0, "unreaped", owner.id(), start);
+    assert_offered(&root.0, &source, false);
+}
+
+#[test]
+fn reused_pid_with_a_different_start_time_is_resumable() {
+    let root = TempRoot::new();
+    let other = leader("exec sleep 300");
+    let start = start_of(other.id()).map(|s| s - 1);
+    let source = left_running(&root.0, "reused", other.id(), start);
+    assert_offered(&root.0, &source, true);
+}
+
+#[test]
+fn trainer_that_outlived_the_wrapper_keeps_the_run_refused() {
+    let root = TempRoot::new();
+    let mut wrapper = leader("sleep 300 & wait");
+    let pid = wrapper.id();
+    let group = GroupKill(pid);
+    let start = start_of(pid);
+    wait_for("trainer in the group", || {
+        let members = crate::services::process::process_group_members(pid).unwrap();
+        (!members.is_empty()).then_some(())
+    });
+    wrapper.kill().unwrap();
+    wrapper.wait().unwrap();
+    let source = left_running(&root.0, "survivor", pid, start);
+    assert_offered(&root.0, &source, false);
+    assert_eq!(unsafe { libc::kill(-(pid as i32), libc::SIGKILL) }, 0);
+    wait_for("group end", || {
+        crate::services::process::process_group_is_empty(pid).then_some(())
+    });
+    assert_offered(&root.0, &source, true);
+    group.disarm_if_gone();
+}
+
+#[test]
+fn running_record_without_a_pid_is_refused() {
+    let root = TempRoot::new();
+    let (pid, start) = dead_owner();
+    let mut source = left_running(&root.0, "no-pid", pid, start);
+    persist(&mut source, |r| r.pid = None).unwrap();
+    assert_offered(&root.0, &source, false);
+}
+
+#[test]
+fn interrupted_run_without_a_checkpoint_is_refused() {
+    let root = TempRoot::new();
+    let (pid, start) = dead_owner();
+    let mut source = attempt(&root.0, "unsaved");
+    mark_running(&mut source, pid, start).unwrap();
+    assert_offered(&root.0, &source, false);
+}
+
+#[test]
+fn interrupted_run_keeps_the_snapshot_and_base_model_checks() {
+    let root = TempRoot::new();
+    let (pid, start) = dead_owner();
+    let source = left_running(&root.0, "interrupted", pid, start);
+    let id = source.record.attempt_id.clone();
+    let mut next = attempt(&root.0, "next");
+    next.record.base_model = "other-model".into();
+    assert!(prepare_resume(&mut next, &id).is_err());
+    next.record.base_model = "same-model".into();
+    fs::write(
+        snapshot(&source, 2).join("adapters.safetensors"),
+        b"tampered",
+    )
+    .unwrap();
+    let refused = prepare_resume(&mut next, &id).unwrap_err().to_string();
+    assert!(refused.contains("integrity"), "{refused}");
+}
+
+#[test]
+fn verified_and_promoted_records_stay_refused() {
+    let root = TempRoot::new();
+    let (pid, start) = dead_owner();
+    for state in [AttemptState::Verified, AttemptState::Promoted] {
+        let mut source = left_running(&root.0, "done", pid, start);
+        persist(&mut source, |r| r.state = state).unwrap();
+        assert_offered(&root.0, &source, false);
+    }
+}
+
 #[test]
 fn empty_recovery_fields_are_omitted_for_older_readers() {
     let root = TempRoot::new();
@@ -33,7 +208,7 @@ fn empty_recovery_fields_are_omitted_for_older_readers() {
 }
 
 #[test]
-fn resume_inventory_only_lists_failed_or_killed_text_checkpoints() {
+fn resume_inventory_only_lists_stopped_text_checkpoints() {
     let root = TempRoot::new();
     let mut failed = attempt(&root.0, "failed");
     mark_running(&mut failed, std::process::id(), None).unwrap();
@@ -79,9 +254,15 @@ fn resume_inventory_only_lists_failed_or_killed_text_checkpoints() {
     .unwrap();
 
     let sources = list_resume_sources(&root.0).unwrap();
-    assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].attempt_id, failed.record.attempt_id);
-    assert_eq!(sources[0].checkpoint, checkpoint);
+    assert_eq!(sources.len(), 2);
+    for (source, expected) in sources.iter().zip([&failed, &interrupted]) {
+        assert_eq!(source.attempt_id, expected.record.attempt_id);
+        assert_eq!(
+            Some(&source.checkpoint),
+            expected.record.last_checkpoint.as_ref()
+        );
+    }
+    assert!(!sources[0].interrupted && sources[1].interrupted);
 }
 
 #[test]
@@ -117,7 +298,8 @@ fn checkpoint_survives_partial_output_and_resume_is_isolated() {
 fn tampered_missing_running_and_wrong_model_sources_are_refused() {
     let root = TempRoot::new();
     let mut source = attempt(&root.0, "source");
-    mark_running(&mut source, 1, Some(1)).unwrap();
+    let owner = std::process::id();
+    mark_running(&mut source, owner, start_of(owner)).unwrap();
     assert!(record_checkpoint(&mut source, 2).is_err());
     // Failed snapshots are retained and cannot be published as verified.
     assert!(source.record.last_checkpoint.is_none());
@@ -162,8 +344,7 @@ impl Drop for TempRoot {
 #[ignore = "Runs real MLX training on Apple Silicon; opt in with --ignored"]
 fn ondevice_kill_and_warm_resume() {
     use std::io::{BufRead, BufReader};
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let home = PathBuf::from(std::env::var("HOME").unwrap());
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()

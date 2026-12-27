@@ -1245,7 +1245,7 @@ pub async fn run_mlx_finetune(
                     });
                 if !compatible {
                     return Err(
-                        "Resume requires a failed/killed checkpoint from the same base model"
+                        "Resume requires a checkpoint of a stopped or interrupted run with the same base model"
                             .into(),
                     );
                 }
