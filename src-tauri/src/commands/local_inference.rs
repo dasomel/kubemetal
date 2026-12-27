@@ -624,6 +624,7 @@ mod tests {
         let mut child = tokio::process::Command::new("/bin/sh")
             .args(["-c", &script])
             .stdout(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .unwrap();
         let mut ready = BufReader::new(child.stdout.take().unwrap()).lines();

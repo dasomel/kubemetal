@@ -718,7 +718,7 @@ impl StepRunner for ObservedFailureRunner {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_smoke_stops_observation_and_releases_reservation() {
     let fx = fixture("observation-failure", &[]);
     let runner = ObservedFailureRunner {
@@ -797,7 +797,7 @@ async fn ioreg_resolver_failure_is_preserved() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn during_sampling_is_bounded_and_kept_separate_from_verdict() {
     #[derive(Clone)]
     struct Slow;
@@ -851,7 +851,7 @@ impl StepRunner for DelayedProbeRunner {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn observation_total_time_is_capped() {
     #[derive(Clone)]
     struct LongRun;
@@ -878,10 +878,11 @@ async fn observation_total_time_is_capped() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn workload_shorter_than_probe_is_prompt_and_inconclusive() {
     let fx = fixture("short-observation", &[]);
-    let start = std::time::Instant::now();
+    // Virtual time: 3 x 20 ms of workload, against 3 x 250 ms if the run waited for the probe.
+    let start = tokio::time::Instant::now();
     let report = run_smoke_with(&DelayedProbeRunner, fx.inputs()).await;
     assert!(start.elapsed() < Duration::from_millis(200));
     assert!(report.all_passed);
@@ -893,7 +894,7 @@ async fn workload_shorter_than_probe_is_prompt_and_inconclusive() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sampler_cancelled_on_successful_workload_completion() {
     let fx = fixture("successful-cancellation", &[]);
     let runner = ObservedFailureRunner {

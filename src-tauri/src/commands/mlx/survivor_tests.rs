@@ -3,6 +3,7 @@
 use super::stop_tests::{config, intent, status, tracking, Run};
 use super::*;
 use crate::commands::guardrails::{guardrail_step, GuardrailStep};
+use crate::test_wait::{eventually, wait_for};
 
 /// Outlives SIGTERM, but records that it received one.
 const TRAINER: &str = r#"
@@ -11,7 +12,7 @@ root=sys.argv[1]
 signal.signal(signal.SIGTERM,lambda *a: open(root+'/signaled','w').close())
 open(root+'/tmp','w').write(str(os.getpid()))
 os.rename(root+'/tmp',root+'/trainer.pid')
-for _ in range(3000): time.sleep(.01)
+for _ in range(30000): time.sleep(.01)
 "#;
 
 /// Starts the trainer in its own group and waits; SIGTERM ends the wrapper at once.
@@ -25,7 +26,7 @@ for name in ('/lib/mlx_vlm/train.py','/other.py'):
 subprocess.Popen([sys.executable]+COMMAND,stdout=OUTPUT,stderr=OUTPUT,env=dict(os.environ,PYTHONPATH=root+'/lib'))
 while not os.path.exists(root+'/trainer.pid'): time.sleep(.01)
 ready()
-time.sleep(30)
+time.sleep(300)
 "#;
 
 pub(super) struct Survivor {
@@ -122,11 +123,18 @@ async fn read_to_end(state: &MlxState, run: &Run) {
 }
 
 pub(super) async fn until(what: &str, condition: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !condition() {
-        assert!(std::time::Instant::now() < deadline, "never: {what}");
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    eventually(what, || condition().then_some(())).await;
+}
+
+/// SIGSTOP is asynchronous: wait until the process is reported stopped.
+fn wait_stopped(pid: u32) {
+    wait_for("process stopped", || {
+        let ps = std::process::Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        ps.stdout.starts_with(b"T").then_some(())
+    });
 }
 
 /// Returns at the first terminal status, which must not appear while the trainer lives.
@@ -257,7 +265,7 @@ async fn a_sigstopped_serving_process_is_terminated() {
         runtime: MlxRuntime::MlxLm,
     });
     unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_stopped(pid);
     assert_eq!(kill_tracked_mlx_process(&state, pid).await, Ok(true));
     assert!(!run.running(), "Stop succeeded without ending the server");
 }
@@ -270,7 +278,7 @@ fn child_state_reports_exits_only_and_leaves_the_status_for_wait() {
     );
     let pid = run.pid();
     unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_stopped(pid);
     assert!(matches!(child_state(pid), ChildState::Running), "stopped");
     unsafe { libc::kill(pid as i32, libc::SIGCONT) };
     std::fs::write(run.root.join("ready.go"), "").unwrap();
@@ -303,17 +311,12 @@ fn a_group_is_empty_only_without_running_or_stopped_members() {
     survivor.run.exit_unreaped();
     assert!(!process_group_is_empty(pid), "trainer alone");
     unsafe { libc::kill(survivor.trainer as i32, libc::SIGSTOP) };
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_stopped(survivor.trainer);
     assert!(!process_group_is_empty(pid), "stopped trainer");
     survivor.end_trainer();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !process_group_is_empty(pid) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "a zombie counts as alive"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait_for("a group with only a zombie left is empty", || {
+        process_group_is_empty(pid).then_some(())
+    });
     assert!(matches!(child_state(pid), ChildState::Exited(_)));
     survivor.run.wait();
     assert!(process_group_is_empty(pid), "reaped");

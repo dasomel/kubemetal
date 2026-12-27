@@ -40,7 +40,9 @@ fn promotion_waits_for_delete_admission_mutex() {
         .unwrap();
         done_tx.send(()).unwrap();
     });
-    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    started_rx
+        .recv_timeout(crate::test_wait::HANG_LIMIT)
+        .unwrap();
     let blocked = done_rx.recv_timeout(Duration::from_millis(150)).is_err();
     // Lock order: admission first. The waiter must not already hold the training
     // slot (async commands lock it), so M6-style inversion fails here.
@@ -279,7 +281,7 @@ fn finalize_takes_admission_before_training() {
     let mut admission_held = false;
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| finalize(&state, &mut attempt, &stopped, outcome));
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + crate::test_wait::HANG_LIMIT;
         while std::time::Instant::now() < deadline {
             if state.adapter_admission.try_lock().is_err() {
                 admission_held = true;

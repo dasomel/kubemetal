@@ -715,6 +715,9 @@ fn adoption_waits_for_the_staging_root_lock() {
         "prepare proceeded while another holder had the staging-root lock"
     );
     drop(held);
-    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), Ok(false));
+    assert_eq!(
+        rx.recv_timeout(crate::test_wait::HANG_LIMIT).unwrap(),
+        Ok(false)
+    );
     worker.join().unwrap();
 }

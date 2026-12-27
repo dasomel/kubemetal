@@ -32,6 +32,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [dev-dependencies]
 # Mock runtime for tests that need an AppHandle; dev-dependency features do not reach release builds.
 tauri = { version = "2.0.0", features = ["test"] }
+# Paused time for tests that must not depend on real timers (#359).
+tokio = { version = "1.38", features = ["test-util"] }
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 specta-serde = "=0.0.16"
 specta-typescript = "=0.0.16"

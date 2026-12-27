@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_wait::ChildGuard;
 use std::path::PathBuf;
 
 #[test]
@@ -165,23 +166,29 @@ async fn live_trainer_processes_started_with_dash_u_are_recognised() {
     for (module, file) in [("mlx_vlm", "train.py"), ("mlx_lm", "__main__.py")] {
         std::fs::create_dir_all(lib.join(module)).unwrap();
         std::fs::write(lib.join(module).join("__init__.py"), "").unwrap();
-        std::fs::write(lib.join(module).join(file), "import time\ntime.sleep(30)\n").unwrap();
+        std::fs::write(
+            lib.join(module).join(file),
+            "import os,time\nopen(os.environ['KM_READY'],'w').close()\ntime.sleep(300)\n",
+        )
+        .unwrap();
     }
     let python = crate::services::process::resolve_cli_path("python3").unwrap();
     for args in [
         &["-u", "-m", "mlx_vlm.train", "--model", "m"][..],
         &["-u", "-m", "mlx_lm", "lora", "--train"][..],
     ] {
-        let mut child = std::process::Command::new(&python)
+        let ready = lib.join(format!("ready-{}", args[2]));
+        let child = std::process::Command::new(&python)
             .args(args)
             .env("PYTHONPATH", &lib)
+            .env("KM_READY", &ready)
             .spawn()
             .unwrap();
+        let child = ChildGuard(child);
         let pid = child.id();
-        wait_for_argv_settled(pid).await;
+        wait_until_running(&ready).await;
         let verdict = inspect_mlx_process(pid).await;
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(child);
         assert!(
             matches!(&verdict, CmdlineVerification::Mlx(cmd) if cmd.ends_with(&args.join(" "))),
             "{args:?}: {verdict:?}"
@@ -196,21 +203,25 @@ async fn scan_rejects_real_report_process_with_wrapper_argument() {
     let markers = dir.join("markers");
     std::fs::create_dir_all(&markers).unwrap();
     let report = dir.join("report");
-    std::fs::write(&report, "import time\ntime.sleep(10)\n").unwrap();
-    let mut child =
+    std::fs::write(
+        &report,
+        "import time\nopen(__file__+'.ready','w').close()\ntime.sleep(300)\n",
+    )
+    .unwrap();
+    let child =
         std::process::Command::new(crate::services::process::resolve_cli_path("python3").unwrap())
             .arg(&report)
             .arg("dir/scripts/mlx/finetune_wrapper.py")
             .spawn()
             .unwrap();
+    let child = ChildGuard(child);
     let pid = child.id();
     let marker = markers.join(format!("training-{pid}.pid"));
     std::fs::write(&marker, pid.to_string()).unwrap();
-    wait_for_argv_settled(pid).await;
+    wait_until_running(&dir.join("report.ready")).await;
     let argv = crate::services::process::get_process_argv(pid).await;
     let result = scan_orphaned_mlx_processes(&markers, &[]).await;
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
     let _ = std::fs::remove_dir_all(dir);
     let argv = argv.expect("native macOS argv must be observed");
     assert_eq!(argv[1], report.to_str().unwrap());
@@ -230,28 +241,10 @@ fn make_temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-/// macOS의 python/python3는 spawn 직후 자신을 Python.framework 경로로 재실행(re-exec)한다
-/// (실측: CommandLineTools `/usr/bin/python3`, Homebrew venv 파이썬 모두 재실행 후
-/// `.../Python.app/Contents/MacOS/Python`, 2026-09-28, GitHub #13 HIGH-2). 스폰 직후 곧바로
-/// 스캔하면 재실행 전 argv로 경합해 통과하므로, classify_mlx_cmdline의 재실행 후 basename
-/// 판정 회귀(HIGH-1)를 이 테스트가 잡지 못했다. argv가 스폰 시점 값과 달라지거나(재실행
-/// 완료) 최대 1.5초가 지날 때까지 폴링한 뒤 스캔한다.
-async fn wait_for_argv_settled(pid: u32) {
-    let initial = crate::services::process::get_process_cmdline(pid)
-        .await
-        .unwrap_or_default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    loop {
-        if std::time::Instant::now() >= deadline {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(current) = crate::services::process::get_process_cmdline(pid).await {
-            if current != initial {
-                return;
-            }
-        }
-    }
+/// macOS의 python3는 spawn 직후 Python.framework 경로로 재실행(re-exec)한다(GitHub #13
+/// HIGH-2). 스크립트가 쓴 `ready` 파일이 보이면 재실행 후의 argv를 읽게 된다.
+async fn wait_until_running(ready: &std::path::Path) {
+    crate::test_wait::eventually("stand-in running", || ready.exists().then_some(())).await;
 }
 
 #[tokio::test]
@@ -268,19 +261,23 @@ async fn scan_detects_live_pid_marker() {
     let script_dir = make_temp_dir("dummy-script");
     let script_path = script_dir.join("scripts/mlx/finetune_wrapper.py");
     std::fs::create_dir_all(script_path.parent().unwrap()).unwrap();
-    std::fs::write(&script_path, "import time\ntime.sleep(5)\n").unwrap();
-    let mut child = std::process::Command::new("python3")
+    std::fs::write(
+        &script_path,
+        "import time\nopen(__file__+'.ready','w').close()\ntime.sleep(300)\n",
+    )
+    .unwrap();
+    let child = std::process::Command::new("python3")
         .arg(&script_path)
         .spawn()
         .expect("failed to spawn dummy finetune_wrapper");
+    let child = ChildGuard(child);
     let pid = child.id();
     let marker_file = dir.join(format!("training-{pid}.pid"));
     std::fs::write(&marker_file, pid.to_string()).unwrap();
 
-    wait_for_argv_settled(pid).await;
+    wait_until_running(&script_path.with_extension("py.ready")).await;
     let result = scan_orphaned_mlx_processes(&dir, &[]).await.unwrap();
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
     let _ = std::fs::remove_dir_all(&script_dir);
 
     assert_eq!(result.orphans.len(), 1);

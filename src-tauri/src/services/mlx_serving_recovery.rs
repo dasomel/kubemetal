@@ -903,6 +903,8 @@ mod tests {
         assert!(silent.unwrap().contains("unconfirmed"));
     }
 
+    use crate::test_wait::HANG_LIMIT;
+
     const ONE_SECOND: Duration = Duration::from_secs(1);
 
     /// Fake model server: 200 on GET (as mlx-lm does even after a failed load) and `completion`
@@ -946,15 +948,19 @@ mod tests {
         (endpoint, posts)
     }
 
+    /// For a server that answers: the window only bounds a hang (#359).
     async fn probe(endpoint: &str, runtime: MlxRuntime) -> ModelLoad {
-        probe_model_load(endpoint, runtime, "/m/a", ONE_SECOND, || true).await
+        probe_model_load(endpoint, runtime, "/m/a", HANG_LIMIT, || true).await
     }
 
     #[tokio::test]
     async fn a_server_that_only_lists_models_is_never_confirmed() {
         let (dead_thread, _) = fake_server(None).await;
         assert_eq!(
-            probe(&dead_thread, MlxRuntime::MlxLm).await,
+            probe_model_load(&dead_thread, MlxRuntime::MlxLm, "/m/a", ONE_SECOND, || {
+                true
+            })
+            .await,
             ModelLoad::Unconfirmed
         );
 
