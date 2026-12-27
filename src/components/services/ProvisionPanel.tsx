@@ -32,7 +32,7 @@ export const ProvisionPanel: React.FC = () => {
     void refreshServices();
   }, [refreshServices]);
 
-  const { target, isColima } = useDeployTarget();
+  const { target, managedContext, isColima } = useDeployTarget();
 
   const isRunning = status?.is_running ?? false;
   const k8sActive = status?.kubernetes_active ?? false;
@@ -52,6 +52,10 @@ export const ProvisionPanel: React.FC = () => {
   const mlflowReady = status?.mlflow_ready ?? false;
   const seaweedfsReady = status?.seaweedfs_ready ?? false;
   const artifactStoreWired = status?.artifact_store_wired ?? false;
+
+  // 상태 카드의 MLflow/SeaweedFS는 항상 colima의 것이고 배포 버튼은 저장된 대상에 작동한다(#374).
+  // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
+  const showColimaStatusNote = target !== null && managedContext !== null && !isColima;
 
   // 파이프라인 탭이 아닌 대시보드 카드이므로 5초 폴링 없이 마운트(탭 진입) 시 1회만 조회한다.
   const { status: prefectStatus } = usePrefect(false);
@@ -87,6 +91,10 @@ export const ProvisionPanel: React.FC = () => {
           <RefreshCw className="w-4 h-4" />
         </button>
       </div>
+
+      {showColimaStatusNote && (
+        <p className="text-caption text-inkMuted mb-2">{t('provision.statusFromColima')}</p>
+      )}
 
       {/* 스택 준비 상태 목록 */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2 mb-4">

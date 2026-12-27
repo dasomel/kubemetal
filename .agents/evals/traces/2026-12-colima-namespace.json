@@ -2,13 +2,16 @@
   "schemaVersion": "openforge-agent-trace/v1",
   "consistencyMode": "strict",
   "traceId": "kubemetal-2026-12-colima-namespace",
-  "task": "Fix #374: query the app's own Colima stack in the Colima namespace when an external cluster is the saved deploy target",
+  "task": "Fix #374: query the app's own Colima stack in the Colima namespace when an external cluster is the saved deploy target, and say in the provision panel that its MLflow and SeaweedFS states are those of Colima",
   "changeContext": {
     "paths": [
       "src-tauri/**",
       ".agents/**",
       "src-tauri/src/commands/colima.rs",
       "src-tauri/src/services/deploy_target.rs",
+      "src/components/services/ProvisionPanel.tsx",
+      "src/i18n/translations.ts",
+      "tests/frontend/provision-status-source.test.mjs",
       "docs/mistakes-log.md",
       ".agents/evals/traces/2026-12-colima-namespace.json"
     ]
@@ -17,20 +20,21 @@
     {
       "id": "e1",
       "type": "scope_check",
-      "summary": "Scope is issue #374: the namespace of the Colima stack query in get_cluster_status, a check of the other kubectl/helm call sites for the same fault, tests and the mistakes log. No D-row contradicts the change. No app start, no cluster access by hand, nothing done in ~/.kubemetal or the app config directory."
+      "summary": "Scope is issue #374: the namespace of the Colima stack query in get_cluster_status, a check of the other kubectl/helm call sites for the same fault, tests and the mistakes log. No D-row contradicts the change. No app start, no cluster access by hand, nothing done in ~/.kubemetal or the app config directory. Added on request: one caption in ProvisionPanel for a non-Colima target, with no change to gating, other screens or the kagent diagnosis text."
     },
     {
       "id": "e2",
       "type": "reproduction",
       "summary": "The query arguments were moved into stack_query_args with the old behavior and the tests were run before the fix.",
       "evidence": [
-        "test:cargo test --locked --lib stack_query before the fix: 2 passed, 1 failed (saved external target queried namespace kubemetal, expected default)"
+        "test:cargo test --locked --lib stack_query before the fix: 2 passed, 1 failed (saved external target queried namespace kubemetal, expected default)",
+        "test:pnpm test:frontend before the caption: 161 passed, 2 failed (no caption for an external target, Korean and English)"
       ]
     },
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "stack_query_args resolves the namespace with namespace_for_context(colima_context()), so the context and the namespace come from the same cluster. A custom namespace on a Colima target is kept. The other call sites take both values from one target or use a fixed kagent namespace. Limit: a custom Colima namespace is not stored once an external target is saved, so default is queried."
+      "summary": "stack_query_args resolves the namespace with namespace_for_context(colima_context()), so the context and the namespace come from the same cluster. A custom namespace on a Colima target is kept. The other call sites take both values from one target or use a fixed kagent namespace. Limit: a custom Colima namespace is not stored once an external target is saved, so default is queried. ProvisionPanel shows one caption when the target and the managed Colima context are both known and differ: the MLflow and SeaweedFS states are those of the Colima cluster. Prefect is not named, as its readiness comes from the saved target."
     },
     {
       "id": "e4",
@@ -43,7 +47,8 @@
         "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
         "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
         "test:pnpm test:frontend: 159 passed, 0 failed",
-        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0",
+        "test:after the caption, which changes no Rust: pnpm test:frontend 163 passed, 0 failed; tsc, design.md lint, pnpm build, check_ipc_types: exit 0"
       ]
     },
     {
@@ -55,13 +60,14 @@
       "evidence": [
         "test:fix reverted to active_context: the external-target test failed",
         "test:namespace always default: the custom-namespace test failed",
-        "test:namespace always the external default: all three tests failed"
+        "test:namespace always the external default: all three tests failed",
+        "test:caption guards for unknown target, unknown managed context and Colima target each broken once: the absence tests failed in both languages"
       ]
     },
     {
       "id": "e6",
       "type": "completion_claim",
-      "summary": "Tests of the arguments that are sent show the Colima stack query uses the Colima namespace with an external target saved. Not verified: the running Tauri app and its UI, and a real cluster.",
+      "summary": "Tests of the arguments that are sent show the Colima stack query uses the Colima namespace with an external target saved, and a static render of the panel shows the caption only for a known non-Colima target. Not verified: the running Tauri app and the look of the caption, and a real cluster.",
       "evidence": [
         "e4",
         "e5"
