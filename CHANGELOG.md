@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.9] - 2026-12-28
+
+After updating: rebuild any air-gap bundle made with an earlier version, re-test fine-tuned adapters served with mlx-lm and re-run evaluations recorded earlier, and restart a Prefect runner that was started before the update.
+
+### Added
+
+- The app keeps a history of the last 20 MLX and oMLX server starts, and you can revert to the previous verified configuration or to a chosen entry after a confirmation.
+- MLX Studio tells you when a running model server stops answering. It only notifies: the app does not stop or restart the server by itself. A server that took longer than about a minute to start is not watched.
+- The playground now stops a request that hangs, with adjustable limits for the first response, a stalled stream and a non-streaming reply, and marks requests that are much slower than usual for that model.
+- The dashboard health summary shows each component as ready, pending, warning, failed, stopped or unknown with the cause, and includes a saved external deploy target.
+- A download staging attempt can be removed from the Model Hub after a confirmation; attempts in use by a KubeMetal download are refused.
+- The GPU benchmark result shows the machine it was measured on: chip, GPU cores, macOS version, MLX version and device.
+- At startup the app looks for MLX processes left over from an earlier session and records the result in the guardrail history (it does not stop them). The history also records orphaned-process termination, MLflow run cleanup and unexpected training exits.
+
+### Changed
+
+- Evaluation now runs only against the mlx-lm server the app itself started, with exactly the model and adapter it serves; otherwise it fails and records nothing. Servers started by hand or left from an earlier app session, oMLX and mlx-vlm cannot be evaluated; restart serving from MLX Studio.
+- A fine-tuning run now counts as finished only when all of its processes have exited. Until then it shows as stopping and a new run, an environment rebuild and the GPU benchmark are refused. If a leftover process cannot be identified, the app shows the error and waits until it exits or you end it outside the app.
+
+### Fixed
+
+- Serving a fine-tuned adapter with mlx-lm could answer with the base model while showing the adapter as served. The adapter is now applied, and serving fails if the app cannot show that it was. Test again anything you judged from adapter answers in earlier versions.
+- Evaluation could measure a different model from the one being served. Re-run evaluations recorded with earlier versions before relying on their numbers, and stop and start a Prefect runner that was started before the update.
+- Stopping fine-tuning, or the end of its launcher process, could report the run as over while training was still running, which let a second run start and ended the memory, battery and thermal guardrails.
+- Installing from an air-gap bundle applied files that are not part of the stack, such as the test deployment `e2e-broken-nginx` and the kagent `security-agent`, and always reported a failure. It now applies only the KubeMetal stack. Bundles made with earlier versions are refused before anything is changed: download the packages again (`kubectl` is needed on that machine). If you installed from an old bundle, check for those two resources and remove any you did not want.
+- A refused cluster connection could be reported as an expired login, hiding the real error. Login errors now keep the original `kubectl` message.
+- The dashboard could show a green status for a stopped or unhealthy component, and a failed cluster query could read as a stack that was never provisioned.
+- After the Mac wakes from sleep, the training and serving tabs now say when a process has not been confirmed yet.
+- Korean document search finds identifiers followed by particles (for example `D26은`), matches decomposed Hangul and full-width letters, and Auto mode sends more forms of Korean questions to hybrid search.
+
 ## [0.3.8] - 2026-12-07
 
 ### Added
@@ -189,6 +219,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Support AI ops cluster diagnostics and multi-cluster deployment target abstractions.
 - Support bilingual user interface in English and Korean.
 
+[0.3.9]: https://github.com/dasomel/kubemetal/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/dasomel/kubemetal/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/dasomel/kubemetal/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/dasomel/kubemetal/compare/v0.3.5...v0.3.6

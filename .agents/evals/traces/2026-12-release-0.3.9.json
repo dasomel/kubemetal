@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-release-0.3.9",
+  "task": "Prepare the 0.3.9 release commit: version bump and changelog for the changes since v0.3.8",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/Cargo.toml",
+      "src-tauri/Cargo.lock",
+      "package.json",
+      "CHANGELOG.md",
+      "CHANGELOG-ko.md",
+      ".agents/evals/traces/2026-12-release-0.3.9.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Owner asked for the v0.3.9 release commit. Scope is version metadata and the [0.3.9] changelog sections; no code change, no tag, push or release workflow."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "main at 8c3c109 carries the changes merged since v0.3.8 and still declares version 0.3.8.",
+      "evidence": [
+        "command:git log --oneline v0.3.8..origin/main"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Version set to 0.3.9 in package.json, src-tauri/Cargo.toml and the kubemetal entry of src-tauri/Cargo.lock; [0.3.9] sections added to CHANGELOG.md and CHANGELOG-ko.md with compare links."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Version sources agree and the lockfile matches the manifest without any dependency change. No build or test suite was run.",
+      "status": "passed",
+      "scope": "Version consistency and lockfile resolution",
+      "evidence": [
+        "test:python3 scripts/ci/check_versions.py: ok",
+        "test:cargo metadata --locked --offline: ok"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "The release workflow and the published dmg are checked after the tag, outside this commit.",
+      "status": "passed",
+      "scope": "Static checks on version metadata only",
+      "evidence": [
+        "test:check_versions-ok"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Version metadata and changelog are consistent; the release build, the running app and in-app update discovery are not verified by this commit.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Release metadata ready for review; release CI and update discovery pending.",
+      "state": "A"
+    }
+  ]
+}
