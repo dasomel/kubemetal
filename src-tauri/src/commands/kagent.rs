@@ -48,6 +48,8 @@ pub async fn resolve_kagent_install_context(
 #[cfg_attr(test, derive(specta::Type))]
 pub struct KagentDiagnosticReport {
     pub target_context: String,
+    /// 스택 파드를 조회한 네임스페이스. 화면의 대상 라벨이 쓴다(#376).
+    pub stack_namespace: String,
     pub kagent_ready: bool,
     /// kagent 네임스페이스에 파드가 하나라도 있는지 — Ready 여부와 무관한 "설치됐는가" 신호.
     /// 설치 버튼의 프롬프트 표시 조건(`!kagent_installed`)이 이 필드를 쓴다.
@@ -290,7 +292,20 @@ pub async fn get_kagent_diagnostics(
     context: Option<String>,
 ) -> Result<KagentDiagnosticReport, String> {
     let target_ctx = context.unwrap_or_else(|| colima_context().into());
+    let ctx = target_ctx.clone();
+    diagnose(target_ctx, move |namespace| {
+        let ctx = ctx.clone();
+        async move { get_pods_json(&ctx, &namespace).await }
+    })
+    .await
+}
 
+/// `get_kagent_diagnostics`의 본체. `get_pods`(네임스페이스 → 파드 목록 JSON)만 밖에서 받는다.
+async fn diagnose<F, Fut>(target_ctx: String, get_pods: F) -> Result<KagentDiagnosticReport, String>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, String>>,
+{
     // MLOps 스택 네임스페이스는 대상마다 다르다 — colima는 default, 외부 클러스터는
     // kubemetal이다(D26). "default"로 고정돼 있을 때는 외부 클러스터를 진단해도 스택
     // 파드를 한 건도 못 보고 "0 pod(s)"를 정상처럼 보고했다. D30 기본값인 L1(에이전트
@@ -301,10 +316,8 @@ pub async fn get_kagent_diagnostics(
     let stack_ns = crate::services::deploy_target::namespace_for_context(&target_ctx);
 
     // 두 네임스페이스 조회는 서로 무관하므로 동시에 실행한다.
-    let (kagent_pods, default_pods) = tokio::join!(
-        get_pods_json(&target_ctx, "kagent"),
-        get_pods_json(&target_ctx, &stack_ns),
-    );
+    let (kagent_pods, stack_pods) =
+        tokio::join!(get_pods("kagent".to_string()), get_pods(stack_ns.clone()),);
 
     // kagent 네임스페이스 — 파드가 하나도 없으면 미설치, 있으면 전부 Ready일 때만 ready.
     let kagent_pods = kagent_pods?;
@@ -335,19 +348,19 @@ pub async fn get_kagent_diagnostics(
     let kagent_pending_pods = count_pending_pods(kagent_items);
     let kagent_starting = all_unready_pods_are_starting(kagent_items);
 
-    // default 네임스페이스 파드 장애 탐지 — 원인 문자열은 클러스터가 준 reason/message만 쓴다.
-    let default_pods = default_pods?;
-    let default_items = default_pods["items"]
+    // 스택 네임스페이스 파드 장애 탐지 — 원인 문자열은 클러스터가 준 reason/message만 쓴다.
+    let stack_pods = stack_pods?;
+    let stack_items = stack_pods["items"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let stack_pending_pods = count_pending_pods(default_items);
-    let stack_starting = all_unready_pods_are_starting(default_items);
+    let stack_pending_pods = count_pending_pods(stack_items);
+    let stack_starting = all_unready_pods_are_starting(stack_items);
 
-    let (pod_issues_count, issue_details) = stack_pod_issues(default_items);
+    let (pod_issues_count, issue_details) = stack_pod_issues(stack_items);
 
     let recent_diagnosis = if pod_issues_count == 0 {
-        format!("kubectl measured: context [{target_ctx}] default namespace — no issues among {} pod(s).", default_items.len())
+        format!("kubectl measured: context [{target_ctx}] namespace {stack_ns} — no issues among {} pod(s).", stack_items.len())
     } else {
         format!(
             "kubectl measured: {pod_issues_count} pod(s) with issues — {}",
@@ -370,6 +383,7 @@ pub async fn get_kagent_diagnostics(
 
     Ok(KagentDiagnosticReport {
         target_context: target_ctx,
+        stack_namespace: stack_ns,
         kagent_ready,
         kagent_installed,
         pod_issues_count,
@@ -1201,5 +1215,24 @@ mod tests {
         let (count, details) = stack_pod_issues(std::slice::from_ref(&pod));
         assert_eq!(count, 1);
         assert!(details[0].contains("ImagePullBackOff"), "{details:?}");
+    }
+
+    #[tokio::test]
+    async fn the_diagnosis_names_the_namespace_it_queried() {
+        // Never the saved target in any test, so it gets the external default (D26).
+        let asked = std::sync::Mutex::new(Vec::new());
+        let report = diagnose("km-376-external".to_string(), |namespace| {
+            asked.lock().unwrap().push(namespace);
+            std::future::ready(Ok(serde_json::json!({ "items": [] })))
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(*asked.lock().unwrap(), ["kagent", "kubemetal"]);
+        assert_eq!(report.stack_namespace, "kubemetal");
+        assert_eq!(
+            report.recent_diagnosis,
+            "kubectl measured: context [km-376-external] namespace kubemetal — no issues among 0 pod(s)."
+        );
     }
 }

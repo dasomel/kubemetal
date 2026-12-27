@@ -333,7 +333,7 @@ export const KagentOpsView: React.FC = () => {
               </div>
               <div className="pt-2 border-t border-hairline/6 flex items-center justify-between gap-2 text-inkFaint font-sans text-label flex-wrap">
                 <span>
-                  {t('kagent.targetLabel', { context: report.target_context })} ·{' '}
+                  {t('kagent.targetLabel', { context: report.target_context, namespace: report.stack_namespace })} ·{' '}
                   {report.kagent_ready ? t('kagent.readyLabel') : t('kagent.notReadyLabel')}
                 </span>
                 {fetchedAt && <span>{t('kagent.fetchedAt', { time: fetchedAt })}</span>}

@@ -74,6 +74,8 @@ export interface ClusterStatus {
 
 export interface KagentDiagnosticReport {
   target_context: string;
+  /** 스택 파드를 조회한 네임스페이스(#376). */
+  stack_namespace: string;
   kagent_ready: boolean;
   /** kagent ns에 파드 존재 여부(D33 plan). false면 설치 전 — 진단/에이전트 기능 전제가 없다. */
   kagent_installed: boolean;

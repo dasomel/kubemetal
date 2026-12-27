@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { ACTIVE_TRAINING_STATUSES } from '../../lib/trainingStatus';
 import { ChevronDown, ChevronRight, Server, Database, Cpu, Archive, Rocket, FlaskConical, ArrowUpRight, Bot } from 'lucide-react';
 import { useColima } from '../../hooks/useColima';
+import { useExternalTarget } from '../../hooks/useDeployTarget';
 import { useHostPorts } from '../../hooks/useHostPorts';
 import { useModelHub } from '../../hooks/useModelHub';
 import { useMlx } from '../../hooks/useMlx';
@@ -17,6 +18,8 @@ interface StageInfo {
   key: string;
   icon: React.ElementType;
   title: string;
+  /** 이 단계의 상태가 어느 클러스터 것인지. */
+  scope?: string;
   dot: DotColor;
   statusText: string;
   detail?: string | null;
@@ -39,6 +42,8 @@ const StageCard: React.FC<{ stage: StageInfo }> = ({ stage }) => {
         <Icon className="w-4 h-4 text-primary shrink-0" />
         <h3 className="text-bodyStrong text-ink truncate">{stage.title}</h3>
       </div>
+
+      {stage.scope && <div className="text-caption text-inkMuted mb-1.5 break-words">{stage.scope}</div>}
 
       <div className="flex items-center gap-1.5 text-caption text-inkMuted mb-1.5">
         <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass[stage.dot]}`} />
@@ -77,6 +82,7 @@ const bytesToHuman = (bytes: number): string => {
 
 export const PipelineView: React.FC = () => {
   const { status: cluster } = useColima();
+  const externalTarget = useExternalTarget();
   // 링크 URL은 백엔드가 배정한 실제 호스트 포트에서 온다(D1 개정).
   const { urlFor } = useHostPorts();
   const { localModels, downloads } = useModelHub();
@@ -332,6 +338,8 @@ export const PipelineView: React.FC = () => {
         statusText: t('pipeline.kagentClusterStopped'),
         hint: t('pipeline.kagentStartHint'),
       };
+
+  if (externalTarget) infraStage.scope = t('pipeline.infraColimaScope');
 
   const stages = [infraStage, modelPrepStage, trainingStage, registerStage, servingStage, evalStage, kagentStage];
 
