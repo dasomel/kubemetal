@@ -21,6 +21,7 @@ import { useColima } from './hooks/useColima';
 import { useMlx } from './hooks/useMlx';
 import { useServiceAccess } from './hooks/useServiceAccess';
 import { useExternalTarget } from './hooks/useDeployTarget';
+import { useForwards } from './hooks/useForwards';
 import { useKagentDiagnosticsSnapshot } from './state/kagentDiagnosticsStore';
 import { useTranslation } from './i18n/i18nContext';
 import { Shield, Sparkles, Terminal } from 'lucide-react';
@@ -42,6 +43,7 @@ export const App: React.FC = () => {
   const access = useServiceAccess();
   const kagentSnapshot = useKagentDiagnosticsSnapshot();
   const externalTarget = useExternalTarget();
+  const { forwards, refresh: refreshForwards } = useForwards();
 
   const clusterRunning = status?.is_running ?? false;
   const k8sActive = status?.kubernetes_active ?? false;
@@ -70,6 +72,10 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [journeyStage]);
 
+  useEffect(() => {
+    void refreshForwards();
+  }, [journeyStage, refreshForwards]);
+
   const forwardingServices = access.services.filter((s) => FORWARDING_SERVICE_NAMES.has(s.service));
   const forwardingActive =
     access.loaded && forwardingServices.length > 0 && forwardingServices.every((s) => s.health === 'ok');
@@ -77,7 +83,7 @@ export const App: React.FC = () => {
   // 탭 배지 — 탭을 열지 않아도 학습/서빙/도달 불가 상태가 보이도록 사이드바로 넘긴다.
   const trainingActive = isTrainingActive(mlxStatus?.training?.status);
   const servingActive = !!mlxStatus?.serving;
-  const unreachableCount = access.loaded ? access.services.filter((s) => s.health !== 'ok').length : 0;
+  const unreachableCount = access.loaded ? access.services.filter((s) => s.health === 'unreachable').length : 0;
 
   const tabBadges: SidebarBadges = {};
   if (trainingActive) {
@@ -130,9 +136,15 @@ export const App: React.FC = () => {
   }
   if (access.loaded) {
     for (const s of access.services) {
+      // #387: a service of another or an unknown target is not a failure of this one.
+      const elsewhere = s.health === 'other_target'
+        ? t('forward.otherTarget')
+        : s.health === 'unknown_target'
+          ? t('forward.unknownTarget')
+          : null;
       dockLines.push({
-        tone: s.health === 'ok' ? 'success' : 'danger',
-        text: `${s.service} — ${s.url} (${s.health})`,
+        tone: s.health === 'ok' ? 'success' : elsewhere ? 'muted' : 'danger',
+        text: `${s.service}${s.url ? ` — ${s.url}` : ''} (${elsewhere ?? s.health})`,
       });
     }
   } else {
@@ -194,9 +206,14 @@ export const App: React.FC = () => {
                       <MetricsPanel />
                       <ClusterControl />
                     </div>
-                    <LockedPreview caption={t('dashboard.lockedBootstrap')}>
+                    {/* #387: forwards must stay stoppable while Colima is stopped. */}
+                    {forwards.length > 0 ? (
                       <ProvisionPanel />
-                    </LockedPreview>
+                    ) : (
+                      <LockedPreview caption={t('dashboard.lockedBootstrap')}>
+                        <ProvisionPanel />
+                      </LockedPreview>
+                    )}
                   </>
                 )}
 

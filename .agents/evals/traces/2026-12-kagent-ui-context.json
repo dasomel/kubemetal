@@ -7,24 +7,30 @@
     "paths": [
       "src-tauri/**",
       ".agents/**",
-      "src-tauri/src/commands/port_forward.rs",
-      "src-tauri/src/commands/port_forward/context_tests.rs",
-      "src-tauri/src/commands/access.rs",
-      "src-tauri/src/ipc_types_drift.rs",
-      "src-tauri/src/lib.rs",
-      "src/components/access/AccessConsole.tsx",
-      "src/components/common/StaleForwardNotice.tsx",
-      "src/components/pipeline/PipelineView.tsx",
-      "src/components/services/ProvisionPanel.tsx",
-      "src/hooks/useServiceAccess.ts",
-      "src/hooks/useStaleForwards.ts",
-      "src/i18n/translations.ts",
-      "src/types/ipc.ts",
-      "tests/frontend/colima-scope-labels.test.mjs",
-      "tests/frontend/stale-forwards.test.mjs",
+      ".agents/evals/traces/2026-12-kagent-ui-context.json",
       "docs/02-requirements.md",
       "docs/mistakes-log.md",
-      ".agents/evals/traces/2026-12-kagent-ui-context.json"
+      "src-tauri/src/commands/access.rs",
+      "src-tauri/src/commands/port_forward.rs",
+      "src-tauri/src/commands/port_forward/context_tests.rs",
+      "src-tauri/src/commands/port_forward/external.rs",
+      "src-tauri/src/commands/port_forward/proof.rs",
+      "src-tauri/src/commands/port_forward/status.rs",
+      "src-tauri/src/ipc_types_drift.rs",
+      "src-tauri/src/lib.rs",
+      "src/App.tsx",
+      "src/components/access/AccessConsole.tsx",
+      "src/components/common/ForwardNotice.tsx",
+      "src/components/pipeline/OrchestrationCard.tsx",
+      "src/components/pipeline/PipelineView.tsx",
+      "src/components/services/ProvisionPanel.tsx",
+      "src/hooks/useForwards.ts",
+      "src/hooks/useServiceAccess.ts",
+      "src/i18n/translations.ts",
+      "src/lib/forwards.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/colima-scope-labels.test.mjs",
+      "tests/frontend/stale-forwards.test.mjs"
     ]
   },
   "events": [
@@ -75,16 +81,65 @@
     {
       "id": "e6",
       "type": "completion_claim",
-      "summary": "Tests show that a forward is reused only for its own context and that stale dashboard forwards are named in both languages. Not verified: the running Tauri app and its UI, a real kubectl port-forward or cluster, and that start_port_forward records the values it passes to kubectl (read in the source only).",
+      "summary": "First completion claim, on 550e863. The approval review failed it; superseded by the events that follow and e14.",
       "evidence": [
         "e4",
         "e5"
       ]
     },
     {
+      "id": "e8",
+      "type": "reproduction",
+      "summary": "Approval review of 550e863: FAIL with three High findings (a port answering for another process was accepted and two opens took one port; the pipeline linked default ports with no forward behind them; forwards survived the app and the pgrep reaper never worked on macOS). Reproduced before the fix with stand-ins.",
+      "evidence": [
+        "test:temporary tests against 550e863: an exited child with an answering port returned Ok(url); two contexts opened together got one URL; find_pids_by_pattern on a uniquely named stand-in returned an empty list (read only, nothing signaled)",
+        "test:pnpm test:frontend with the new forward tests against the old components: 206 passed, 19 failed"
+      ]
+    },
+    {
+      "id": "e9",
+      "type": "bug_fix",
+      "summary": "One lock over choosing a port, starting, stopping; a forward is accepted only when its own child writes 'Forwarding from 127.0.0.1:<port>', answers and is still running, and its output is drained. get_forwards replaces get_stale_forwards: tracked and untracked (ps) forwards judged against the saved target; links, health and S3 credentials follow it. Tracked forwards end on app exit. The reaper reads argv and ends only the shape the app and make forward write. App.tsx: panel not locked while forwards exist, neutral words for another target."
+    },
+    {
+      "id": "e10",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify, independent parts concurrently and test_simulated_gpu.sh in its own foreground call. Afterwards only one test stand-in changed (it left a sleep process behind); the Rust suite three times, clippy and fmt ran again, and no process was left.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 969 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 225 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0",
+        "test:strings of the installed kubectl v1.38.0 contains the format 'Forwarding from %s -> %d'"
+      ]
+    },
+    {
+      "id": "e11",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutation check: each new condition was broken once and a test failed. Survivors (a non-kubectl program, the service/ spelling, Prefect ready with no forward) got tests first; compile-only results were redone in compiling forms. Sources restored.",
+      "scope": "Same host, port_forward, access and frontend tests",
+      "evidence": [
+        "test:Rust mutations of the readiness line, drains, limit, the lock in open, start and stop, the alive and answer checks, recorded context and namespace, exit, parser, reaper and status conditions, access mapping",
+        "test:frontend mutations of link, notice, label, credential, stop, unlock, badge, dock and refresh conditions"
+      ]
+    },
+    {
+      "id": "e14",
+      "type": "completion_claim",
+      "summary": "Stand-in tests show the three High findings and the other points handled. Not verified: the running Tauri app and UI, a real kubectl port-forward or cluster, make forward against the app, a real app exit. Limits: a kubeconfig context repointed to another server is not detected; a crash leaves forwards, shown and judged by their command line.",
+      "evidence": [
+        "e10",
+        "e11"
+      ]
+    },
+    {
       "id": "e7",
       "type": "task_outcome",
-      "summary": "Fixed #387 on branch fix/kagent-ui-context; app-level runtime check remains.",
+      "summary": "Review findings of #387 fixed on branch fix/kagent-ui-context; app-level runtime check and re-review remain.",
       "state": "A"
     }
   ]

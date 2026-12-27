@@ -112,7 +112,7 @@ globalThis.invoke = async (command, args) => {
     return saved;
   }
   if (command === 'save_deploy_target') return (saved = args.target);
-  if (command === 'get_stale_forwards') return [];
+  if (command === 'get_forwards') return [];
   if (command === 'get_host_ports') {
     if (!ports) throw new Error('unknown');
     return ports;

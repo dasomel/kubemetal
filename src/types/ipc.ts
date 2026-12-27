@@ -367,16 +367,20 @@ export interface CredentialItem {
   value: string;
 }
 
-/** A live dashboard forward that goes elsewhere than the saved deploy target (#387). */
-export interface StaleForward {
+/** Where a forwarded service leads, compared with the saved deploy target (#387). */
+export interface ForwardStatus {
   service: string;
-  target: string;
+  state: 'saved' | 'other_target' | 'unknown';
+  port: number;
+  target: string | null;
+  /** Started by this app session, so stopping forwarding ends it. */
+  tracked: boolean;
 }
 
 export interface ServiceAccess {
   service: string;
   url: string;
-  health: 'ok' | 'unreachable' | 'other_target';
+  health: 'ok' | 'unreachable' | 'other_target' | 'unknown_target';
   credential_hint: string | null;
   credentials: CredentialItem[];
 }

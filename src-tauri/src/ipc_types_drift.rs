@@ -78,7 +78,7 @@ fn rust_types() -> specta::Types {
         .register::<modelhub::DownloadStatus>()
         .register::<modelhub::HfModel>()
         .register::<modelhub::LocalModel>()
-        .register::<port_forward::StaleForward>()
+        .register::<port_forward::status::ForwardStatus>()
         .register::<modelhub::RegisteredModel>()
         .register::<prefect::EvalMetric>()
         .register::<prefect::FlowRunInfo>()

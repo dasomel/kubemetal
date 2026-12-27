@@ -5,13 +5,14 @@ import { useDeployTarget } from '../../hooks/useDeployTarget';
 import { useHostPorts } from '../../hooks/useHostPorts';
 import { usePrefect } from '../../hooks/usePrefect';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
-import { useStaleForwards } from '../../hooks/useStaleForwards';
+import { forwardsChanged, useForwards } from '../../hooks/useForwards';
 import { useTranslation } from '../../i18n/i18nContext';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
 import { dashboardEndpoints } from '../../lib/dashboardEndpoints';
 import { isExternalTarget } from '../../lib/deployTargetScope';
+import { canStopForwards } from '../../lib/forwards';
 import { openEndpoint } from '../../lib/openEndpoint';
-import { StaleForwardNotice } from '../common/StaleForwardNotice';
+import { ForwardNotice } from '../common/ForwardNotice';
 import type { OperationSummary } from '../../types/ipc';
 
 export const ProvisionPanel: React.FC = () => {
@@ -38,8 +39,11 @@ export const ProvisionPanel: React.FC = () => {
 
   // 카드의 포트도 링크와 같은 시점에 다시 읽는다(#376).
   const { ports, refresh: refreshPorts } = useHostPorts();
-  const { stale, refresh: refreshStale } = useStaleForwards();
-  const refreshEndpoints = () => Promise.all([refreshServices(), refreshPorts(), refreshStale()]);
+  const { forwards } = useForwards();
+  const refreshEndpoints = async () => {
+    await Promise.all([refreshServices(), refreshPorts()]);
+    forwardsChanged();
+  };
   const portLabel = (...keys: string[]) =>
     keys.every((key) => ports[key])
       ? t('provision.port', { port: keys.map((key) => ports[key]).join('/') })
@@ -73,7 +77,12 @@ export const ProvisionPanel: React.FC = () => {
   // 파이프라인 탭이 아닌 대시보드 카드이므로 5초 폴링 없이 마운트(탭 진입) 시 1회만 조회한다.
   const { status: prefectStatus } = usePrefect(false);
   const prefectReady = prefectStatus?.server_ready ?? false;
-  const prefectStale = stale.some((forward) => forward.service === 'prefect');
+  const prefectForward = forwards.find((forward) => forward.service === 'prefect');
+  const prefectElsewhere = prefectForward && prefectForward.state !== 'saved'
+    ? t(prefectForward.state === 'unknown' ? 'forward.unknownTarget' : 'forward.otherTarget')
+    : null;
+  // A probe of the default port says nothing about the saved target without a forward to it.
+  const prefectUp = prefectReady && prefectForward?.state === 'saved';
 
   const handleProvision = async () => {
     setConfirmingProvision(true);
@@ -166,8 +175,8 @@ export const ProvisionPanel: React.FC = () => {
             <div className="text-caption text-inkFaint mt-0.5">{portLabel('prefect')}</div>
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
-            <span className={`w-2 h-2 rounded-full ${prefectStale ? 'bg-warning' : prefectReady ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{prefectStale ? t('forward.previousTarget') : prefectReady ? t('provision.prefectReady') : t('provision.prefectNotReady')}</span>
+            <span className={`w-2 h-2 rounded-full ${prefectElsewhere ? 'bg-warning' : prefectUp ? 'bg-success' : 'bg-inkFaint'}`} />
+            <span>{prefectElsewhere ?? (prefectUp ? t('provision.prefectReady') : t('provision.prefectNotReady'))}</span>
           </div>
         </div>
       </div>
@@ -206,16 +215,16 @@ export const ProvisionPanel: React.FC = () => {
 
         <button
           onClick={() => void stopPortForward().then(refreshEndpoints)}
-          disabled={loading || (!clusterUsable && stale.length === 0)}
+          disabled={loading || (!clusterUsable && !canStopForwards(forwards))}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-inkMuted text-bodyStrong rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
           {t('provision.stopForwardingBtn')}
         </button>
       </div>
 
-      {stale.length > 0 && (
-        <div className="mb-4">
-          <StaleForwardNotice stale={stale} />
+      {forwards.length > 0 && (
+        <div className="mb-4 empty:hidden">
+          <ForwardNotice forwards={forwards} />
         </div>
       )}
 
@@ -247,8 +256,10 @@ export const ProvisionPanel: React.FC = () => {
                   className="px-3 py-1.5 rounded-md bg-surfaceRaised hover:brightness-95 text-primary flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   {svc.service} ({svc.url})
-                  {svc.health === 'other_target' && (
-                    <span className="text-warning">{t('forward.previousTarget')}</span>
+                  {(svc.health === 'other_target' || svc.health === 'unknown_target') && (
+                    <span className="text-warning">
+                      {t(svc.health === 'other_target' ? 'forward.otherTarget' : 'forward.unknownTarget')}
+                    </span>
                   )}
                   <ArrowUpRight className="w-3 h-3" />
                 </button>
@@ -257,7 +268,7 @@ export const ProvisionPanel: React.FC = () => {
                   key={svc.service}
                   className="px-3 py-1.5 rounded-md bg-surfaceRaised text-inkFaint"
                 >
-                  {svc.service} — {t('provision.endpointInactive')}
+                  {svc.service} — {t(svc.health === 'unknown_target' ? 'forward.unknownTarget' : 'provision.endpointInactive')}
                 </span>
               ),
             )

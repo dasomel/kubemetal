@@ -4,7 +4,8 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::commands::mlx::MlxState;
-use crate::commands::port_forward::{stale_forwards, PortForwardState, StaleForward};
+use crate::commands::port_forward::status::{get_forwards, ForwardStatus};
+use crate::commands::port_forward::PortForwardState;
 use crate::services::ports;
 use crate::services::process::external_command;
 
@@ -20,7 +21,7 @@ pub struct CredentialItem {
 pub struct ServiceAccess {
     pub service: String,
     pub url: String,
-    pub health: String, // "ok" | "unreachable" | "other_target"
+    pub health: String, // "ok" | "unreachable" | "other_target" | "unknown_target"
     pub credential_hint: Option<String>,
     pub credentials: Vec<CredentialItem>,
 }
@@ -105,7 +106,10 @@ pub(crate) async fn probe_serving_health(base_url: &str) -> Result<String, Strin
 /// `scripts/k8s/seaweedfs-s3-credentials.yaml`로 프로비저닝됨)에서 조회한다.
 /// `kubectl get secret -o json`의 `data` 필드는 K8s가 항상 base64 인코딩해 반환하므로
 /// (매니페스트가 `stringData`를 쓰더라도) 여기서 디코드가 필요하다.
-pub(crate) async fn fetch_seaweedfs_credentials() -> (Vec<CredentialItem>, Option<String>) {
+pub(crate) async fn fetch_seaweedfs_credentials(
+    context: &str,
+    namespace: &str,
+) -> (Vec<CredentialItem>, Option<String>) {
     let mut cmd = match external_command("kubectl") {
         Ok(c) => c,
         Err(e) => {
@@ -115,16 +119,15 @@ pub(crate) async fn fetch_seaweedfs_credentials() -> (Vec<CredentialItem>, Optio
             )
         }
     };
-    let (context, namespace) = crate::services::deploy_target::active_context();
     let output = match cmd
         .args([
             "--context",
-            &context,
+            context,
             "get",
             "secret",
             "seaweedfs-s3-credentials",
             "-n",
-            &namespace,
+            namespace,
             "-o",
             "json",
         ])
@@ -189,7 +192,8 @@ pub(crate) async fn fetch_seaweedfs_credentials() -> (Vec<CredentialItem>, Optio
 /// DVC push가 동작한다(D13/D21). CLI 인자 대신 호출부가 env var로 자식 프로세스에 주입한다
 /// (`ps`로 프로세스 인자가 노출되는 경로를 피하기 위함).
 pub(crate) async fn resolve_s3_credentials() -> (String, String) {
-    let (creds, _) = fetch_seaweedfs_credentials().await;
+    let (context, namespace) = crate::services::deploy_target::active_context();
+    let (creds, _) = fetch_seaweedfs_credentials(&context, &namespace).await;
     let mut access_key = "kubemetal".to_string();
     let mut secret_key = "kubemetal-local".to_string();
     for c in creds {
@@ -202,37 +206,57 @@ pub(crate) async fn resolve_s3_credentials() -> (String, String) {
     (access_key, secret_key)
 }
 
-/// #387: a forward to another target keeps its URL, but is not reported as this target's: its
-/// health is not `ok`, and the saved target's S3 credentials are not shown beside it.
-fn mark_other_target(services: &mut [ServiceAccess], stale: &[StaleForward]) {
-    for service in services {
-        let key = match service.service.as_str() {
-            "MLflow" => "mlflow",
-            "SeaweedFS S3 API" => "seaweedfs-s3",
-            "SeaweedFS Filer UI" => "seaweedfs-filer",
-            _ => continue,
-        };
-        if stale.iter().any(|f| f.service == key) {
-            service.health = "other_target".into();
-            if key == "seaweedfs-s3" {
-                service.credentials.clear();
-                service.credential_hint = None;
-            }
-        }
+/// #387: what is shown for a forwarded service. `answers` is whether its port gave a healthy
+/// response; without a forward to the saved target behind it that proves nothing, and the
+/// saved target's credentials are not shown beside it.
+fn forwarded(
+    name: &str,
+    forward: Option<&ForwardStatus>,
+    answers: bool,
+    hint: Option<String>,
+    credentials: Vec<CredentialItem>,
+) -> ServiceAccess {
+    let saved = forward.is_some_and(|f| f.state == "saved");
+    let health = match forward.map(|f| f.state.as_str()) {
+        Some("saved") if answers => "ok",
+        Some("saved") => "unreachable",
+        Some("other_target") => "other_target",
+        Some(_) => "unknown_target",
+        None if answers => "unknown_target",
+        None => "unreachable",
+    };
+    ServiceAccess {
+        service: name.into(),
+        url: forward.map(|f| local(f.port)).unwrap_or_default(),
+        health: health.into(),
+        credential_hint: hint.filter(|_| saved),
+        credentials: if saved { credentials } else { Vec::new() },
     }
+}
+
+fn local(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
 }
 
 #[tauri::command]
 pub async fn get_service_access(
+    app: tauri::AppHandle,
     state: State<'_, MlxState>,
     forwards: State<'_, PortForwardState>,
 ) -> Result<Vec<ServiceAccess>, String> {
-    // 포워딩이 실제로 잡은 호스트 포트를 따른다 — D1 포트가 점유돼 대체 포트로 밀렸을 수
-    // 있고, 그때 여기가 옛 숫자를 보면 화면의 링크와 헬스가 통째로 엉뚱한 곳을 가리킨다.
-    // 포워딩 전이면 D1 우선값이 나오므로 기존 동작은 그대로다.
-    let mlflow_url = ports::local_url("mlflow");
-    let s3_url = ports::local_url("seaweedfs-s3");
-    let filer_url = ports::local_url("seaweedfs-filer");
+    // The forwards and the credentials are judged against one reading of the saved target.
+    let target = crate::commands::deploy_target::load_deploy_target(&app)?;
+    let forwards = get_forwards(app, forwards).await?;
+    let find = |key: &str| forwards.iter().find(|f| f.service == key);
+    // 포워드가 있으면 그것이 실제로 잡은 포트를, 없으면 D1 우선 포트를 확인한다.
+    let probed = |key: &str| {
+        find(key)
+            .map(|f| local(f.port))
+            .unwrap_or_else(|| ports::local_url(key))
+    };
+    let mlflow_url = probed("mlflow");
+    let s3_url = probed("seaweedfs-s3");
+    let filer_url = probed("seaweedfs-filer");
 
     // Model Serving 포트는 고정값이 아니라 실제 기동된 서빙 프로세스의 포트를 따른다
     // (사용자가 서빙 시작 시 임의의 빈 포트를 지정할 수 있으므로).
@@ -245,7 +269,7 @@ pub async fn get_service_access(
         check_health(&mlflow_url),
         check_health(&s3_url),
         check_health(&filer_url),
-        fetch_seaweedfs_credentials(),
+        fetch_seaweedfs_credentials(&target.context, &target.namespace),
     );
 
     let (serving_url, serving_health, serving_hint) = match serving_port {
@@ -265,28 +289,29 @@ pub async fn get_service_access(
         ),
     };
 
-    let mut services = vec![
-        ServiceAccess {
-            service: "MLflow".into(),
-            url: mlflow_url,
-            health: mlflow_health,
-            credential_hint: Some("No authentication required.".into()),
-            credentials: Vec::new(),
-        },
-        ServiceAccess {
-            service: "SeaweedFS S3 API".into(),
-            url: s3_url,
-            health: s3_health,
-            credential_hint: s3_hint,
-            credentials: s3_credentials,
-        },
-        ServiceAccess {
-            service: "SeaweedFS Filer UI".into(),
-            url: filer_url,
-            health: filer_health,
-            credential_hint: Some("No authentication required.".into()),
-            credentials: Vec::new(),
-        },
+    let open = Some("No authentication required.".to_string());
+    Ok(vec![
+        forwarded(
+            "MLflow",
+            find("mlflow"),
+            mlflow_health == "ok",
+            open.clone(),
+            Vec::new(),
+        ),
+        forwarded(
+            "SeaweedFS S3 API",
+            find("seaweedfs-s3"),
+            s3_health == "ok",
+            s3_hint,
+            s3_credentials,
+        ),
+        forwarded(
+            "SeaweedFS Filer UI",
+            find("seaweedfs-filer"),
+            filer_health == "ok",
+            open,
+            Vec::new(),
+        ),
         ServiceAccess {
             service: "Model Serving".into(),
             url: serving_url,
@@ -294,13 +319,7 @@ pub async fn get_service_access(
             credential_hint: serving_hint,
             credentials: Vec::new(),
         },
-    ];
-    let (context, namespace) = crate::services::deploy_target::active_context();
-    mark_other_target(
-        &mut services,
-        &stale_forwards(&forwards, &context, &namespace)?,
-    );
-    Ok(services)
+    ])
 }
 
 #[cfg(test)]
@@ -308,36 +327,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_forward_elsewhere_is_not_ok_and_hides_the_saved_targets_credentials() {
-        let access = |name: &str| ServiceAccess {
-            service: name.into(),
-            url: "http://127.0.0.1:1".into(),
-            health: "ok".into(),
-            credential_hint: Some("hint".into()),
-            credentials: vec![CredentialItem {
+    fn only_a_forward_to_the_saved_target_is_ok_and_carries_its_credentials() {
+        let creds = || {
+            vec![CredentialItem {
                 key: "access-key-id".into(),
                 value: "v".into(),
-            }],
+            }]
         };
-        let mut services = [
-            access("MLflow"),
-            access("SeaweedFS S3 API"),
-            access("SeaweedFS Filer UI"),
-            access("Model Serving"),
-        ];
-        let stale = ["mlflow", "seaweedfs-s3"].map(|key| StaleForward {
-            service: key.into(),
-            target: "a".into(),
-        });
+        let forward = |state: &str| ForwardStatus {
+            service: "seaweedfs-s3".into(),
+            state: state.into(),
+            port: 8334,
+            target: None,
+            tracked: false,
+        };
+        let shown = |state: Option<&str>, answers| {
+            let forward = state.map(forward);
+            let got = forwarded("S3", forward.as_ref(), answers, Some("h".into()), creds());
+            let paired = !got.credentials.is_empty() && got.credential_hint.is_some();
+            let none = got.credentials.is_empty() && got.credential_hint.is_none();
+            assert!(paired || none);
+            (got.health, got.url, paired)
+        };
+        let url = "http://127.0.0.1:8334".to_string();
+        let expect = |health: &str, url: &str, paired| (health.to_string(), url.into(), paired);
 
-        mark_other_target(&mut services, &stale);
-
-        let health: Vec<&str> = services.iter().map(|s| s.health.as_str()).collect();
-        assert_eq!(health, ["other_target", "other_target", "ok", "ok"]);
-        assert!(services[1].credentials.is_empty() && services[1].credential_hint.is_none());
-        assert!(!services[2].credentials.is_empty());
-        assert!(services.iter().all(|s| !s.url.is_empty()));
+        assert_eq!(shown(Some("saved"), true), expect("ok", &url, true));
+        assert_eq!(
+            shown(Some("saved"), false),
+            expect("unreachable", &url, true)
+        );
+        assert_eq!(
+            shown(Some("other_target"), true),
+            expect("other_target", &url, false)
+        );
+        assert_eq!(
+            shown(Some("unknown"), true),
+            expect("unknown_target", &url, false)
+        );
+        // Something answers on the default port and no forward is known to be it.
+        assert_eq!(shown(None, true), expect("unknown_target", "", false));
+        assert_eq!(shown(None, false), expect("unreachable", "", false));
     }
+
     /// SeaweedFS S3 플레이스홀더 자격증명은 **네 곳**에 같은 값으로 존재한다:
     /// 매니페스트(`seaweedfs-s3-credentials.yaml`), Rust 폴백(`resolve_s3_credentials`),
     /// 그리고 파이썬 두 곳(`ingest_host.py`·`rag_host.py`의 env 기본값).

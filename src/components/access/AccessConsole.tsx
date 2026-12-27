@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Archive, Database, HardDrive, Rocket, ArrowUpRight, Eye, EyeOff, RefreshCw, Bot } from 'lucide-react';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
-import { useStaleForwards } from '../../hooks/useStaleForwards';
-import { StaleForwardNotice } from '../common/StaleForwardNotice';
+import { useForwards } from '../../hooks/useForwards';
+import { ForwardNotice } from '../common/ForwardNotice';
 import type { ServiceAccess, CredentialItem } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
 import { openEndpoint } from '../../lib/openEndpoint';
@@ -56,7 +56,12 @@ const ServiceCard: React.FC<{ service: ServiceAccess }> = ({ service }) => {
   const { t } = useTranslation();
   const Icon = SERVICE_ICON[service.service] ?? Database;
   const isOk = service.health === 'ok';
-  const isOtherTarget = service.health === 'other_target';
+  // Not this target's service, or nobody can tell whose: neither up nor down (#387).
+  const elsewhere = service.health === 'other_target'
+    ? t('access.statusOtherTarget')
+    : service.health === 'unknown_target'
+      ? t('access.statusUnknownTarget')
+      : null;
   const isServing = service.service === 'Model Serving';
   // Model Serving의 url은 OpenAI 호환 base URL(.../v1)이다 — 루트엔 라우트가 없어
   // 그대로 열면 빈 화면만 보이므로, 표시 텍스트는 base URL을 유지하되 클릭 시에는
@@ -71,8 +76,8 @@ const ServiceCard: React.FC<{ service: ServiceAccess }> = ({ service }) => {
       </div>
 
       <div className="flex items-center gap-1.5 text-caption text-inkMuted mb-2">
-        <span className={`w-2 h-2 rounded-full shrink-0 ${isOk ? 'bg-success' : isOtherTarget ? 'bg-warning' : 'bg-danger'}`} />
-        <span>{isOk ? t('access.statusOk') : isOtherTarget ? t('access.statusOtherTarget') : t('access.statusUnreachable')}</span>
+        <span className={`w-2 h-2 rounded-full shrink-0 ${isOk ? 'bg-success' : elsewhere ? 'bg-warning' : 'bg-danger'}`} />
+        <span>{isOk ? t('access.statusOk') : elsewhere ?? t('access.statusUnreachable')}</span>
         {service.url && <span className="text-inkFaint truncate">· {service.url}</span>}
       </div>
 
@@ -80,7 +85,7 @@ const ServiceCard: React.FC<{ service: ServiceAccess }> = ({ service }) => {
         <div className="text-caption text-inkFaint mb-2">{service.credential_hint}</div>
       )}
 
-      {isOtherTarget && service.service === 'SeaweedFS S3 API' && (
+      {elsewhere && service.service === 'SeaweedFS S3 API' && (
         <div className="text-caption text-inkFaint mb-2">{t('access.credentialsHidden')}</div>
       )}
 
@@ -109,7 +114,7 @@ const ServiceCard: React.FC<{ service: ServiceAccess }> = ({ service }) => {
         </div>
       )}
 
-      {!isOk && !isOtherTarget && FORWARDING_SERVICES.has(service.service) && (
+      {!isOk && !elsewhere && FORWARDING_SERVICES.has(service.service) && (
         <div className="text-caption text-inkFaint mt-2 pt-2 border-t border-hairline/8">
           {t('access.startForwardingNotice')}
         </div>
@@ -121,7 +126,7 @@ const ServiceCard: React.FC<{ service: ServiceAccess }> = ({ service }) => {
 export const AccessConsole: React.FC = () => {
   const { t } = useTranslation();
   const { services, loading, error, loaded, refresh } = useServiceAccess();
-  const { stale, refresh: refreshStale } = useStaleForwards();
+  const { forwards, refresh: refreshForwards } = useForwards();
 
   useEffect(() => {
     refresh();
@@ -139,7 +144,7 @@ export const AccessConsole: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => void Promise.all([refresh(), refreshStale()])}
+          onClick={() => void Promise.all([refresh(), refreshForwards()])}
           disabled={loading}
           className="shrink-0 px-3 py-1.5 rounded-md bg-surfaceRaised hover:brightness-95 disabled:opacity-50 text-caption text-inkMuted flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
@@ -148,7 +153,7 @@ export const AccessConsole: React.FC = () => {
         </button>
       </div>
 
-      <StaleForwardNotice stale={stale} />
+      <ForwardNotice forwards={forwards} />
 
       {error && (
         <div className="rounded-xl bg-surface p-4 shadow-panel text-caption text-danger">

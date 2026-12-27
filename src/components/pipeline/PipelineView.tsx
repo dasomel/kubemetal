@@ -3,9 +3,9 @@ import { ACTIVE_TRAINING_STATUSES } from '../../lib/trainingStatus';
 import { ChevronDown, ChevronRight, Server, Database, Cpu, Archive, Rocket, FlaskConical, ArrowUpRight, Bot } from 'lucide-react';
 import { useColima } from '../../hooks/useColima';
 import { useExternalTarget } from '../../hooks/useDeployTarget';
-import { useHostPorts } from '../../hooks/useHostPorts';
-import { useStaleForwards } from '../../hooks/useStaleForwards';
-import { StaleForwardNotice } from '../common/StaleForwardNotice';
+import { useForwards } from '../../hooks/useForwards';
+import { ForwardNotice } from '../common/ForwardNotice';
+import { savedForwardUrl } from '../../lib/forwards';
 import { useModelHub } from '../../hooks/useModelHub';
 import { useMlx } from '../../hooks/useMlx';
 import { useRegisteredModels } from '../../hooks/useRegisteredModels';
@@ -85,11 +85,10 @@ const bytesToHuman = (bytes: number): string => {
 export const PipelineView: React.FC = () => {
   const { status: cluster } = useColima();
   const externalTarget = useExternalTarget();
-  // 링크 URL은 백엔드가 배정한 실제 호스트 포트에서 온다(D1 개정).
-  const { urlFor } = useHostPorts();
-  const { stale } = useStaleForwards();
-  // The kagent Ops tab opens the UI of a named cluster; this link could not say which (#387).
-  const kagentUiStale = stale.some((forward) => forward.service === 'kagent-ui');
+  const { forwards } = useForwards();
+  // #387: a link exists only when a forward to the saved target serves it.
+  const mlflowUrl = savedForwardUrl(forwards, 'mlflow');
+  const kagentUrl = savedForwardUrl(forwards, 'kagent-ui');
   const { localModels, downloads } = useModelHub();
   const { mlxStatus } = useMlx();
   const registered = useRegisteredModels();
@@ -312,7 +311,7 @@ export const PipelineView: React.FC = () => {
             .slice(0, 3)
             .map((m) => `${m.task} · ${m.metric} ${m.value.toFixed(3)}`)
             .join(' / '),
-          link: { label: 'MLflow UI', url: urlFor('mlflow') },
+          link: mlflowUrl ? { label: 'MLflow UI', url: mlflowUrl } : undefined,
         }
       : {
           key: 'eval',
@@ -333,7 +332,7 @@ export const PipelineView: React.FC = () => {
         dot: 'inkFaint',
         statusText: t('pipeline.kagentCheckTab'),
         hint: t('pipeline.kagentHint'),
-        link: kagentUiStale ? undefined : { label: 'kagent UI', url: urlFor('kagent-ui') },
+        link: kagentUrl ? { label: 'kagent UI', url: kagentUrl } : undefined,
       }
     : {
         key: 'kagent',
@@ -357,7 +356,7 @@ export const PipelineView: React.FC = () => {
         </p>
       </div>
 
-      <StaleForwardNotice stale={stale} />
+      <ForwardNotice forwards={forwards} />
 
       <OrchestrationCard />
 
