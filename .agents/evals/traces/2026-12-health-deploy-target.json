@@ -1,0 +1,85 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-health-deploy-target",
+  "task": "Fix #379: the health summary follows the saved deploy target and names the action for a missing context (D63)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "src-tauri/src/commands/health.rs",
+      "src-tauri/src/services/health_classification.rs",
+      "src/components/dashboard/HealthSummaryPanel.tsx",
+      "src/components/dashboard/healthSummaryState.ts",
+      "src/hooks/useDeployTarget.ts",
+      "src/i18n/translations.ts",
+      "tests/frontend/health-deploy-target.test.mjs",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-health-deploy-target.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #379: refetch after a saved target, a target_context_missing cause decided by the kubeconfig context list, translations, D63 and docs. The saved target is never changed; the L2 banner, pipeline display and kagent namespace text (#376) are not touched. No app start, no cluster call, no change to the owner's kubeconfig or ~/.kubemetal."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "The new tests failed before the change. The backend tests ran against a seam that lists nothing.",
+      "evidence": [
+        "test:pnpm test:frontend before the fix: 165 passed, 5 failed",
+        "test:cargo test --locked --lib -- health before the fix: 34 passed, 4 failed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "The health panel subscribes to the existing save notification, marks the snapshot stale and fetches again; request ids already fence late replies. A stale error card drops its cause label and danger colour. A failed external probe lists the contexts once and reports target_context_missing only when the list was read without the target's context."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the final code as separate commands, test_simulated_gpu.sh in the foreground in its own call. A combined background script for them was denied by the permission system and not retried.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 903 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 170 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutation check: each new condition was broken once, a test failed, and the source was restored.",
+      "scope": "Frontend suite and the health Rust tests",
+      "evidence": [
+        "test:9 frontend mutations (subscription, unsubscribe, outdated flag, stale rule, reset on success, request fence, stale cause label, stale danger colour, notify on failed save): each failed a test",
+        "test:8 backend and translation mutations (list on success, unreadable list, inverted membership, Colima probe, classifier off, classifier always, ko key, en key): each failed a test"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "In unit and stubbed-IPC tests the panel refetches after a save and a missing context gets its own cause. Not verified: the running Tauri app and its UI, a real kubectl probe of a missing context.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #379 on branch fix/health-deploy-target; app-level runtime check remains.",
+      "state": "A"
+    }
+  ]
+}

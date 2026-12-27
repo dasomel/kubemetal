@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useTranslation } from '../../i18n/i18nContext';
 import { useSupportBundle } from '../../hooks/useSupportBundle';
+import { onDeployTargetSaved } from '../../hooks/useDeployTarget';
 import { HealthCorrelation } from './HealthCorrelation';
 import type { ComponentHealth, HealthState } from '../../types/ipc';
 import {
@@ -26,7 +27,9 @@ export const HealthSummaryPanel: React.FC = () => {
     const controller = createHealthSummaryController(defaultHealthSummarySource, setState);
     controllerRef.current = controller;
     void controller.fetch();
+    const unsubscribe = onDeployTargetSaved(() => void controller.targetSaved());
     return () => {
+      unsubscribe();
       controller.dispose();
     };
   }, []);
@@ -279,8 +282,8 @@ const HealthComponent: React.FC<{
         {!stale && <StatusBadge status={health.status} />}
       </div>
       {error ? (
-        <div className={`text-caption ${health.status === 'failed' ? 'text-danger' : visuals.causeClass}`}>
-          <p className="font-medium">{causeLabel ?? t('health.probeFailed')}</p>
+        <div className={`text-caption ${!stale && health.status === 'failed' ? 'text-danger' : visuals.causeClass}`}>
+          {!stale && <p className="font-medium">{causeLabel ?? t('health.probeFailed')}</p>}
           <p className="mt-1 break-words">{error}</p>
         </div>
       ) : (

@@ -335,6 +335,13 @@ pub fn classify_deploy_target(target: DeployTargetObservation<'_>) -> Option<Com
             "probe_failed",
             Some(err.to_string()),
         )),
+        DeployTargetObservation::External(dt) if dt.context_missing => {
+            Some(ComponentHealth::with_cause(
+                HealthState::Failed,
+                "target_context_missing",
+                dt.kagent_error.clone(),
+            ))
+        }
         DeployTargetObservation::External(dt) => Some(classify_kagent(
             dt.kagent.as_ref(),
             dt.kagent_error.as_deref(),
@@ -421,6 +428,7 @@ mod tests {
 
     const ALL_CAUSE_CODES: &[&str] = &[
         "probe_failed",
+        "target_context_missing",
         "all_probes_failed",
         "colima_stopped",
         "kubernetes_inactive",
@@ -754,6 +762,26 @@ mod tests {
     }
 
     #[test]
+    fn a_target_whose_context_is_gone_has_its_own_cause_and_keeps_the_error() {
+        let mut target = DeployTargetHealth {
+            context: "gone".to_string(),
+            integration_level: IntegrationLevel::AgentOnly,
+            kagent: None,
+            kagent_error: Some("raw kubectl error".to_string()),
+            context_missing: true,
+        };
+        let h = classify_deploy_target(DeployTargetObservation::External(&target)).unwrap();
+        assert_eq!(h.status, HealthState::Failed);
+        assert_eq!(h.cause_code.as_deref(), Some("target_context_missing"));
+        assert_eq!(h.cause_detail.as_deref(), Some("raw kubectl error"));
+
+        target.context_missing = false;
+        let h = classify_deploy_target(DeployTargetObservation::External(&target)).unwrap();
+        assert_eq!(h.cause_code.as_deref(), Some("probe_failed"));
+        assert_eq!(h.cause_detail.as_deref(), Some("raw kubectl error"));
+    }
+
+    #[test]
     fn overall_priority_matrix_opt_in_kagent_and_unobserved_unknown() {
         // Nothing observed -> overall_detail is Unknown (with all_probes_failed when errors exist).
         let (overall, comps) = classify_system_health(
@@ -799,6 +827,7 @@ mod tests {
             integration_level: IntegrationLevel::FullStack,
             kagent: Some(external_kagent),
             kagent_error: None,
+            context_missing: false,
         };
         let (overall, comps) = classify_system_health(
             Some(&colima),

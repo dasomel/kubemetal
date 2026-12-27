@@ -5,9 +5,11 @@
 //! 가리지 않는다 — 실패한 필드는 `None` + 에러 메시지로 남기고, 전체 커맨드는 계속 성공을
 //! 반환한다(`Err`로 통째로 실패시키지 않는다).
 
+use std::future::Future;
+
 use serde::Serialize;
 
-use crate::commands::colima::{get_cluster_status, ClusterStatus};
+use crate::commands::colima::{get_cluster_status, list_kubeconfig_contexts, ClusterStatus};
 use crate::commands::deploy_target::load_deploy_target;
 use crate::commands::guardrails::{get_guardrail_status, GuardrailStatus};
 use crate::commands::kagent::{get_kagent_diagnostics, KagentDiagnosticReport};
@@ -54,6 +56,31 @@ pub struct DeployTargetHealth {
     /// 그 컨텍스트로 돌린 `get_kagent_diagnostics` 결과. 실패하면 `None` + `kagent_error`.
     pub kagent: Option<KagentDiagnosticReport>,
     pub kagent_error: Option<String>,
+    /// 프로브가 실패했고, 읽어낸 kubeconfig 컨텍스트 목록에 `context`가 없었다(#379).
+    /// 분류(D63 `target_context_missing`)에만 쓰므로 직렬화하지 않는다.
+    #[serde(skip)]
+    pub context_missing: bool,
+}
+
+/// 외부 대상 프로브. 실패했을 때만 컨텍스트 목록을 읽어 `context`가 없는지 확인한다.
+/// 판정은 목록으로만 하고 에러 문구는 보지 않는다. 목록을 못 읽으면 "없다"고 하지
+/// 않는다(D22). colima 대상(`None`)은 아무것도 호출하지 않는다.
+async fn probe_external_target<T, P, L>(
+    context: Option<String>,
+    probe: impl FnOnce(String) -> P,
+    list_contexts: impl FnOnce() -> L,
+) -> Option<(Result<T, String>, bool)>
+where
+    P: Future<Output = Result<T, String>>,
+    L: Future<Output = Result<Vec<String>, String>>,
+{
+    let context = context?;
+    let result = probe(context.clone()).await;
+    let context_missing = result.is_err()
+        && list_contexts()
+            .await
+            .is_ok_and(|names| !names.contains(&context));
+    Some((result, context_missing))
 }
 
 #[tauri::command]
@@ -86,12 +113,11 @@ pub async fn get_system_health_summary(
         get_cluster_status(),
         get_guardrail_status(app.clone()),
         get_kagent_diagnostics(None),
-        async move {
-            match external_context {
-                Some(context) => Some(get_kagent_diagnostics(Some(context)).await),
-                None => None,
-            }
-        },
+        probe_external_target(
+            external_context,
+            |context| get_kagent_diagnostics(Some(context)),
+            list_kubeconfig_contexts,
+        ),
     );
 
     let (colima, colima_error) = split_result(colima_result);
@@ -101,7 +127,7 @@ pub async fn get_system_health_summary(
     let (deploy_target, deploy_target_error) = match (target_result, external, target_kagent_result)
     {
         (Err(e), _, _) => (None, Some(e)),
-        (Ok(_), Some((context, integration_level)), Some(result)) => {
+        (Ok(_), Some((context, integration_level)), Some((result, context_missing))) => {
             let (kagent, kagent_error) = split_result(result);
             (
                 Some(DeployTargetHealth {
@@ -109,6 +135,7 @@ pub async fn get_system_health_summary(
                     integration_level,
                     kagent,
                     kagent_error,
+                    context_missing,
                 }),
                 None,
             )
@@ -490,6 +517,7 @@ mod tests {
                 k
             }),
             kagent_error,
+            context_missing: false,
         }
     }
 
@@ -754,5 +782,89 @@ mod tests {
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains("RESULT: OK"));
         assert!(stdout.contains("health snapshot: linked"));
+    }
+
+    /// 프로브 결과와 목록 결과를 주고, 목록 호출 횟수와 "컨텍스트 없음" 판정을 돌려받는다.
+    async fn probe_with(
+        probe: Result<(), &str>,
+        list: Result<&[&str], &str>,
+    ) -> (bool, usize, Option<String>) {
+        let listed = std::cell::Cell::new(0);
+        let (result, missing) = probe_external_target(
+            Some("narwhal".to_string()),
+            |context| async move {
+                assert_eq!(context, "narwhal");
+                probe.map_err(str::to_string)
+            },
+            || {
+                listed.set(listed.get() + 1);
+                async move {
+                    list.map(|names| names.iter().map(ToString::to_string).collect())
+                        .map_err(str::to_string)
+                }
+            },
+        )
+        .await
+        .expect("an external target is probed");
+        (missing, listed.get(), result.err())
+    }
+
+    #[tokio::test]
+    async fn a_failed_probe_of_a_context_not_in_the_list_is_context_missing() {
+        for list in [&["colima-kubemetal", "narwhal-2"][..], &[]] {
+            assert_eq!(
+                probe_with(Err("boom"), Ok(list)).await,
+                (true, 1, Some("boom".to_string()))
+            );
+        }
+    }
+
+    /// 인증·연결 거부·시간 초과, 그리고 "context 없음"처럼 읽히는 문구까지 — 목록에
+    /// 컨텍스트가 있으면 문구와 무관하게 조회 실패다.
+    #[tokio::test]
+    async fn a_failed_probe_of_a_listed_context_stays_a_probe_failure() {
+        for error in [
+            "error: You must be logged in to the server",
+            "The connection to the server 127.0.0.1:6443 was refused",
+            "Unable to connect to the server: context deadline exceeded",
+            "error: context \"narwhal\" does not exist",
+        ] {
+            assert_eq!(
+                probe_with(Err(error), Ok(&["narwhal"])).await,
+                (false, 1, Some(error.to_string()))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_context_list_does_not_claim_the_context_is_gone() {
+        assert_eq!(
+            probe_with(Err("boom"), Err("kubectl config get-contexts failed")).await,
+            (false, 1, Some("boom".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_successful_probe_does_not_list_contexts() {
+        assert_eq!(probe_with(Ok(()), Ok(&[])).await, (false, 0, None));
+    }
+
+    #[tokio::test]
+    async fn a_colima_target_neither_probes_nor_lists() {
+        let calls = std::cell::Cell::new(0);
+        let outcome = probe_external_target(
+            None,
+            |_| {
+                calls.set(calls.get() + 1);
+                async { Err::<(), _>("probed".to_string()) }
+            },
+            || {
+                calls.set(calls.get() + 1);
+                async { Ok(Vec::new()) }
+            },
+        )
+        .await;
+        assert!(outcome.is_none());
+        assert_eq!(calls.get(), 0);
     }
 }
