@@ -19,6 +19,13 @@ export function useManagedColimaContext() {
 // 브로드캐스트해 모든 인스턴스가 저장된 대상을 다시 읽게 한다.
 const saveListeners = new Set<() => void>();
 const notifyTargetSaved = () => saveListeners.forEach((fn) => fn());
+/** 저장 성공 알림을 구독한다. 반환값을 호출하면 해지한다. */
+export function onDeployTargetSaved(listener: () => void) {
+  saveListeners.add(listener);
+  return () => {
+    saveListeners.delete(listener);
+  };
+}
 
 /**
  * 배포 대상(D26) 선택·사전점검·브리지 탐지.
@@ -60,13 +67,7 @@ export function useDeployTarget() {
     void loadContexts();
   }, [loadTarget, loadContexts]);
 
-  useEffect(() => {
-    const onSaved = () => void loadTarget();
-    saveListeners.add(onSaved);
-    return () => {
-      saveListeners.delete(onSaved);
-    };
-  }, [loadTarget]);
+  useEffect(() => onDeployTargetSaved(() => void loadTarget()), [loadTarget]);
 
   /** 컨텍스트를 바꾸면 이전 대상의 사전점검·브리지 검증 결과는 무효다. */
   const selectContext = useCallback((context: string) => {

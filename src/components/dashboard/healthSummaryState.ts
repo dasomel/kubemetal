@@ -52,6 +52,8 @@ export interface HealthSummaryState {
   fetchedAt: string | null;
   loading: boolean;
   stale: boolean;
+  /** The deploy target was saved after this summary was requested (#379). */
+  outdated: boolean;
 }
 
 export interface HealthSummarySource {
@@ -65,6 +67,7 @@ export const initialHealthSummaryState: HealthSummaryState = {
   fetchedAt: null,
   loading: false,
   stale: false,
+  outdated: false,
 };
 
 export const defaultHealthSummarySource: HealthSummarySource = {
@@ -72,6 +75,7 @@ export const defaultHealthSummarySource: HealthSummarySource = {
 };
 
 // D22 (#17): retain previous summary snapshot and fetchedAt timestamp on refresh failure.
+// A saved deploy target makes the snapshot stale at once (#379): it judged the old target.
 // Only a successful response restores current verdicts and success colors, never a retry itself.
 // Requests are serialized/fenced by requestId, and disposal fences late responses or unmounts.
 export function createHealthSummaryController(
@@ -90,10 +94,11 @@ export function createHealthSummaryController(
     if (disposed) return;
     const nextError = patch.error !== undefined ? patch.error : state.error;
     const nextSummary = patch.summary !== undefined ? patch.summary : state.summary;
+    const nextOutdated = patch.outdated ?? state.outdated;
     state = {
       ...state,
       ...patch,
-      stale: nextError !== null && nextSummary !== null,
+      stale: (nextError !== null || nextOutdated) && nextSummary !== null,
     };
     publish(state);
   };
@@ -110,6 +115,7 @@ export function createHealthSummaryController(
         error: null,
         fetchedAt: time,
         loading: false,
+        outdated: false,
       });
     } catch (err) {
       if (disposed || currentId !== requestId) return;
@@ -120,6 +126,11 @@ export function createHealthSummaryController(
     }
   };
 
+  const targetSaved = () => {
+    update({ outdated: true });
+    return fetch();
+  };
+
   const dispose = () => {
     disposed = true;
     requestId += 1;
@@ -127,6 +138,7 @@ export function createHealthSummaryController(
 
   return {
     fetch,
+    targetSaved,
     dispose,
     getState: () => state,
   };
