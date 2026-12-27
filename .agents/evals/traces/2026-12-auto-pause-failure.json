@@ -65,12 +65,48 @@
       ]
     },
     {
+      "id": "e8",
+      "type": "reproduction",
+      "summary": "Approval review of the first commit failed with one High: the test seam had collected all three readings before deciding, so a pmset that hangs, which has no timeout, blocked the critical-memory pause. The new tests were run on a seam that kept that behavior.",
+      "evidence": [
+        "review: with critical memory and a hanging pmset the status stayed running for 60 ticks with no event",
+        "test:cargo test --locked --lib commands::guardrails before the correction: 29 passed, 6 failed (critical memory not paused, hung battery read stalls the loop, other probes read on a memory pause, unknown battery ends the condition, a refused pause recorded, read not bounded)"
+      ]
+    },
+    {
+      "id": "e9",
+      "type": "bug_fix",
+      "summary": "Order of readings corrected: memory is read, judged and acted on first, and battery and thermal are not read on a tick where memory calls for a pause; then battery, then thermal, each judged as read. sysctl and pmset are limited to 2 s (measured maxima 11 ms and 21 ms over 100 runs) and the process is killed. An unreadable or timed-out battery reading neither pauses nor ends the condition; GuardrailStatus.on_battery is unchanged. A pause that did not apply is a separate error from a failed signal and is never recorded."
+    },
+    {
+      "id": "e10",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran again after the correction.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 923 passed, 0 failed, 13 ignored each",
+        "test:clippy --all-targets -D warnings, cargo fmt --check, pnpm test:frontend (204 passed), check_ipc_types: exit 0",
+        "test:one-off run of the real probes on this host, then removed: memory=normal battery=Some(false)"
+      ]
+    },
+    {
+      "id": "e11",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutation check of the corrected code: each new condition and the earlier ones were broken once and at least one test failed; the sources were restored. The pid and status parts of the second look survived at first and got a direct test.",
+      "scope": "Same host, guardrail tests",
+      "evidence": [
+        "test:mutations of the reading order, the timeout, the kill, kill on drop, the exit status, unknown battery clearing or pausing, recording a refused pause, the error type of a failed signal, and the earlier filter, second look, deduplication and reset conditions"
+      ]
+    },
+    {
       "id": "e6",
       "type": "completion_claim",
       "summary": "Tests of the real loop with a paused clock and an injected failing signal show one pause_failed per cause and continuous failure, none for races, and no overwritten user pause. Not verified: the running Tauri app and its UI, a real MLX training run, a real kill(2) failure or a real pressure, battery or thermal condition.",
       "evidence": [
-        "e4",
-        "e5"
+        "e10",
+        "e11"
       ]
     },
     {

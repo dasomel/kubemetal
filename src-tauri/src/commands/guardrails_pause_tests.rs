@@ -1,7 +1,7 @@
 //! #370: what the guardrail loop does when an automatic pause fails. The clock is paused and
 //! only processes these tests created are signaled.
 use super::*;
-use crate::test_wait::{wait_for, ChildGuard};
+use crate::test_wait::{eventually, wait_for, without_timers, ChildGuard, GroupKill};
 use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -13,26 +13,35 @@ type App = tauri::App<MockRuntime>;
 #[derive(Default)]
 struct Host {
     level: Mutex<&'static str>,
-    on_battery: Mutex<bool>,
+    /// `None`: the power source could not be read.
+    on_battery: Mutex<Option<bool>>,
     thermal: Mutex<Option<&'static str>>,
-    reads: AtomicUsize,
+    memory_reads: AtomicUsize,
+    battery_reads: AtomicUsize,
+    thermal_reads: AtomicUsize,
     stops: AtomicUsize,
 }
 
 impl Host {
     fn set(&self, level: &'static str, on_battery: bool, thermal: &'static str) {
         *self.level.lock().unwrap() = level;
-        *self.on_battery.lock().unwrap() = on_battery;
+        *self.on_battery.lock().unwrap() = Some(on_battery);
         *self.thermal.lock().unwrap() = Some(thermal);
     }
 
-    fn readings(&self) -> HostReadings {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        HostReadings {
-            memory_pressure: self.level.lock().unwrap().to_string(),
-            on_battery: *self.on_battery.lock().unwrap(),
-            thermal_state: self.thermal.lock().unwrap().map(str::to_string),
-        }
+    fn memory(&self) -> std::future::Ready<String> {
+        self.memory_reads.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(self.level.lock().unwrap().to_string())
+    }
+
+    fn battery(&self) -> std::future::Ready<Option<bool>> {
+        self.battery_reads.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(*self.on_battery.lock().unwrap())
+    }
+
+    fn thermal(&self) -> Option<String> {
+        self.thermal_reads.fetch_add(1, Ordering::SeqCst);
+        self.thermal.lock().unwrap().map(str::to_string)
     }
 }
 
@@ -108,22 +117,37 @@ fn failed(reason: &str) -> (String, String) {
     ("pause_failed".into(), reason.into())
 }
 
-/// The real loop with a stop signal that fails while `working` is false.
-fn start(app: &App, pid: u32, host: &Arc<Host>, working: bool) -> tokio::task::JoinHandle<()> {
-    let (read, stop) = (host.clone(), host.clone());
+/// The real loop on `host`'s readings.
+fn run(
+    app: &App,
+    pid: u32,
+    host: &Arc<Host>,
+    stop: impl Fn(u32) -> Result<(), String> + Send + Sync + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let (memory, battery, thermal) = (host.clone(), host.clone(), host.clone());
+    let stops = host.clone();
     tokio::spawn(guardrail_loop_with(
         app.handle().clone(),
         pid,
-        move || std::future::ready(read.readings()),
+        move || memory.memory(),
+        move || battery.battery(),
+        move || thermal.thermal(),
         move |pid| {
-            stop.stops.fetch_add(1, Ordering::SeqCst);
-            if working {
-                signal_pid(pid, libc::SIGSTOP)
-            } else {
-                Err("kill refused".into())
-            }
+            stops.stops.fetch_add(1, Ordering::SeqCst);
+            stop(pid)
         },
     ))
+}
+
+/// The real loop with a stop signal that fails while `working` is false.
+fn start(app: &App, pid: u32, host: &Arc<Host>, working: bool) -> tokio::task::JoinHandle<()> {
+    run(app, pid, host, move |pid| {
+        if working {
+            signal_pid(pid, libc::SIGSTOP)
+        } else {
+            Err("kill refused".into())
+        }
+    })
 }
 
 /// Lets the loop run `n` more ticks.
@@ -278,14 +302,16 @@ async fn a_run_that_changed_under_the_tick_records_nothing() {
         let app = app(child.id());
         let host = Arc::new(Host::default());
         host.set("critical", false, "nominal");
-        let (read, stop, handle) = (host.clone(), host.clone(), app.handle().clone());
+        let (memory, stop, handle) = (host.clone(), host.clone(), app.handle().clone());
         let task = tokio::spawn(guardrail_loop_with(
             app.handle().clone(),
             child.id(),
             move || {
                 edit_slot(&handle, race);
-                std::future::ready(read.readings())
+                memory.memory()
             },
+            || std::future::ready(Some(false)),
+            || None,
             move |_| {
                 stop.stops.fetch_add(1, Ordering::SeqCst);
                 Ok(())
@@ -295,7 +321,7 @@ async fn a_run_that_changed_under_the_tick_records_nothing() {
         ticks(1).await;
         task.abort();
 
-        assert_eq!(host.reads.load(Ordering::SeqCst), 1, "{name}");
+        assert_eq!(host.memory_reads.load(Ordering::SeqCst), 1, "{name}");
         assert_eq!(host.stops.load(Ordering::SeqCst), 0, "{name}");
         assert_eq!(events(&app), vec![], "{name}");
     }
@@ -343,13 +369,11 @@ async fn a_user_pause_during_a_tick_is_kept_and_resume_overrides_nothing() {
                 let stop = || signal_pid(pid, libc::SIGSTOP);
                 // Only the first tick finds it running.
                 let _ = pause_pid(&handle, pid, "paused", "manual", None, stop).await;
-                HostReadings {
-                    memory_pressure: "critical".into(),
-                    on_battery: false,
-                    thermal_state: None,
-                }
+                "critical".to_string()
             }
         },
+        || std::future::ready(Some(false)),
+        || None,
         move |pid| signal_pid(pid, libc::SIGSTOP),
     ));
     settle().await;
@@ -401,17 +425,14 @@ async fn a_failure_after_a_successful_pause_is_recorded_again() {
     let app = app(child.id());
     let host = Arc::new(Host::default());
     host.set("critical", false, "nominal");
-    let (read, stop) = (host.clone(), host.clone());
+    let signals = AtomicUsize::new(0);
     // Only the second signal works.
-    let task = tokio::spawn(guardrail_loop_with(
-        app.handle().clone(),
-        child.id(),
-        move || std::future::ready(read.readings()),
-        move |_| match stop.stops.fetch_add(1, Ordering::SeqCst) {
+    let task = run(&app, child.id(), &host, move |_| {
+        match signals.fetch_add(1, Ordering::SeqCst) {
             1 => Ok(()),
             _ => Err("kill refused".into()),
-        },
-    ));
+        }
+    });
     settle().await;
     ticks(2).await;
     assert_eq!(status(&app), "paused_memory_pressure");
@@ -427,4 +448,230 @@ async fn a_failure_after_a_successful_pause_is_recorded_again() {
             failed("memory_pressure"),
         ]
     );
+}
+
+/// A command that never ends by itself within a test.
+fn hanging() -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("/bin/sleep");
+    cmd.arg("300");
+    cmd
+}
+
+/// The loop with a battery read that goes through the production bounded read and hangs.
+fn start_with_hanging_battery(
+    app: &App,
+    pid: u32,
+    host: &Arc<Host>,
+) -> tokio::task::JoinHandle<()> {
+    let memory = host.clone();
+    tokio::spawn(guardrail_loop_with(
+        app.handle().clone(),
+        pid,
+        move || memory.memory(),
+        || async {
+            bounded_stdout(hanging())
+                .await
+                .map(|t| parse_on_battery(&t))
+        },
+        || None,
+        move |pid| signal_pid(pid, libc::SIGSTOP),
+    ))
+}
+
+#[tokio::test(start_paused = true)]
+async fn critical_memory_pauses_without_waiting_for_the_battery() {
+    let child = sleeper();
+    let app = app(child.id());
+    let memory = Arc::new(Host::default());
+    memory.set("critical", false, "nominal");
+    let read = memory.clone();
+    let task = tokio::spawn(guardrail_loop_with(
+        app.handle().clone(),
+        child.id(),
+        move || read.memory(),
+        std::future::pending::<Option<bool>>,
+        || None,
+        move |pid| signal_pid(pid, libc::SIGSTOP),
+    ));
+    settle().await;
+    ticks(1).await;
+    task.abort();
+
+    assert_eq!(status(&app), "paused_memory_pressure");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hung_battery_read_does_not_stall_the_loop() {
+    let child = sleeper();
+    let app = app(child.id());
+    let host = Arc::new(Host::default());
+    host.set("normal", false, "nominal");
+    let task = start_with_hanging_battery(&app, child.id(), &host);
+    settle().await;
+    ticks(3).await;
+    host.set("critical", false, "nominal");
+    ticks(2).await;
+    task.abort();
+
+    assert_eq!(status(&app), "paused_memory_pressure");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_memory_pause_reads_nothing_else_on_that_tick() {
+    for working in [true, false] {
+        let child = sleeper();
+        let app = app(child.id());
+        let host = Arc::new(Host::default());
+        host.set("critical", true, "serious");
+        let task = start(&app, child.id(), &host, working);
+        settle().await;
+        ticks(3).await;
+        task.abort();
+
+        assert!(host.memory_reads.load(Ordering::SeqCst) >= 1);
+        assert_eq!(host.battery_reads.load(Ordering::SeqCst), 0, "{working}");
+        assert_eq!(host.thermal_reads.load(Ordering::SeqCst), 0, "{working}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_power_source_neither_pauses_nor_ends_the_condition() {
+    let child = sleeper();
+    let app = app(child.id());
+    let host = Arc::new(Host::default());
+    host.set("normal", false, "nominal");
+    *host.on_battery.lock().unwrap() = None;
+    let task = start(&app, child.id(), &host, false);
+    settle().await;
+    ticks(2).await;
+    assert_eq!(host.stops.load(Ordering::SeqCst), 0);
+
+    host.set("normal", true, "nominal");
+    ticks(2).await;
+    *host.on_battery.lock().unwrap() = None;
+    ticks(2).await;
+    host.set("normal", true, "nominal");
+    ticks(2).await;
+    task.abort();
+
+    assert_eq!(host.stops.load(Ordering::SeqCst), 4);
+    assert_eq!(reasons(&app), vec![failed("battery")]);
+}
+
+/// A user pause and resume can fall between a refused pause and the second look, which then
+/// finds the run `running` again: only the kind of refusal tells that nothing failed.
+#[tokio::test]
+async fn a_pause_that_did_not_apply_is_never_recorded() {
+    let child = sleeper();
+    let pid = child.id();
+    let app = app(pid);
+    edit_slot(app.handle(), |t| t.status = "paused".into());
+    let state = app.state::<MlxState>();
+    let refused = signal_transition(&state.training, pid, "paused_battery", || {
+        panic!("signaled a paused run")
+    });
+    edit_slot(app.handle(), |t| t.status = "running".into());
+
+    let mut reported = HashSet::new();
+    let handle = app.handle();
+    note_pause_attempt(handle, pid, "battery", "d", refused, &mut reported);
+    assert_eq!(events(&app), vec![]);
+    assert!(reported.is_empty());
+
+    let failure = signal_transition(&state.training, pid, "paused_battery", || {
+        Err("kill refused".into())
+    });
+    note_pause_attempt(handle, pid, "battery", "d", failure, &mut reported);
+    assert_eq!(reasons(&app), vec![failed("battery")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_times_out_is_unknown_and_its_process_is_ended() {
+    let child = hanging()
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    let _cleanup = GroupKill(pid);
+
+    let read = stdout_within(child, PROBE_LIMIT);
+    let out = tokio::time::timeout(crate::test_wait::HANG_LIMIT, read).await;
+    assert_eq!(out.expect("the read is not bounded"), None);
+
+    tokio::time::resume();
+    eventually("child ended and reaped", || {
+        matches!(child_state(pid), ChildState::NotOurs).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_read_returns_output_only_on_success() {
+    let mut echo = tokio::process::Command::new("/bin/echo");
+    echo.arg("4");
+    let out = without_timers("echo", bounded_stdout(echo)).await;
+    assert_eq!(out.as_deref(), Some("4\n"));
+    let failing = tokio::process::Command::new("/usr/bin/false");
+    let out = without_timers("false", bounded_stdout(failing)).await;
+    assert_eq!(out, None);
+}
+
+#[tokio::test]
+async fn a_dropped_probe_ends_its_process() {
+    let file = std::env::temp_dir().join(format!("km-probe-{}", std::process::id()));
+    let mut cmd = tokio::process::Command::new("/bin/sh");
+    cmd.args(["-c", "echo $$ > \"$0\"; exec /bin/sleep 300"])
+        .arg(&file)
+        .process_group(0);
+    let written = file.clone();
+    let pid = without_timers("probe started", async move {
+        let started = tokio::task::spawn_blocking(move || {
+            wait_for("pid", || {
+                let text = std::fs::read_to_string(&written).ok()?;
+                text.strip_suffix('\n')?.parse::<u32>().ok()
+            })
+        });
+        tokio::select! {
+            _ = bounded_stdout(cmd) => panic!("the probe ended by itself"),
+            pid = started => pid.unwrap(),
+        }
+    })
+    .await;
+    let _cleanup = GroupKill(pid);
+    let _ = std::fs::remove_file(&file);
+
+    eventually("probe process ended", || {
+        (!matches!(child_state(pid), ChildState::Running)).then_some(())
+    })
+    .await;
+}
+
+/// The signal failed, and the run changed before the second look.
+#[test]
+fn a_failure_is_not_recorded_once_the_run_has_changed() {
+    type Change = fn(&mut crate::commands::mlx::TrainingStatus);
+    let changes: [(&str, Change); 4] = [
+        ("stopping", |t| t.status = "stopping".into()),
+        ("ended", |t| t.status = "done".into()),
+        ("paused", |t| t.status = "paused".into()),
+        ("replaced", |t| t.pid += 1),
+    ];
+    for (name, change) in changes {
+        let child = sleeper();
+        let app = app(child.id());
+        edit_slot(app.handle(), change);
+        let failure = Err(TransitionError::Signal("kill refused".into()));
+        let mut reported = HashSet::new();
+        note_pause_attempt(
+            app.handle(),
+            child.id(),
+            "battery",
+            "d",
+            failure,
+            &mut reported,
+        );
+        assert_eq!(events(&app), vec![], "{name}");
+        assert!(reported.is_empty(), "{name}");
+    }
 }

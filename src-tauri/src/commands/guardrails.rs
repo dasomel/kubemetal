@@ -219,39 +219,68 @@ fn parse_on_battery(text: &str) -> bool {
     text.contains("Battery Power")
 }
 
+/// Limit for one host probe. Measured over 100 runs each: `sysctl` at most 11 ms, `pmset` at
+/// most 21 ms. Two probes that both time out still fit in the 5 s guardrail tick.
+const PROBE_LIMIT: Duration = Duration::from_secs(2);
+
+/// Stdout of a child that ends successfully within `limit`, else `None`. A child that runs
+/// longer is killed. It is reaped in the background, so one that cannot die yet does not
+/// hold the caller.
+async fn stdout_within(mut child: tokio::process::Child, limit: Duration) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let mut out = child.stdout.take()?;
+    let read = async {
+        let mut text = String::new();
+        out.read_to_string(&mut text).await.ok()?;
+        child.wait().await.ok()?.success().then_some(text)
+    };
+    let finished = tokio::time::timeout(limit, read).await;
+    match finished {
+        Ok(text) => text,
+        Err(_) => {
+            let _ = child.start_kill();
+            tokio::spawn(async move { child.wait().await });
+            None
+        }
+    }
+}
+
+/// Runs a host probe under [`PROBE_LIMIT`].
+async fn bounded_stdout(mut cmd: tokio::process::Command) -> Option<String> {
+    let child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    stdout_within(child, PROBE_LIMIT).await
+}
+
 pub(crate) async fn measure_memory_pressure_level() -> String {
     let mut cmd = match external_command("sysctl") {
         Ok(c) => c,
         Err(_) => return "unknown".into(),
     };
-    let output = cmd
-        .args(["-n", "kern.memorystatus_vm_pressure_level"])
-        .output()
-        .await;
-    match output {
-        Ok(out) if out.status.success() => {
-            map_pressure_level(&String::from_utf8_lossy(&out.stdout)).to_string()
-        }
-        _ => "unknown".into(),
+    cmd.args(["-n", "kern.memorystatus_vm_pressure_level"]);
+    match bounded_stdout(cmd).await {
+        Some(text) => map_pressure_level(&text).to_string(),
+        None => "unknown".into(),
     }
 }
 
-async fn measure_on_battery() -> bool {
-    let mut cmd = match external_command("pmset") {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    let output = cmd.args(["-g", "batt"]).output().await;
-    match output {
-        Ok(out) if out.status.success() => parse_on_battery(&String::from_utf8_lossy(&out.stdout)),
-        _ => false,
-    }
+/// `None` when the power source could not be read.
+async fn measure_on_battery() -> Option<bool> {
+    let mut cmd = external_command("pmset").ok()?;
+    cmd.args(["-g", "batt"]);
+    bounded_stdout(cmd)
+        .await
+        .map(|text| parse_on_battery(&text))
 }
 
 #[tauri::command]
 pub async fn get_guardrail_status(app: tauri::AppHandle) -> Result<GuardrailStatus, String> {
     let memory_pressure_level = measure_memory_pressure_level().await;
-    let on_battery = measure_on_battery().await;
+    let on_battery = measure_on_battery().await.unwrap_or(false);
 
     let guardrail_state = app.state::<GuardrailState>();
     let battery_pause_enabled = *guardrail_state
@@ -403,6 +432,23 @@ pub(crate) fn guardrail_step(status: &str) -> GuardrailStep {
     }
 }
 
+/// Why a pause or resume did not happen.
+#[derive(Debug)]
+pub(crate) enum TransitionError {
+    /// The run is not one this transition applies to: nothing was signaled.
+    NotApplicable(String),
+    /// The signal was due and failed.
+    Signal(String),
+}
+
+impl From<TransitionError> for String {
+    fn from(error: TransitionError) -> Self {
+        match error {
+            TransitionError::NotApplicable(text) | TransitionError::Signal(text) => text,
+        }
+    }
+}
+
 /// Signals the training group and records the new status, both under the slot lock so a
 /// concurrent Stop (D68) either happens after, and continues the group, or is seen here.
 /// An automatic pause (`paused_<cause>`) applies only to a `running` run, so it never
@@ -412,8 +458,10 @@ fn signal_transition(
     pid: u32,
     status: &str,
     signal: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
-    let mut guard = slot.lock().map_err(|e| e.to_string())?;
+) -> Result<(), TransitionError> {
+    let mut guard = slot
+        .lock()
+        .map_err(|e| TransitionError::NotApplicable(e.to_string()))?;
     let training = guard
         .as_mut()
         .filter(|t| {
@@ -422,8 +470,12 @@ fn signal_transition(
                 && (!status.starts_with("paused_") || t.status == "running")
                 && crate::services::mlx_lifecycle::is_non_terminal_training_status(&t.status)
         })
-        .ok_or_else(|| format!("training {pid} is stopping or has ended; not signaled"))?;
-    signal()?;
+        .ok_or_else(|| {
+            TransitionError::NotApplicable(format!(
+                "training {pid} is stopping or has ended; not signaled"
+            ))
+        })?;
+    signal().map_err(TransitionError::Signal)?;
     training.status = status.to_string();
     Ok(())
 }
@@ -435,7 +487,7 @@ async fn pause_pid<R: tauri::Runtime>(
     reason: &str,
     details: Option<String>,
     stop: impl FnOnce() -> Result<(), String>,
-) -> Result<GuardrailEvent, String> {
+) -> Result<GuardrailEvent, TransitionError> {
     signal_transition(&app.state::<MlxState>().training, pid, status, stop)?;
     let event = record_guardrail_event(app, "pause", reason, Some(pid), details);
     Ok(event)
@@ -462,6 +514,28 @@ fn record_pause_failure<R: tauri::Runtime>(
     }
     record_guardrail_event(app, "pause_failed", reason, Some(pid), Some(details));
     true
+}
+
+/// Keeps `reported` and the history in step with one automatic pause attempt.
+fn note_pause_attempt<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    pid: u32,
+    cause: &'static str,
+    details: &str,
+    attempt: Result<(), TransitionError>,
+    reported: &mut HashSet<&'static str>,
+) {
+    match attempt {
+        Ok(()) => reported.clear(),
+        // Another pause, a Stop or the run's end came first: nothing failed.
+        Err(TransitionError::NotApplicable(_)) => {}
+        Err(TransitionError::Signal(error)) => {
+            let details = format!("{details}, error={error}");
+            if !reported.contains(cause) && record_pause_failure(app, pid, cause, details) {
+                reported.insert(cause);
+            }
+        }
+    }
 }
 
 async fn resume_pid<R: tauri::Runtime>(
@@ -608,32 +682,31 @@ fn get_active_overrides<R: tauri::Runtime>(app: &tauri::AppHandle<R>, pid: u32) 
     HashSet::new()
 }
 
-/// What one guardrail tick measured on the host.
-pub(crate) struct HostReadings {
-    pub(crate) memory_pressure: String,
-    pub(crate) on_battery: bool,
-    pub(crate) thermal_state: Option<String>,
-}
-
-async fn read_host() -> HostReadings {
-    HostReadings {
-        memory_pressure: measure_memory_pressure_level().await,
-        on_battery: measure_on_battery().await,
-        thermal_state: crate::commands::metrics::read_thermal_state(),
-    }
-}
-
 async fn guardrail_loop(app: tauri::AppHandle, pid: u32) {
-    guardrail_loop_with(app, pid, read_host, |pid| signal_pid(pid, libc::SIGSTOP)).await
+    guardrail_loop_with(
+        app,
+        pid,
+        measure_memory_pressure_level,
+        measure_on_battery,
+        crate::commands::metrics::read_thermal_state,
+        |pid| signal_pid(pid, libc::SIGSTOP),
+    )
+    .await
 }
 
-/// The loop, with the host readings and the stop signal passed in so tests can drive them.
-async fn guardrail_loop_with<R: tauri::Runtime, F: std::future::Future<Output = HostReadings>>(
+/// The loop, with each host reading and the stop signal passed in so tests can drive them.
+async fn guardrail_loop_with<R, M, B>(
     app: tauri::AppHandle<R>,
     pid: u32,
-    read: impl Fn() -> F,
+    memory_level: impl Fn() -> M,
+    power: impl Fn() -> B,
+    thermal_reading: impl Fn() -> Option<String>,
     stop: impl Fn(u32) -> Result<(), String>,
-) {
+) where
+    R: tauri::Runtime,
+    M: std::future::Future<Output = String>,
+    B: std::future::Future<Output = Option<bool>>,
+{
     clear_resume_overrides_if_not_pid(&app, pid);
 
     // Causes whose current run of failed pauses is already recorded.
@@ -680,70 +753,65 @@ async fn guardrail_loop_with<R: tauri::Runtime, F: std::future::Future<Output = 
 
         let overrides = get_active_overrides(&app, pid);
 
-        let HostReadings {
-            memory_pressure: level,
-            on_battery,
-            thermal_state,
-        } = read().await;
-        let memory = memory_should_auto_pause(&level, overrides.contains("memory_pressure"));
-
-        let battery_pause_enabled = {
-            match app.state::<GuardrailState>().battery_pause_enabled.lock() {
-                Ok(g) => *g,
-                Err(_) => false,
+        // Each reading is judged before the next is taken, memory first: a slow probe must
+        // not delay the most urgent protection. A reading that failed or timed out neither
+        // pauses nor shows that its condition ended (D22).
+        let due = 'due: {
+            let level = memory_level().await;
+            if memory_should_auto_pause(&level, overrides.contains("memory_pressure")) {
+                let details = format!("level={level}");
+                break 'due Some(("memory_pressure", "paused_memory_pressure", details));
             }
-        };
-        let battery = battery_should_auto_pause(
-            on_battery,
-            battery_pause_enabled,
-            overrides.contains("battery"),
-        );
-
-        // 발열은 옵트인이다. 켜져 있어도 serious 이상에서만 멈춘다 — fair는 부하가
-        // 걸린 정상 상태에서도 흔해서, 거기서 멈추면 학습이 사실상 불가능해진다.
-        // Fails open (false) on poison here, unlike check_current_spawn_admission's
-        // fail-closed error in mlx.rs: this loop only decides whether to *auto-pause*
-        // an already-running training, and thermal pause is opt-in by default, so
-        // "can't read the setting" degrading to "don't auto-pause" preserves the
-        // pre-existing opt-in default rather than blocking new spawns on a poisoned lock.
-        let thermal_pause_enabled = {
-            match app.state::<GuardrailState>().thermal_pause_enabled.lock() {
-                Ok(g) => *g,
-                Err(_) => false,
+            if level != "unknown" {
+                reported.remove("memory_pressure");
             }
+
+            let on_battery = power().await;
+            let battery_pause_enabled = {
+                match app.state::<GuardrailState>().battery_pause_enabled.lock() {
+                    Ok(g) => *g,
+                    Err(_) => false,
+                }
+            };
+            if let Some(on_battery) = on_battery {
+                if battery_should_auto_pause(
+                    on_battery,
+                    battery_pause_enabled,
+                    overrides.contains("battery"),
+                ) {
+                    let details = "on_battery=true".to_string();
+                    break 'due Some(("battery", "paused_battery", details));
+                }
+                reported.remove("battery");
+            }
+
+            // 발열은 옵트인이다. 켜져 있어도 serious 이상에서만 멈춘다 — fair는 부하가
+            // 걸린 정상 상태에서도 흔해서, 거기서 멈추면 학습이 사실상 불가능해진다.
+            // Fails open (false) on poison here, unlike check_current_spawn_admission's
+            // fail-closed error in mlx.rs: this loop only decides whether to *auto-pause*
+            // an already-running training, and thermal pause is opt-in by default, so
+            // "can't read the setting" degrading to "don't auto-pause" preserves the
+            // pre-existing opt-in default rather than blocking new spawns on a poisoned lock.
+            let thermal_pause_enabled = {
+                match app.state::<GuardrailState>().thermal_pause_enabled.lock() {
+                    Ok(g) => *g,
+                    Err(_) => false,
+                }
+            };
+            if let Some(state) = thermal_reading() {
+                if thermal_should_auto_pause(
+                    Some(&state),
+                    thermal_pause_enabled,
+                    overrides.contains("thermal"),
+                ) {
+                    let details = format!("thermal_state={state}");
+                    break 'due Some(("thermal", "paused_thermal", details));
+                }
+                reported.remove("thermal");
+            }
+            None
         };
-        let thermal = thermal_should_auto_pause(
-            thermal_state.as_deref(),
-            thermal_pause_enabled,
-            overrides.contains("thermal"),
-        );
-
-        // A reading that failed does not show that its condition ended (D22).
-        if !memory && level != "unknown" {
-            reported.remove("memory_pressure");
-        }
-        if !battery {
-            reported.remove("battery");
-        }
-        if !thermal && thermal_state.is_some() {
-            reported.remove("thermal");
-        }
-
-        let (cause, paused_status, details) = if memory {
-            (
-                "memory_pressure",
-                "paused_memory_pressure",
-                format!("level={level}"),
-            )
-        } else if battery {
-            ("battery", "paused_battery", "on_battery=true".to_string())
-        } else if thermal {
-            let details = format!(
-                "thermal_state={}",
-                thermal_state.as_deref().unwrap_or("unknown")
-            );
-            ("thermal", "paused_thermal", details)
-        } else {
+        let Some((cause, paused_status, details)) = due else {
             continue;
         };
 
@@ -755,16 +823,9 @@ async fn guardrail_loop_with<R: tauri::Runtime, F: std::future::Future<Output = 
             Some(details.clone()),
             || stop(pid),
         )
-        .await;
-        match attempt {
-            Ok(_) => reported.clear(),
-            Err(error) => {
-                let details = format!("{details}, error={error}");
-                if !reported.contains(cause) && record_pause_failure(&app, pid, cause, details) {
-                    reported.insert(cause);
-                }
-            }
-        }
+        .await
+        .map(drop);
+        note_pause_attempt(&app, pid, cause, &details, attempt, &mut reported);
     }
 }
 
