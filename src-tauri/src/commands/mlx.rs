@@ -4439,7 +4439,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = leader.id();
-        let _group = crate::test_wait::GroupKill(pid);
+        let group = crate::test_wait::GroupKill(pid);
         crate::test_wait::eventually("handler installed", || ready.exists().then_some(())).await;
         assert_eq!(unsafe { libc::kill(-(pid as i32), libc::SIGSTOP) }, 0);
         // The app's reader reaps the wrapper; an unreaped zombie still counts as alive.
@@ -4450,6 +4450,7 @@ mod tests {
             unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
         }
         let status = reaper.await.unwrap();
+        group.disarm_if_gone();
         let handled = marker.exists();
         let _ = std::fs::remove_file(&marker);
         let _ = std::fs::remove_file(&ready);
@@ -4532,10 +4533,15 @@ mod tests {
     }
 
     /// Kills and reaps a test child from inside a seam, so it is gone at that exact point.
-    fn end_child(mut child: crate::test_wait::ChildGuard) -> Box<dyn FnOnce() + Send> {
+    fn end_child(
+        child: Arc<Mutex<crate::test_wait::ChildGuard>>,
+        ran: Arc<AtomicBool>,
+    ) -> Box<dyn FnOnce() + Send> {
         Box::new(move || {
+            let mut child = child.lock().unwrap();
             child.kill().unwrap();
             child.wait().unwrap();
+            ran.store(true, Ordering::SeqCst);
         })
     }
 
@@ -4544,8 +4550,12 @@ mod tests {
         for group in [false, true] {
             let (child, root) = sigterm_ignoring_child(true);
             let pid = child.id();
+            // Shared with the seam: were the guard only inside it, a stop that returned early
+            // would drop the seam, end the child and could then find it gone.
+            let child = Arc::new(Mutex::new(child));
+            let ran = Arc::new(AtomicBool::new(false));
             let seams = StopSeams {
-                after_grace: Some(end_child(child)),
+                after_grace: Some(end_child(child.clone(), ran.clone())),
                 ..Default::default()
             };
             let result = terminate_pid_with_seams(
@@ -4558,6 +4568,10 @@ mod tests {
             .await;
             let _ = std::fs::remove_dir_all(root);
             assert_eq!(result, Ok(()), "group={group}");
+            assert!(
+                ran.load(Ordering::SeqCst),
+                "the seam did not run: group={group}"
+            );
         }
     }
 
@@ -4566,8 +4580,12 @@ mod tests {
         for group in [false, true] {
             let (child, root) = sigterm_ignoring_child(true);
             let pid = child.id();
+            // Shared with the seam: were the guard only inside it, a stop that returned early
+            // would drop the seam, end the child and could then find it gone.
+            let child = Arc::new(Mutex::new(child));
+            let ran = Arc::new(AtomicBool::new(false));
             let seams = StopSeams {
-                before_sigkill: Some(end_child(child)),
+                before_sigkill: Some(end_child(child.clone(), ran.clone())),
                 ..Default::default()
             };
             let result = terminate_pid_with_seams(
@@ -4580,6 +4598,10 @@ mod tests {
             .await;
             let _ = std::fs::remove_dir_all(root);
             assert_eq!(result, Ok(()), "group={group}");
+            assert!(
+                ran.load(Ordering::SeqCst),
+                "the seam did not run: group={group}"
+            );
         }
     }
 

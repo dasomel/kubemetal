@@ -74,6 +74,15 @@ impl Drop for ChildGuard {
 /// Kills what is left of a process group this test created, on drop.
 pub(crate) struct GroupKill(pub(crate) u32);
 
+impl GroupKill {
+    /// Once the group is seen gone its number may be reused: stop watching it.
+    pub(crate) fn disarm_if_gone(self) {
+        if crate::services::process::process_group_is_empty(self.0) {
+            std::mem::forget(self);
+        }
+    }
+}
+
 impl Drop for GroupKill {
     fn drop(&mut self) {
         if !crate::services::process::process_group_is_empty(self.0) {

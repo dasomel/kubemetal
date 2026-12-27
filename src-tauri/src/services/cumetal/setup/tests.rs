@@ -956,11 +956,27 @@ async fn first_pid(job: &Arc<Mutex<Option<SetupJob>>>) -> u32 {
 /// `echo group $$`.
 struct StepGroup(Arc<Mutex<Option<SetupJob>>>);
 
+impl StepGroup {
+    fn group(&self) -> Option<u32> {
+        let job = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut lines = job.iter().flat_map(|job| job.lines.iter());
+        lines.find_map(|l| l.strip_prefix("group ")?.parse().ok())
+    }
+
+    /// Once the group is seen gone its number may be reused: stop watching it.
+    fn disarm_if_gone(self) {
+        if self
+            .group()
+            .is_some_and(crate::services::process::process_group_is_empty)
+        {
+            std::mem::forget(self);
+        }
+    }
+}
+
 impl Drop for StepGroup {
     fn drop(&mut self) {
-        let job = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let lines = job.iter().flat_map(|job| job.lines.iter());
-        for group in lines.filter_map(|l| l.strip_prefix("group ")?.parse().ok()) {
+        if let Some(group) = self.group() {
             drop(GroupKill(group));
         }
     }
@@ -980,7 +996,7 @@ async fn cancel_kills_grandchildren_even_after_the_leader_exits() {
         timeout: Duration::from_secs(600),
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
-    let _leftovers = StepGroup(job.clone());
+    let leftovers = StepGroup(job.clone());
     let (tx, rx) = watch::channel(false);
     let run = tokio::spawn(SystemSetupRunner.run_child(spec, JobLog(job.clone()), rx));
     let grandchild = first_pid(&job).await;
@@ -992,6 +1008,7 @@ async fn cancel_kills_grandchildren_even_after_the_leader_exits() {
     tx.send(true).unwrap();
     assert!(matches!(run.await.unwrap(), ChildOutcome::Cancelled));
     wait_dead(grandchild).await;
+    leftovers.disarm_if_gone();
 }
 
 /// The leader exits normally but a background child keeps the pipe open: the group is killed and
@@ -1006,7 +1023,7 @@ async fn normal_exit_kills_lingering_group_members_and_does_not_hang() {
         timeout: Duration::from_secs(600),
     };
     let job = Arc::new(Mutex::new(Some(SetupJob::new(1, SetupStep::CumetalCli))));
-    let _leftovers = StepGroup(job.clone());
+    let leftovers = StepGroup(job.clone());
     let (_tx, rx) = watch::channel(false);
     let run = SystemSetupRunner.run_child(spec, JobLog(job.clone()), rx);
     // The lingering child holds the pipes. The group is killed before they are drained, so the
@@ -1018,6 +1035,7 @@ async fn normal_exit_kills_lingering_group_members_and_does_not_hang() {
     ));
     wait_dead(first_pid(&job).await).await;
     assert!(job.lock().unwrap().as_ref().unwrap().pgid.is_none());
+    leftovers.disarm_if_gone();
 }
 
 /// Read-only on the host (xcode-select -p, xcrun --find, path lookups; xcodebuild only when an
