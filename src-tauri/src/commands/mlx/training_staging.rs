@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::{MlxState, StopFailure, TrainingStatus};
 use crate::services::adapter_staging::{self, Attempt, AttemptState, AttemptSummary};
 use crate::services::mlx_lifecycle::{
-    self, recovery_events, MlflowRunReconciliation, RecoveryEvent,
+    self, mlflow_convergence, recovery_events, MlflowRunReconciliation, RecoveryEvent,
 };
 use crate::services::process::{child_state, process_group_is_empty, ChildState};
 
@@ -91,7 +91,11 @@ pub(super) fn apply_event(training: &mut TrainingStatus, value: &Value) {
             }
         }
         Some("mlflow_run_started") => {
-            if let Some(id) = value.get("run_id").and_then(Value::as_str) {
+            if let Some(id) = value
+                .get("run_id")
+                .and_then(Value::as_str)
+                .filter(|id| adapter_staging::valid_mlflow_run_id(id))
+            {
                 training.mlflow_run_id = Some(id.into());
             }
         }
@@ -320,12 +324,13 @@ pub(super) fn finalize(
 }
 
 /// Records the unexpected-exit event first so the MLflow event can cite it as its cause,
-/// then applies the KILLED update and records its real outcome — a failed update is
-/// recorded as failed, never as converged (D22).
+/// then closes the MLflow run as KILLED and records the real outcome — a failed update is
+/// recorded as failed, never as converged (D22). `observed_ms` is when the exit was seen.
 pub(super) async fn settle<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     pid: u32,
     finalized: Result<Result<FinalizeOutcome, String>, tokio::task::JoinError>,
+    observed_ms: i64,
 ) {
     let outcome = match finalized {
         Ok(Ok(outcome)) => outcome,
@@ -336,20 +341,15 @@ pub(super) async fn settle<R: tauri::Runtime>(
         .exit_event
         .map(|event| event.record(app).correlation_id);
     if let Some(reconciliation) = outcome.reconciliation {
-        let result = mlx_lifecycle::reconcile_mlflow_run(&reconciliation).await;
-        if let Err(e) = &result {
-            eprintln!(
-                "[mlx] MLflow run reconciliation for {} failed: {e}",
-                reconciliation.run_id
-            );
-        }
-        recovery_events::mlflow_reconciliation_event(
+        mlflow_convergence::close_in_session(
+            app,
+            &crate::services::ports::local_url("mlflow"),
             pid,
             &reconciliation,
             cause.as_deref(),
-            &result,
+            observed_ms,
         )
-        .record(app);
+        .await;
     }
 }
 

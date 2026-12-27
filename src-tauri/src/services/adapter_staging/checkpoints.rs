@@ -167,7 +167,8 @@ fn is_resume_candidate(record: &AttemptRecord) -> bool {
 }
 
 /// Whether the run behind a `Running` record is proven over; anything unknown is not.
-fn run_has_ended(pid: u32, start_time: Option<u64>) -> bool {
+/// Shared by resume (D49) and MLflow run convergence (D69).
+pub(super) fn run_has_ended(pid: u32, start_time: Option<u64>) -> bool {
     // Not a process id: a corrupt record proves nothing.
     if pid == 0 || pid > i32::MAX as u32 {
         return false;

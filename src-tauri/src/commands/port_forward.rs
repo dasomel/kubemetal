@@ -119,8 +119,17 @@ async fn check_port_alive(host_port: &str) -> bool {
     }
 }
 
+/// MLflow's forward was started and passed the probe.
+fn mlflow_answers(chosen: &[(&str, u16)], failed: &[(&str, u16)]) -> bool {
+    let is_mlflow = |(key, _): &(&str, u16)| *key == "mlflow";
+    chosen.iter().any(is_mlflow) && !failed.iter().any(is_mlflow)
+}
+
 #[tauri::command]
-pub async fn start_port_forward(state: State<'_, PortForwardState>) -> Result<String, String> {
+pub async fn start_port_forward(
+    app: tauri::AppHandle,
+    state: State<'_, PortForwardState>,
+) -> Result<String, String> {
     // 1. 이전 세션에서 남은 우리 자식이 있으면 먼저 정리(재시작 케이스).
     let stale: Vec<Child> = {
         let mut guard = state.jobs.lock().map_err(|e| e.to_string())?;
@@ -183,6 +192,11 @@ pub async fn start_port_forward(state: State<'_, PortForwardState>) -> Result<St
         if !check_port_alive(&host_port.to_string()).await {
             failed.push((key, *host_port));
         }
+    }
+
+    // D69: also when another service failed below.
+    if mlflow_answers(&chosen, &failed) {
+        crate::services::mlx_lifecycle::mlflow_convergence::spawn(app);
     }
 
     if !failed.is_empty() {
@@ -365,6 +379,15 @@ pub async fn stop_port_forward(state: State<'_, PortForwardState>) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mlflow_answers_only_when_its_own_forward_passed() {
+        let chosen = [("mlflow", 1), ("prefect", 2)];
+        assert!(mlflow_answers(&chosen, &[]));
+        assert!(mlflow_answers(&chosen, &[("prefect", 2)]));
+        assert!(!mlflow_answers(&chosen, &[("mlflow", 1)]));
+        assert!(!mlflow_answers(&[("prefect", 2)], &[]));
+    }
 
     /// 호스트 포트의 단일 출처는 `services::ports`다. JOBS에 레지스트리에 없는 키가 생기면
     /// `assign`이 런타임에 실패하므로, 컴파일 타임 대신 여기서 잡는다.

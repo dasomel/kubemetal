@@ -19,7 +19,7 @@ pub(super) fn app(state: MlxState) -> tauri::App<MockRuntime> {
         .unwrap()
 }
 
-struct Reader {
+pub(super) struct Reader {
     app: tauri::App<MockRuntime>,
     run: Run,
     marker: PathBuf,
@@ -29,7 +29,7 @@ struct Reader {
 
 impl Reader {
     /// `body` gets the staging output directory as its second argument.
-    async fn start(body: &str) -> Self {
+    pub(super) async fn start(body: &str) -> Self {
         let root = Run::new_root();
         let home = root.join(".kubemetal");
         std::fs::create_dir_all(&home).unwrap();
@@ -75,16 +75,16 @@ impl Reader {
         }
     }
 
-    fn state(&self) -> State<'_, MlxState> {
+    pub(super) fn state(&self) -> State<'_, MlxState> {
         self.app.state()
     }
 
-    fn go(&self) {
+    pub(super) fn go(&self) {
         std::fs::write(self.run.root.join("go"), "").unwrap();
     }
 
     /// Fails instead of hanging when the reader never returns.
-    async fn finish(&mut self) -> String {
+    pub(super) async fn finish(&mut self) -> String {
         let ended = tokio::time::timeout(HANG_LIMIT, &mut self.task).await;
         ended.expect("the reader never returned").unwrap();
         assert!(!self.marker.exists());
@@ -92,7 +92,7 @@ impl Reader {
     }
 }
 
-const WAIT_FOR_GO: &str = "import json,subprocess\nroot=os.path.dirname(sys.argv[1])\n\
+pub(super) const WAIT_FOR_GO: &str = "import json,subprocess\nroot=os.path.dirname(sys.argv[1])\n\
     def wait():\n ready()\n while not os.path.exists(root+'/go'): time.sleep(.01)\n";
 /// More output than one read, then the report, as the last thing before the exit.
 const SUCCEED: &str = "out=sys.argv[2]\n\
