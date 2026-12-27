@@ -33,9 +33,14 @@ for (const language of ['ko', 'en']) {
     const html = renderToStaticMarkup(React.createElement(Header));
 
     assert.match(html, /<header class="@container /, 'the header needs a query container');
-    assert.equal(html.match(/@max-\[60rem\]:flex-wrap/g)?.length, 2, 'the bar and the badge group wrap');
-    assert.ok(html.includes('@max-[60rem]:whitespace-nowrap'), 'badge text stays on one line');
-    assert.doesNotMatch(html, /[\s":](md:|hidden|truncate)/, 'no viewport breakpoint, nothing hidden or cut');
+    assert.equal(html.match(/@max-\[58rem\]:flex-wrap/g)?.length, 2, 'the bar and the badge group wrap');
+    assert.ok(html.includes('@max-[58rem]:whitespace-nowrap'), 'badge text stays on one line');
+    const classes = [...html.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/));
+    // Viewport variants have no leading "@"; container variants (@max-[58rem]:) do.
+    assert.deepEqual(classes.filter((c) => /^(max-|min-)?(sm|md|lg|xl|2xl|\[[^\]]*\]):|^(min|max)-\[/.test(c)), [],
+      'no viewport breakpoint');
+    assert.deepEqual(classes.filter((c) => /(^|:)(hidden|invisible|sr-only|truncate|line-clamp-.+|overflow(-[xy])?-(hidden|clip))$/.test(c)), [],
+      'nothing hidden or cut');
     for (const text of ['1.0 / 2GB · 50%', 'GPU 7%', translations[language]['header.vmVirt'], '>KR<', '>EN<']) {
       assert.ok(html.includes(text), text);
     }

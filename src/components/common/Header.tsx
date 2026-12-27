@@ -9,15 +9,15 @@ export const Header: React.FC = () => {
 
   return (
     // #385: the sidebar takes part of the window, so the wrapping rules follow the header's own
-    // width. 60rem is the header at a 1200px window with the sidebar open; from there up the
-    // header is one row and these rules do not apply.
+    // width. At a 1200px window with the sidebar open the header is 960px, or 944-947px beside an
+    // always-visible scrollbar; 58rem (928px) keeps these rules off in both cases.
     <header className="@container border-b border-hairline/8 bg-surface">
-      <div className="px-6 py-4 flex items-center justify-between @max-[60rem]:flex-wrap @max-[60rem]:gap-md">
+      <div className="px-6 py-4 flex items-center justify-between @max-[58rem]:flex-wrap @max-[58rem]:gap-md">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 @max-[60rem]:shrink-0 rounded-lg bg-primaryStrong flex items-center justify-center">
+          <div className="w-10 h-10 @max-[58rem]:shrink-0 rounded-lg bg-primaryStrong flex items-center justify-center">
             <Layers className="w-5 h-5 text-inverse" />
           </div>
-          <div className="@max-[60rem]:break-keep">
+          <div className="@max-[58rem]:break-keep">
             <h1 className="text-display text-ink flex items-center gap-2">
               {t('header.title')}
               <span className="text-caption font-normal text-inkFaint">v{__APP_VERSION__}</span>
@@ -28,7 +28,7 @@ export const Header: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-3 text-caption text-inkMuted @max-[60rem]:flex-wrap @max-[60rem]:justify-end @max-[60rem]:ml-auto @max-[60rem]:whitespace-nowrap">
+        <div className="flex items-center gap-3 text-caption text-inkMuted @max-[58rem]:flex-wrap @max-[58rem]:justify-end @max-[58rem]:ml-auto @max-[58rem]:whitespace-nowrap">
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-surfaceRaised border border-hairline/8">
             <Cpu className="w-3.5 h-3.5 text-primary" />
             <span>
