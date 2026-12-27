@@ -48,7 +48,7 @@
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "Waits for observable conditions with one 120 s hang limit, tokio paused time where timing has no real process or where no timer may end the work, stand-ins that outlive the limit, and cleanup guards. Review findings on the first version were confirmed by mutation and fixed."
+      "summary": "Waits for observable conditions with one 120 s hang limit, tokio paused time where timing has no real process, where no timer may end the work, or where the test itself must decide when a timer fires, stand-ins that outlive the limit, and cleanup guards. Review findings on the first version were confirmed by mutation and fixed."
     },
     {
       "id": "e4",
