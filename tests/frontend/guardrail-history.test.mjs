@@ -156,7 +156,7 @@ test('renders newest first, all fields, optional details, absent PID and unknown
 test('#13 AC11 recovery reasons render translated labels, never the raw code, with their evidence', () => {
   const recovery = {
     orphan_terminated: 'orphanTerminated', orphan_termination_failed: 'orphanTerminationFailed',
-    mlflow_run_killed: 'mlflowRunKilled', mlflow_reconcile_failed: 'mlflowReconcileFailed',
+    mlflow_run_killed: 'mlflowRunKilled', mlflow_run_failed: 'mlflowRunFailed', mlflow_reconcile_failed: 'mlflowReconcileFailed',
     unexpected_exit: 'unexpectedExit', setup_failed: 'setupFailed',
     startup: 'startup', startup_error: 'startupError',
   };

@@ -97,6 +97,7 @@ export const GuardrailEventHistoryView: React.FC<{ state: HistoryState; onRefres
     orphan_terminated: t('mlx.guardrail.history.orphanTerminated'),
     orphan_termination_failed: t('mlx.guardrail.history.orphanTerminationFailed'),
     mlflow_run_killed: t('mlx.guardrail.history.mlflowRunKilled'),
+    mlflow_run_failed: t('mlx.guardrail.history.mlflowRunFailed'),
     mlflow_reconcile_failed: t('mlx.guardrail.history.mlflowReconcileFailed'),
     unexpected_exit: t('mlx.guardrail.history.unexpectedExit'),
     setup_failed: t('mlx.guardrail.history.setupFailed'),

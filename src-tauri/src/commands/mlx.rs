@@ -11,6 +11,7 @@ use crate::services;
 use crate::services::adapter_staging::{self, Attempt, AttemptSpec};
 #[cfg(test)]
 use crate::services::artifact_manifest::{write_manifest, ManifestContext};
+use crate::services::mlx_lifecycle::mlflow_convergence;
 
 #[cfg(test)]
 mod reader_tests;
@@ -1030,6 +1031,13 @@ async fn read_stdout_lines<R: tauri::Runtime>(
                             }
                         }
                     }
+                    if value.get("type").and_then(serde_json::Value::as_str)
+                        == Some("mlflow_run_started")
+                    {
+                        if let Some(run_id) = value.get("run_id").and_then(|id| id.as_str()) {
+                            save_mlflow_run(attempt, run_id).await;
+                        }
+                    }
                     report.observe(&value, &expected);
                     apply_training_event(&app, child_pid, &value);
                 }
@@ -1042,6 +1050,22 @@ async fn read_stdout_lines<R: tauri::Runtime>(
         }
     }
     report
+}
+
+/// D69: without the id on disk, a run cut off by an app quit can never be closed. A failed
+/// save costs only that; training goes on.
+async fn save_mlflow_run(attempt: &mut Attempt, run_id: &str) {
+    let mut owned = attempt.clone();
+    let run_id = run_id.to_owned();
+    match tokio::task::spawn_blocking(move || {
+        adapter_staging::record_mlflow_run(&mut owned, &run_id).map(|()| owned)
+    })
+    .await
+    {
+        Ok(Ok(updated)) => *attempt = updated,
+        Ok(Err(e)) => eprintln!("[mlx] Failed to save the MLflow run id: {e}"),
+        Err(e) => eprintln!("[mlx] Saving the MLflow run id failed: {e}"),
+    }
 }
 
 async fn collect_stderr_with(
@@ -1111,9 +1135,9 @@ async fn run_training_reader<R: tauri::Runtime>(
     let end = async {
         let exit = training_staging::wait_for_group_end(&state, pid).await;
         group_ended.send_replace(Some(tokio::time::Instant::now()));
-        exit
+        (exit, mlflow_convergence::now_ms())
     };
-    let (report, exit) = tokio::join!(read, end);
+    let (report, (exit, observed_ms)) = tokio::join!(read, end);
     let stderr_text = if let Some(t) = stderr_task {
         t.await.unwrap_or_default()
     } else {
@@ -1143,7 +1167,7 @@ async fn run_training_reader<R: tauri::Runtime>(
     // Reaped only after the outcome is published: until then the wrapper's pid and group id
     // cannot be reused, so every signal to an unfinished run reaches that run (D68).
     let _ = child.wait().await;
-    training_staging::settle(&app, pid, result).await;
+    training_staging::settle(&app, pid, result, observed_ms).await;
 }
 
 /// 현재 메모리 압력, 발열 상태, 발열 일시정지 설정을 조회하여 프로세스 스폰 허용 여부를 검사한다(D40).

@@ -60,14 +60,14 @@ pub fn orphan_termination_event(
     }
 }
 
-/// MLflow run KILLED 수렴 결과. 실패한 갱신은 실패로 기록한다 — 수렴된 것으로 보이면
+/// MLflow run 수렴 결과(`KILLED` 또는 `FAILED`). 성공은 적용한 `end_time`과 그 근거를 남긴다(D69). 실패한 갱신은 실패로 기록한다 — 수렴된 것으로 보이면
 /// MLflow에 RUNNING으로 남은 run을 사용자가 정리할 단서가 사라진다(D22).
 /// `cause`는 같은 종료를 기록한 `unexpected_exit`/`setup_failed` 이벤트의 correlation_id다.
 pub fn mlflow_reconciliation_event(
-    pid: u32,
+    pid: Option<u32>,
     reconciliation: &MlflowRunReconciliation,
     cause: Option<&str>,
-    outcome: &Result<(), String>,
+    outcome: &Result<(i64, &str), String>,
 ) -> RecoveryEvent {
     let mut details = format!(
         "run_id={}, status={}",
@@ -77,16 +77,20 @@ pub fn mlflow_reconciliation_event(
         details.push_str(&format!(", cause={cause}"));
     }
     match outcome {
-        Ok(()) => RecoveryEvent {
+        Ok((end_time, source)) => RecoveryEvent {
             action: "reconcile",
-            reason: "mlflow_run_killed",
-            pid: Some(pid),
-            details,
+            reason: if reconciliation.status == "FAILED" {
+                "mlflow_run_failed"
+            } else {
+                "mlflow_run_killed"
+            },
+            pid,
+            details: format!("{details}, end_time={end_time}, end_time_source={source}"),
         },
         Err(error) => RecoveryEvent {
             action: "reconcile",
             reason: "mlflow_reconcile_failed",
-            pid: Some(pid),
+            pid,
             details: format!("{details}, error={error}"),
         },
     }
@@ -207,8 +211,12 @@ mod tests {
 
     #[test]
     fn failed_mlflow_update_is_recorded_as_failed_never_converged() {
-        let failed =
-            mlflow_reconciliation_event(42, &reconciliation(), None, &Err("HTTP 500: x".into()));
+        let failed = mlflow_reconciliation_event(
+            Some(42),
+            &reconciliation(),
+            None,
+            &Err("HTTP 500: x".into()),
+        );
         assert_eq!(failed.action, "reconcile");
         assert_eq!(failed.reason, "mlflow_reconcile_failed");
         assert_eq!(failed.pid, Some(42));
@@ -217,9 +225,17 @@ mod tests {
             "run_id=run-1, status=KILLED, error=HTTP 500: x"
         );
 
-        let ok = mlflow_reconciliation_event(42, &reconciliation(), Some("gr-1-2"), &Ok(()));
+        let ok = mlflow_reconciliation_event(
+            Some(42),
+            &reconciliation(),
+            Some("gr-1-2"),
+            &Ok((9, "observed_exit")),
+        );
         assert_eq!(ok.reason, "mlflow_run_killed");
-        assert_eq!(ok.details, "run_id=run-1, status=KILLED, cause=gr-1-2");
+        assert_eq!(
+            ok.details,
+            "run_id=run-1, status=KILLED, cause=gr-1-2, end_time=9, end_time_source=observed_exit"
+        );
     }
 
     #[test]

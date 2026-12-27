@@ -2,6 +2,7 @@
 
 pub mod admission;
 pub mod marker;
+pub mod mlflow_convergence;
 pub mod reconcile;
 pub mod recovery_events;
 pub mod scan_report;
@@ -25,7 +26,7 @@ pub use marker::{
 #[allow(unused_imports)]
 pub use reconcile::{
     evaluate_reconciliation_result, mlflow_reconciliation_decision, parse_curl_http_response,
-    reconcile_mlflow_run, MlflowRunReconciliation,
+    reconcile_mlflow_run, CloseOutcome, MlflowRunReconciliation,
 };
 pub use recovery_events::RecoveryEvent;
 

@@ -1,0 +1,106 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-mlflow-convergence",
+  "task": "Fix #377: the MLflow run of a training cut off by an app quit or crash does not stay RUNNING (D69)",
+  "changeContext": {
+    "paths": [
+      ".agents/**",
+      ".agents/evals/traces/2026-12-mlflow-convergence.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "src-tauri/**",
+      "src-tauri/src/commands/mlx.rs",
+      "src-tauri/src/commands/mlx/reader_tests.rs",
+      "src-tauri/src/commands/mlx/training_staging.rs",
+      "src-tauri/src/commands/port_forward.rs",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/services/adapter_staging.rs",
+      "src-tauri/src/services/adapter_staging/checkpoints.rs",
+      "src-tauri/src/services/adapter_staging/mlflow_runs.rs",
+      "src-tauri/src/services/mlx_lifecycle/mlflow_convergence.rs",
+      "src-tauri/src/services/mlx_lifecycle/mlflow_convergence/tests.rs",
+      "src-tauri/src/services/mlx_lifecycle/mlflow_convergence/tests/fake.rs",
+      "src-tauri/src/services/mlx_lifecycle/mlflow_convergence/tests/watched_exit.rs",
+      "src-tauri/src/services/mlx_lifecycle/mod.rs",
+      "src-tauri/src/services/mlx_lifecycle/reconcile.rs",
+      "src-tauri/src/services/mlx_lifecycle/recovery_events.rs",
+      "src/components/mlx/GuardrailEventHistory.tsx",
+      "src/i18n/translations.ts",
+      "tests/frontend/guardrail-history.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #377: saving the run id, closing ended runs at app start and after a port-forward, the watched-exit update, recovery history labels, D69 and docs. No process is signaled by the new code. No app start, no real training, nothing done in ~/.kubemetal or any cluster, port 5001 not used by hand."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "With the new signatures added as stubs that keep the old behaviour, the new tests failed. The orphaned run itself was measured beforehand by the research lane with a stub trainer and a fake MLflow.",
+      "evidence": [
+        "test:cargo test --locked --lib -- mlflow reader_tests on the stubs: 13 passed, 12 failed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "The run id is written to attempt.json when reported. One function reads the run first, updates only a RUNNING run of the same id with an end_time taken from evidence, and counts it converged only when the reply confirms it. It serves the watched exit and the rounds at app start and after a port-forward."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the final code, independent parts in parallel and test_simulated_gpu.sh in its own call. Docs and this trace aside, nothing changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 888 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 163 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, license self-test and check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Each new condition was broken once. Two of the first 25 mutations survived (a reply without a status, an HTTP error around a confirming body) and one did not apply; after adding the two cases all three failed a test. Removing the new UI label failed a frontend test.",
+      "scope": "Same host, the mlflow, reader_tests and port_forward tests and the frontend suite",
+      "evidence": [
+        "test:cargo test --locked --lib -- mlflow reader_tests per mutation: every applied mutation made a test fail after the two added cases",
+        "test:pnpm test:frontend without the mlflow_run_failed label: 162 passed, 1 failed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "verification",
+      "status": "passed",
+      "summary": "A temporary uncommitted test ran the new code against a real MLflow 3.14.0 server on a free port: a RUNNING run of a failed record became FAILED with end_time equal to its newest metric, an unknown id produced no event, and a second round changed nothing.",
+      "scope": "Local temporary MLflow with sqlite, not the in-cluster MLflow",
+      "evidence": [
+        "test:cargo test -- --ignored km377_temp: 1 passed; runs/get afterwards showed status FAILED, end_time 6500"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "completion_claim",
+      "summary": "In tests against a fake MLflow and one run against a real local MLflow server, an ended run is closed and other runs are left alone. Not verified: the running Tauri app and its UI, the startup and port-forward triggers in a running app, the wiring of the observed exit time from the reader, the in-cluster MLflow through a real port-forward, a real training run and a real app crash.",
+      "evidence": [
+        "e4",
+        "e5",
+        "e6"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "task_outcome",
+      "summary": "Fixed #377 on branch fix/mlflow-run-convergence; app-level runtime check remains.",
+      "state": "A"
+    }
+  ]
+}

@@ -103,6 +103,7 @@ pub fn run() {
             crate::services::mlx_lifecycle::wake::spawn_heartbeat(app.handle().clone());
             crate::services::mlx_lifecycle::scan_report::spawn_startup_scan(app.handle().clone());
             crate::services::mlx_lifecycle::serving_watchdog::spawn_watchdog(app.handle().clone());
+            crate::services::mlx_lifecycle::mlflow_convergence::spawn(app.handle().clone());
             update_menu::setup(app);
             Ok(())
         })
