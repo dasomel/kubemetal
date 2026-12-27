@@ -232,6 +232,12 @@ pub fn active_verified_bridge_host() -> Option<String> {
 #[cfg(test)]
 pub(crate) static ACTIVE_TARGET_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// 저장된 대상을 고른 적 없는 상태로 되돌린다. `ACTIVE_TARGET_TEST_LOCK`을 잡고 쓴다.
+#[cfg(test)]
+pub(crate) fn clear_active() {
+    *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// 임의 컨텍스트의 MLOps 스택 네임스페이스.
 ///
 /// 화면의 kubeconfig 선택기(드롭다운)가 축인 호출부를 위한 것이다 — `active_context()`는

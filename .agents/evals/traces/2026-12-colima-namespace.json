@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-colima-namespace",
+  "task": "Fix #374: query the app's own Colima stack in the Colima namespace when an external cluster is the saved deploy target",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      "src-tauri/src/commands/colima.rs",
+      "src-tauri/src/services/deploy_target.rs",
+      "docs/mistakes-log.md",
+      ".agents/evals/traces/2026-12-colima-namespace.json"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #374: the namespace of the Colima stack query in get_cluster_status, a check of the other kubectl/helm call sites for the same fault, tests and the mistakes log. No D-row contradicts the change. No app start, no cluster access by hand, nothing done in ~/.kubemetal or the app config directory."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "The query arguments were moved into stack_query_args with the old behavior and the tests were run before the fix.",
+      "evidence": [
+        "test:cargo test --locked --lib stack_query before the fix: 2 passed, 1 failed (saved external target queried namespace kubemetal, expected default)"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "stack_query_args resolves the namespace with namespace_for_context(colima_context()), so the context and the namespace come from the same cluster. A custom namespace on a Colima target is kept. The other call sites take both values from one target or use a fixed kagent namespace. Limit: a custom Colima namespace is not stored once an external target is saved, so default is queried."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the fix, independent parts concurrently and test_simulated_gpu.sh in its own call.",
+      "scope": "macOS Apple Silicon, isolated worktree on a41e096, python3 from /tmp/km-lead-bin",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 871 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 159 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutation check of the namespace line, restored afterwards. The custom-namespace and no-saved-target tests also pass on the old code, so other mutations show what they guard.",
+      "scope": "Same host, the stack_query tests only",
+      "evidence": [
+        "test:fix reverted to active_context: the external-target test failed",
+        "test:namespace always default: the custom-namespace test failed",
+        "test:namespace always the external default: all three tests failed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Tests of the arguments that are sent show the Colima stack query uses the Colima namespace with an external target saved. Not verified: the running Tauri app and its UI, and a real cluster.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #374 on branch fix/colima-status-namespace; app-level runtime check remains.",
+      "state": "A"
+    }
+  ]
+}
