@@ -199,6 +199,50 @@ fn verified_and_promoted_records_stay_refused() {
 }
 
 #[test]
+fn live_owner_whose_start_time_reads_as_zero_is_refused() {
+    // sysinfo answers 0 for a root process this user cannot read; pid 1 is one.
+    assert_eq!(crate::services::process::process_start_time(1), Some(0));
+    let root = TempRoot::new();
+    let source = left_running(&root.0, "root-reuse", 1, Some(1_700_000_000));
+    assert_offered(&root.0, &source, false);
+}
+
+#[test]
+fn pid_outside_the_process_range_is_refused() {
+    let root = TempRoot::new();
+    for pid in [0, i32::MAX as u32 + 1, u32::MAX] {
+        let source = left_running(&root.0, "corrupt-pid", pid, Some(1));
+        assert_offered(&root.0, &source, false);
+    }
+}
+
+#[test]
+fn attempt_removed_after_the_scan_does_not_fail_the_list() {
+    let root = TempRoot::new();
+    let (pid, start) = dead_owner();
+    let kept = left_running(&root.0, "kept", pid, start);
+    let removed = left_running(&root.0, "removed", pid, start);
+    let rows = list_attempts(&root.0);
+    fs::remove_dir_all(removed.dir()).unwrap();
+    let sources = resume_sources_from(&root.0, rows).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].attempt_id, kept.record.attempt_id);
+}
+
+#[test]
+fn record_that_cannot_be_read_after_the_scan_still_fails_the_list() {
+    // D22: only a vanished attempt is skipped.
+    let root = TempRoot::new();
+    let (pid, start) = dead_owner();
+    let source = left_running(&root.0, "broken", pid, start);
+    let rows = list_attempts(&root.0);
+    fs::write(source.dir().join(RECORD_FILE), b"{").unwrap();
+    assert!(resume_sources_from(&root.0, rows.clone()).is_err());
+    fs::remove_file(source.dir().join(RECORD_FILE)).unwrap();
+    assert!(resume_sources_from(&root.0, rows).is_err());
+}
+
+#[test]
 fn empty_recovery_fields_are_omitted_for_older_readers() {
     let root = TempRoot::new();
     let attempt = attempt(&root.0, "fresh");
@@ -222,7 +266,8 @@ fn resume_inventory_only_lists_stopped_text_checkpoints() {
     record_checkpoint(&mut running, 2).unwrap();
 
     let mut interrupted = attempt(&root.0, "interrupted");
-    mark_running(&mut interrupted, u32::MAX, None).unwrap();
+    let (pid, start) = dead_owner();
+    mark_running(&mut interrupted, pid, start).unwrap();
     saved(&interrupted);
     record_checkpoint(&mut interrupted, 2).unwrap();
 

@@ -168,11 +168,17 @@ fn is_resume_candidate(record: &AttemptRecord) -> bool {
 
 /// Whether the run behind a `Running` record is proven over; anything unknown is not.
 fn run_has_ended(pid: u32, start_time: Option<u64>) -> bool {
+    // Not a process id: a corrupt record proves nothing.
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
     if process::pid_is_alive(pid) {
         // A different start time means the number was given to another process, which
         // cannot happen while the run's process group still has a member.
+        // sysinfo reads 0 for a process this user may not inspect (root's): unknown.
         process::process_start_time(pid)
-            .zip(start_time)
+            .filter(|now| *now > 0)
+            .zip(start_time.filter(|then| *then > 0))
             .is_some_and(|(now, then)| now != then)
     } else {
         // D68: the trainer can outlive its wrapper.
@@ -191,15 +197,27 @@ pub struct ResumeSource {
 }
 
 pub fn list_resume_sources(root: &Path) -> Result<Vec<ResumeSource>> {
+    resume_sources_from(root, list_attempts(root))
+}
+
+fn resume_sources_from(root: &Path, rows: Vec<AttemptSummary>) -> Result<Vec<ResumeSource>> {
     let mut sources = Vec::new();
-    for row in list_attempts(root) {
+    for row in rows {
         if matches!(row.status, AttemptStatus::ScanFailed { .. }) {
             return other("Cannot enumerate staging recovery sources");
         }
         if matches!(row.status, AttemptStatus::Unknown { .. }) {
             continue;
         }
-        let record = read_record(&staging_root(root).join(&row.attempt_id))?;
+        let dir = staging_root(root).join(&row.attempt_id);
+        let record = match read_record(&dir) {
+            Ok(record) => record,
+            // Removed since the scan, so there is nothing to offer. D22: the rest surfaces.
+            Err(_) if matches!(fs::symlink_metadata(&dir), Err(e) if e.kind() == io::ErrorKind::NotFound) => {
+                continue
+            }
+            Err(e) => return Err(e),
+        };
         if is_resume_candidate(&record) {
             let interrupted = record.state == AttemptState::Running;
             if let Some(checkpoint) = record.last_checkpoint {
