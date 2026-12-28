@@ -13,6 +13,7 @@ import type {
   IngestedDatasetInfo,
   IngestStatusResponse,
 } from '../types/ipc';
+import { errorText } from '../lib/forwardRefusal';
 
 const defaultConfig: DataIngestConfig = {
   source_type: 'web',
@@ -212,7 +213,7 @@ export function useDataIngest() {
       }
     } catch (err: any) {
       // Rust가 실패 시 구조화된 dag_nodes 없이 오류 문자열만 반환하므로, 진행 중이던 노드에 오류를 표기한다.
-      const errMessage = String(err?.message || err);
+      const errMessage = errorText(err?.message || err, t);
       const failedNodeId =
         (Object.keys(currentNodes) as DagNodeId[]).find((id) => currentNodes[id].status === 'running') || 'ingest';
 

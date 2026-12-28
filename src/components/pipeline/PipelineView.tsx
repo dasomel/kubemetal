@@ -5,6 +5,7 @@ import { useColima } from '../../hooks/useColima';
 import { useExternalTarget } from '../../hooks/useDeployTarget';
 import { useForwards } from '../../hooks/useForwards';
 import { ForwardNotice } from '../common/ForwardNotice';
+import { errorText, isRefusal } from '../../lib/forwardRefusal';
 import { savedForwardUrl } from '../../lib/forwards';
 import { useModelHub } from '../../hooks/useModelHub';
 import { useMlx } from '../../hooks/useMlx';
@@ -251,8 +252,12 @@ export const PipelineView: React.FC = () => {
         icon: Archive,
         title: t('pipeline.registerTitle'),
         dot: 'danger',
-        statusText: t('pipeline.registerUnreachable'),
-        hint: t('pipeline.registerHintPortForward'),
+        statusText: isRefusal(registered.error)
+          ? t('pipeline.registerNotSaved')
+          : t('pipeline.registerUnreachable'),
+        hint: isRefusal(registered.error)
+          ? errorText(registered.error, t)
+          : t('pipeline.registerHintPortForward'),
       };
     }
     if (registered.models.length === 0) {

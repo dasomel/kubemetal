@@ -4,6 +4,7 @@
 use tauri::State;
 
 use super::{external, owner, PortForwardState, JOBS};
+use crate::services::deploy_target::DeployTarget;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(test, derive(specta::Type))]
@@ -143,12 +144,20 @@ pub async fn get_forwards(
     state: State<'_, PortForwardState>,
 ) -> Result<Vec<ForwardStatus>, String> {
     let target = crate::commands::deploy_target::load_deploy_target(&app)?;
+    current(&target, &state).await
+}
+
+/// The forwards as judged against `target`.
+pub(super) async fn current(
+    target: &DeployTarget,
+    state: &PortForwardState,
+) -> Result<Vec<ForwardStatus>, String> {
     let processes = external::processes().await?;
     let tracked = state.tracked_pids()?;
     let me = owner::Me::this();
     let held = owner::verified(&processes, &target.context, &tracked, &me).await;
     forward_statuses(
-        &state,
+        state,
         &processes,
         &target.context,
         &target.namespace,

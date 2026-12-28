@@ -23,6 +23,7 @@ mod stop_tests;
 mod survivor_tests;
 mod training_dataset;
 mod training_staging;
+use crate::commands::port_forward::target::{mlflow_for_training, Reading};
 #[allow(unused_imports)]
 pub use crate::services::mlx_lifecycle::{
     check_for_orphaned_mlx_processes, terminate_orphaned_mlx_process, OrphanedProcessInfo,
@@ -1210,6 +1211,10 @@ pub async fn run_mlx_finetune(
     check_current_spawn_admission(&app.state::<crate::commands::guardrails::GuardrailState>())
         .await?;
 
+    // D70: checked before the slot is claimed and before any staging attempt exists.
+    let mlflow_url =
+        mlflow_for_training(Reading::take(&app).await, ports::port_for("mlflow")).await?;
+
     let prev_training = claim_training_slot(&state, &config)?;
 
     let prepare_app = app.clone();
@@ -1315,7 +1320,7 @@ pub async fn run_mlx_finetune(
                 &config,
                 training_runtime,
                 &attempt.out_dir(),
-                &ports::local_url("mlflow"),
+                &mlflow_url,
             ));
 
             if let Some(path) = resume_path {

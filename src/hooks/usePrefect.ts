@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { PrefectStatus, EvalMetric } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { errorText } from '../lib/forwardRefusal';
 
 /**
  * Prefect 오케스트레이션 상태 훅.
@@ -55,7 +56,7 @@ export function usePrefect(active: boolean = false) {
       await message(res || t('orch.toast.runnerStarted'), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
-      await message(t('orch.toast.runnerStartFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+      await message(t('orch.toast.runnerStartFailed', { error: errorText(err, t) }), { title: 'KubeMetal', kind: 'error' });
     } finally {
       setStartingRunner(false);
     }
@@ -111,7 +112,7 @@ export function usePrefect(active: boolean = false) {
         await fetchStatus();
         await loadEvalResults();
       } catch (err) {
-        await message(t('orch.toast.evalRunFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+        await message(t('orch.toast.evalRunFailed', { error: errorText(err, t) }), { title: 'KubeMetal', kind: 'error' });
       } finally {
         setTriggeringEvaluate(false);
       }

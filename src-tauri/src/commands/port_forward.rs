@@ -11,6 +11,7 @@ mod external;
 mod owner;
 mod proof;
 pub mod status;
+pub(crate) mod target;
 
 /// A `kubectl port-forward` with what it was started for (#387). The saved deploy target can
 /// change while the process runs, so it is never a substitute for these fields.
