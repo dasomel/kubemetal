@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-kubectl-limits",
+  "task": "Fix #403: every kubectl the app waits for ends, and a cut run is reported as unknown",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-kubectl-limits.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "scripts/airgap/install_from_airgap.sh",
+      "scripts/airgap/test_digest_lock.sh",
+      "src-tauri/src/commands/access/secret.rs",
+      "src-tauri/src/commands/access/secret/tests.rs",
+      "src-tauri/src/commands/colima.rs",
+      "src-tauri/src/commands/deploy_target.rs",
+      "src-tauri/src/commands/health.rs",
+      "src-tauri/src/commands/kagent.rs",
+      "src-tauri/src/commands/prefect.rs",
+      "src-tauri/src/commands/provision.rs",
+      "src-tauri/src/services/bounded.rs",
+      "src-tauri/src/services/bounded/tests.rs",
+      "src-tauri/src/services/mod.rs",
+      "src/App.tsx",
+      "src/components/dashboard/HealthSummaryPanel.tsx",
+      "src/components/kagent/KagentModelStatusCard.tsx",
+      "src/components/kagent/KagentOpsView.tsx",
+      "src/components/pipeline/OrchestrationCard.tsx",
+      "src/components/services/DeployTargetCard.tsx",
+      "src/components/services/ProvisionPanel.tsx",
+      "src/hooks/useColima.ts",
+      "src/i18n/translations.ts",
+      "src/lib/forwardRefusal.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/kubectl-timeout.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #403: kubectl calls of the app and of the scripts it waits for. helm, colima and docker calls are listed, not changed. No app start, no real cluster, no colima, nothing written in ~/.kubemetal or ~/.kube."
+    },
+    {
+      "id": "e1b",
+      "type": "reproduction",
+      "summary": "The argument lists of the previous code, run with real kubectl 1.38 and a hanging login plugin in a scratch HOME and KUBECONFIG, were still running after 40 s: a get without a limit and a get with --request-timeout=30s. Run after the change was written; it exercises kubectl, not the previous app code.",
+      "evidence": [
+        "test:both runs ended only by /usr/bin/timeout 40 (exit 124)"
+      ]
+    },
+    {
+      "id": "e2",
+      "type": "bug_fix",
+      "summary": "services/bounded.rs is the one bounded runner, taken from access/secret.rs; every waited kubectl goes through it with a limit by kind. Unanswered reads are unknown, cut writes have an unknown outcome, agent deletion ignores a missing object, and the air-gap apply bounds its requests. Tests were written after the change and checked by mutation, not failing first."
+    },
+    {
+      "id": "e3",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "On commit ab5b69f: the Rust suite three times, the Makefile verify parts and the simulated GPU test. Only this trace changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14, Homebrew cargo 1.100.1, commit ab5b69f",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1060 passed, 0 failed, 13 ignored each",
+        "test:clippy -D warnings, fmt, tsc, 269 frontend tests, 212 rag tests, other Python and shell suites, license check, pnpm build passed",
+        "test:scripts/k8s/test_simulated_gpu.sh passed"
+      ]
+    },
+    {
+      "id": "e4",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Real kubectl 1.38 with a scratch HOME and KUBECONFIG against a loopback stub: a read and an apply, each with a silent server and with a hanging login plugin, were cut at their limit and left no process. Guards removed one at a time each failed a test, except the explicit reap after the kill, which dropping the child also does.",
+      "scope": "Temporary uncommitted harness, loopback only",
+      "evidence": [
+        "test:real kubectl probe: 4 runs cut at 20 s (read) and 8 s (apply)",
+        "test:21 mutations, 20 failed a test, 1 equivalent"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "completion_claim",
+      "summary": "Against stand-ins each call ends within its limit. Not verified: the running app and its UI, a real cluster or VPN, a real login plugin, a real slow provision, the air-gap install, the get_prefect_status command mapping.",
+      "evidence": [
+        "e3",
+        "e4"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "task_outcome",
+      "summary": "Fixed #403 on branch fix/kubectl-timeouts; runtime checks remain.",
+      "state": "A"
+    }
+  ]
+}
