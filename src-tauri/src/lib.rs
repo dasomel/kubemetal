@@ -68,6 +68,7 @@ use commands::modelhub::{
     upload_model_to_storage, ModelHubState,
 };
 use commands::omlx_settings::set_omlx_model_settings_sparse;
+use commands::port_forward::status::get_forwards;
 use commands::port_forward::{
     open_kagent_ui, start_port_forward, stop_port_forward, PortForwardState,
 };
@@ -134,6 +135,7 @@ pub fn run() {
             start_port_forward,
             stop_port_forward,
             open_kagent_ui,
+            get_forwards,
             search_hf_models,
             download_hf_model,
             get_model_downloads,
@@ -225,6 +227,9 @@ pub fn run() {
             // outlive the app; kill_on_drop alone only reaches the group leader.
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
+                // #387: port-forwards are the app's own; left running they pass after a
+                // restart as the next target's.
+                app.state::<PortForwardState>().end_all();
                 app.state::<services::cumetal::setup::CumetalSetupState>()
                     .kill_active_group();
             }

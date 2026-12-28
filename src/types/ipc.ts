@@ -367,10 +367,20 @@ export interface CredentialItem {
   value: string;
 }
 
+/** Where a forwarded service leads, compared with the saved deploy target (#387). */
+export interface ForwardStatus {
+  service: string;
+  state: 'saved' | 'other_target' | 'unknown';
+  port: number;
+  target: string | null;
+  /** Started by this app session, so stopping forwarding ends it. */
+  tracked: boolean;
+}
+
 export interface ServiceAccess {
   service: string;
   url: string;
-  health: 'ok' | 'unreachable';
+  health: 'ok' | 'unreachable' | 'other_target' | 'unknown_target';
   credential_hint: string | null;
   credentials: CredentialItem[];
 }
