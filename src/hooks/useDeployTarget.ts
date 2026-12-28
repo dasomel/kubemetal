@@ -19,6 +19,10 @@ export function useManagedColimaContext() {
 
 const NOT_PROBED: BridgeState = { kind: 'unverified', candidates: [], reason_code: 'not_probed', detail: null };
 
+/** #415: the values a bridge or preflight result was found for. */
+const sameValues = (a: DeployTarget, b: DeployTarget) =>
+  a.context === b.context && a.namespace === b.namespace && a.image_registry === b.image_registry;
+
 // 이 훅은 컴포넌트마다 독립 인스턴스다(DeployTargetCard와 ProvisionPanel이 각자 호출).
 // 한 인스턴스에서 저장해도 다른 인스턴스는 마운트 시점 복사본을 계속 렌더하므로 —
 // 쓰기와 렌더가 다른 복사본에 사는 07-27 결함 클래스 — 저장 성공을 모듈 수준으로
@@ -73,12 +77,17 @@ export function useDeployTarget() {
   const { target, setTarget, reload } = useSavedDeployTarget();
   const [contexts, setContexts] = useState<string[]>([]);
   const [contextsError, setContextsError] = useState<string | null>(null);
-  const [preflight, setPreflight] = useState<PreflightReport | null>(null);
-  const [preflightError, setPreflightError] = useState<string | null>(null);
+  const [checked, setChecked] = useState<{
+    of: DeployTarget;
+    report: PreflightReport | null;
+    error: string | null;
+  } | null>(null);
   const [busy, setBusy] = useState<null | 'preflight' | 'bridge' | 'confirm' | 'namespace' | 'save'>(null);
-  // #415: moves when the target's context, namespace or registry does, so that a preflight
-  // asked before is not shown after.
-  const asks = useRef(0);
+  // #415: the last bridge result edited away from; it comes back with its values.
+  const kept = useRef<DeployTarget | null>(null);
+  const shown = checked && target && sameValues(checked.of, target) ? checked : null;
+  const preflight = shown?.report ?? null;
+  const preflightError = shown?.error ?? null;
 
   const loadContexts = useCallback(async () => {
     try {
@@ -95,15 +104,10 @@ export function useDeployTarget() {
     void loadContexts();
   }, [loadContexts]);
 
-  const forgetPreflight = useCallback(() => {
-    asks.current += 1;
-    setPreflight(null);
-    setPreflightError(null);
-  }, []);
-
   /** 컨텍스트를 바꾸면 이전 대상의 사전점검·브리지 검증 결과는 무효다. */
   const selectContext = useCallback((context: string) => {
-    forgetPreflight();
+    setChecked(null);
+    kept.current = null;
     setTarget({
       context,
       namespace: context === managedContext ? 'default' : 'kubemetal',
@@ -112,35 +116,32 @@ export function useDeployTarget() {
       bridge: context === managedContext ? { kind: 'keep_base' } : NOT_PROBED,
       integration_level: null,
     });
-  }, [managedContext, setTarget, forgetPreflight]);
+  }, [managedContext, setTarget]);
 
-  /** #415: the bridge result, verified or not, was found for one namespace and registry. */
+  /** #415: a bridge result, verified or not, is shown only with the values it was found for. */
   const patchTarget = useCallback((patch: Partial<DeployTarget>) => {
-    if ('namespace' in patch || 'image_registry' in patch) forgetPreflight();
     setTarget((prev) => {
       if (!prev) return prev;
       const next = { ...prev, ...patch };
-      const moved = next.namespace !== prev.namespace || next.image_registry !== prev.image_registry;
-      return moved && next.bridge.kind !== 'keep_base' ? { ...next, bridge: NOT_PROBED } : next;
+      if (sameValues(prev, next) || next.bridge.kind === 'keep_base') return next;
+      if (prev.bridge.kind !== 'unverified' || prev.bridge.reason_code !== 'not_probed') kept.current = prev;
+      const found = kept.current;
+      return { ...next, bridge: found && sameValues(found, next) ? found.bridge : NOT_PROBED };
     });
-  }, [setTarget, forgetPreflight]);
+  }, [setTarget]);
 
   const runPreflight = useCallback(async () => {
     if (!target) return;
     setBusy('preflight');
-    setPreflightError(null);
-    const asked = asks.current;
+    setChecked((prev) => prev && { ...prev, error: null });
     try {
       const report = await invoke<PreflightReport>('preflight_deploy_target', {
         context: target.context,
         namespace: target.namespace,
       });
-      if (asked === asks.current) setPreflight(report);
+      setChecked({ of: target, report, error: null });
     } catch (err) {
-      if (asked === asks.current) {
-        setPreflight(null);
-        setPreflightError(String(err));
-      }
+      setChecked({ of: target, report: null, error: String(err) });
     } finally {
       setBusy(null);
     }
@@ -149,12 +150,7 @@ export function useDeployTarget() {
   /** A result belongs to the context, namespace and registry it was asked for. */
   const setBridgeFor = useCallback((asked: DeployTarget, bridge: BridgeState) => {
     setTarget((prev) =>
-      prev &&
-      prev.context === asked.context &&
-      prev.namespace === asked.namespace &&
-      prev.image_registry === asked.image_registry
-        ? { ...prev, bridge }
-        : prev,
+      prev && sameValues(prev, asked) ? { ...prev, bridge } : prev,
     );
   }, [setTarget]);
 

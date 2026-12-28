@@ -111,7 +111,11 @@ pub async fn save_deploy_target(
 
 fn write_deploy_target(path: &std::path::Path, target: &DeployTarget) -> Result<(), String> {
     check_target(&target.context, &target.namespace)?;
-    image_registry(target.image_registry.as_deref())?;
+    // Only the full stack uses the registry; at L1 (D30) the card hides the field, and a value
+    // nobody sees must not stop the save.
+    if target.full_stack_gate().is_ok() {
+        image_registry(target.image_registry.as_deref())?;
+    }
     let text = serde_json::to_string_pretty(target).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| format!("failed to save {TARGET_FILE}: {e}"))
 }
@@ -434,15 +438,28 @@ pub async fn detect_host_bridge(
     namespace: String,
     image_registry: Option<String>,
 ) -> Result<BridgeState, String> {
-    detect_with(&Kubectl::find()?, context, namespace, image_registry).await
+    let interfaces =
+        |node_ips: Vec<String>| async move { detect_bridge_candidates(&node_ips).await };
+    detect_with(
+        &Kubectl::find()?,
+        context,
+        namespace,
+        image_registry,
+        interfaces,
+    )
+    .await
 }
 
-async fn detect_with(
+async fn detect_with<Candidates>(
     kubectl: &Kubectl,
     context: String,
     namespace: String,
     registry: Option<String>,
-) -> Result<BridgeState, String> {
+    candidates_of: impl FnOnce(Vec<String>) -> Candidates,
+) -> Result<BridgeState, String>
+where
+    Candidates: std::future::Future<Output = Result<Vec<String>, String>>,
+{
     check_target(&context, &namespace)?;
     let image = probe_image(image_registry(registry.as_deref())?);
     if context == colima_context() {
@@ -468,7 +485,7 @@ async fn detect_with(
         })
         .unwrap_or_default();
 
-    let candidates = detect_bridge_candidates(&node_ips).await?;
+    let candidates = candidates_of(node_ips).await?;
     if candidates.is_empty() {
         return Ok(BridgeState::Unverified {
             candidates,
@@ -657,7 +674,10 @@ fn refusal_reason(stderr: &str, namespace: &str) -> Option<&'static str> {
     } else if has(&["(Forbidden)"]) {
         // Only RBAC says who cannot do what; quota, LimitRange and other admission plugins
         // refuse with the same code.
-        if has(&[
+        if has(&["is forbidden: status unknown for quota:"]) {
+            // The quota's usage is not computed yet: nothing to change, only to ask again.
+            Some("probe_not_run")
+        } else if has(&[
             "is forbidden: exceeded quota:",
             "is forbidden: failed quota:",
         ]) {
@@ -792,7 +812,9 @@ async fn answer_one(mut sock: tokio::net::TcpStream, value: &str) {
     let _ = sock.flush().await;
 }
 
-/// A value only this run's listener knows (and whoever can read the probe pod).
+/// A value that tells this run's listener from another server; it is not a secret. It can be
+/// read in the pod's spec (whoever may read pods, and API audit logs), in the arguments of the
+/// `kubectl` process on this Mac, and on the network path, which is plain HTTP.
 async fn run_value() -> Result<String, String> {
     use tokio::io::AsyncReadExt;
     let mut bytes = [0u8; 16];
@@ -1710,7 +1732,7 @@ mod bounded_tests {
                 host: "10.0.0.1".into(),
             };
             let refused = [
-                detect_with(&kubectl, context.into(), namespace.into(), None)
+                detect_with(&kubectl, context.into(), namespace.into(), None, loopback)
                     .await
                     .map(|_| ()),
                 preflight_with(&kubectl, HANG_LIMIT, context.into(), namespace.into())
@@ -1750,6 +1772,11 @@ mod bounded_tests {
             (QUOTA, "probe_quota"),
             (QUOTA_EXCEEDED, "probe_quota"),
             (LIMIT_RANGE, "probe_denied"),
+            // The quota's usage is not computed yet: asking again is all that is needed.
+            (
+                "Error from server (Forbidden): pods \"p\" is forbidden: status unknown for quota: compute, resources: limits.cpu",
+                "probe_not_run",
+            ),
             (TERMINATING, "namespace_terminating"),
             // A policy's own words are not the server's: a denial is read first.
             (DENIED_TERMINATING, "probe_denied"),
@@ -2013,6 +2040,81 @@ mod bounded_tests {
         assert!(stack.contains(&format!("image: {PROBE_IMAGE}\n")));
     }
 
+    /// The interfaces of a test: this Mac's loopback, whatever the nodes are.
+    async fn loopback(_node_ips: Vec<String>) -> Result<Vec<String>, String> {
+        Ok(vec!["127.0.0.1".into()])
+    }
+
+    async fn detect(stand: &StandIn) -> BridgeState {
+        let registry = Some("mirror.local".to_string());
+        detect_with(
+            &stand.kubectl(),
+            "ext".into(),
+            "kubemetal".into(),
+            registry,
+            loopback,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A cluster whose `run` does what `run` says, after noting the image it was given.
+    fn detecting(run: &str, pod: &str) -> StandIn {
+        StandIn::new(&format!(
+            "case \"$*\" in\n\
+             *\" get nodes \"*) echo '{{\"items\":[]}}';;\n\
+             *\" run \"*) while [ \"$1\" != --command ]; do [ \"$1\" = --image ] && echo \"$2\" > \"$DIR/image\"; shift; done; shift 2; {run};;\n\
+             *\" get pod \"*) {pod};;\n\
+             esac"
+        ))
+    }
+
+    const MIRRORED: &str = "mirror.local/curlimages/curl:8.21.0";
+
+    /// #415: detection end to end but for the cluster: the command the pod is given runs here
+    /// against the listener, so what the listener serves is what the script compares.
+    #[tokio::test]
+    async fn detection_verifies_with_the_pods_own_command_and_the_registrys_image() {
+        let stand = detecting(
+            "unset http_proxy HTTP_PROXY ALL_PROXY all_proxy; exec \"$@\"",
+            "exit 1",
+        );
+        assert_eq!(
+            detect(&stand).await,
+            BridgeState::Verified {
+                host: "127.0.0.1".into()
+            }
+        );
+        assert_eq!(stand.file("image").trim(), MIRRORED);
+    }
+
+    /// #415: a pull failure names the image that was asked for.
+    #[tokio::test]
+    async fn a_pull_failure_names_the_mirrored_image() {
+        let pending = r#"echo '{"status":{"phase":"Pending","containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}'"#;
+        let stand = detecting(&says(NOT_STARTED), pending);
+        let (code, detail) = unverified(detect(&stand).await);
+        assert_eq!(code, "probe_image_pull");
+        assert!(detail.starts_with(&format!("{MIRRORED}\n")), "{detail}");
+    }
+
+    /// #415: a registry nothing uses (L1 hides the field) does not stop a save.
+    #[test]
+    fn an_unused_registry_does_not_block_saving() {
+        let stand = StandIn::new("exit 1");
+        let saved = stand.0.join("deploy-target.json");
+        let mut target = DeployTarget::for_context("ext");
+        target.image_registry = Some("mirror".into());
+        assert_eq!(write_deploy_target(&saved, &target), Ok(()));
+        target.integration_level =
+            Some(crate::services::deploy_target::IntegrationLevel::FullStack);
+        assert!(write_deploy_target(&saved, &target).is_err());
+        // Saved before this rule: it loads, and is refused where it is used.
+        std::fs::write(&saved, serde_json::to_string(&target).unwrap()).unwrap();
+        let loaded = read_deploy_target_file(&saved).unwrap();
+        assert_eq!(loaded.image_registry.as_deref(), Some("mirror"));
+    }
+
     /// #415: the card's registry, saved or not, is checked before anything runs.
     #[tokio::test]
     async fn a_registry_that_is_not_one_starts_no_kubectl() {
@@ -2022,12 +2124,15 @@ mod bounded_tests {
             "ext".into(),
             "kubemetal".into(),
             Some("https://mirror.local".into()),
+            loopback,
         )
         .await
         .unwrap_err();
         assert!(why.starts_with("invalid_target:"), "{why}");
         let mut target = DeployTarget::for_context("ext");
         target.image_registry = Some("a b".into());
+        target.integration_level =
+            Some(crate::services::deploy_target::IntegrationLevel::FullStack);
         let saved = stand.0.join("deploy-target.json");
         assert!(write_deploy_target(&saved, &target).is_err());
         assert!(!saved.exists());

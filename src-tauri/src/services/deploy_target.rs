@@ -47,7 +47,9 @@ pub fn check_target(context: &str, namespace: &str) -> Result<(), String> {
 
 /// #415: the image registry from the card or the saved file. It becomes part of an image
 /// reference here and of YAML in `render.sh`, so only `host[:port][/path]` passes. `None`: no
-/// registry. One trailing `/` is dropped, as `render.sh` does.
+/// registry. One trailing `/` is dropped, as `render.sh` does. A host has a dot or a port, or is
+/// `localhost`: a single other word is read by the runtime as a Docker Hub name. A host has a dot or a port, or is
+/// `localhost`: a single other word is read by the runtime as a Docker Hub name.
 pub fn image_registry(value: Option<&str>) -> Result<Option<&str>, String> {
     let Some(typed) = value.filter(|typed| !typed.is_empty()) else {
         return Ok(None);
@@ -66,10 +68,18 @@ pub fn image_registry(value: Option<&str>) -> Result<Option<&str>, String> {
         Some((host, port)) => (host, Some(port)),
         None => (host, None),
     };
+    let number = |port: &str| {
+        port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n > 0)
+    };
     let valid = registry.len() <= 200
-        && part(host, ".-")
-        && port.is_none_or(|port| port.parse::<u16>().is_ok_and(|_| !port.starts_with('+')))
-        && parts.all(|path| part(path, "._-") && !path.contains(|c: char| c.is_ascii_uppercase()));
+        && (host.contains('.') || port.is_some() || host == "localhost")
+        && host.split('.').all(|label| part(label, "-"))
+        && port.is_none_or(number)
+        && parts.all(|path| {
+            part(path, "._-")
+                && !path.contains("..")
+                && !path.contains(|c: char| c.is_ascii_uppercase())
+        });
     if valid {
         return Ok(Some(registry));
     }
@@ -610,6 +620,8 @@ en0: flags=8863<UP,BROADCAST>
         for (typed, registry) in [
             ("mirror.local", "mirror.local"),
             ("registry:5000", "registry:5000"),
+            ("localhost", "localhost"),
+            ("localhost/proxy", "localhost/proxy"),
             (
                 "harbor.local:5000/proxy/docker-hub_1",
                 "harbor.local:5000/proxy/docker-hub_1",
@@ -640,6 +652,13 @@ en0: flags=8863<UP,BROADCAST>
             "mirror.local/a@sha256",
             "mirror_local",
             "mirror.local/..",
+            "mirror..local",
+            "mirror.local/a..b",
+            "mirror.local:0",
+            "mirror.-a",
+            // One word is read as a Docker Hub name, not as a host.
+            "mirror",
+            "mirror/proxy",
             &"a".repeat(201),
         ] {
             let why = image_registry(Some(typed)).expect_err(typed);

@@ -186,3 +186,32 @@ test('nothing says it is creating before the user agrees', async () => {
   assert.equal(hook().busy, null);
   globalThis.ask = async () => true;
 });
+
+// #415: a result is compared with what it was found for, so a typo taken back costs nothing.
+for (const [name, field, typed, was] of [
+  ['namespace', 'namespace', 'kubemeta', 'kubemetal'],
+  ['registry', 'image_registry', 'm', null],
+]) {
+  test(`a ${name} typed and taken back keeps the results`, async () => {
+    const hook = await deployHook({
+      detect_host_bridge: async () => ({ kind: 'verified', host: '10.0.0.1' }),
+      preflight_deploy_target: async () => ({ blockers: [] }),
+    });
+    await hook().detectBridge();
+    await hook().runPreflight();
+    hook().patchTarget({ [field]: typed });
+    assert.equal(hook().target.bridge.kind, 'unverified');
+    assert.equal(hook().preflight, null);
+    hook().patchTarget({ [field]: `${typed}x` });
+    hook().patchTarget({ [field]: was });
+    assert.deepEqual(hook().target.bridge, { kind: 'verified', host: '10.0.0.1' });
+    assert.ok(hook().preflight);
+    // Another context starts with nothing, also when picked back.
+    hook().selectContext('other');
+    hook().selectContext('ext');
+    hook().patchTarget({ namespace: 'team' });
+    hook().patchTarget({ namespace: 'kubemetal' });
+    assert.equal(hook().target.bridge.kind, 'unverified');
+    assert.equal(hook().preflight, null);
+  });
+}
