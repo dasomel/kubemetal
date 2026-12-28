@@ -78,6 +78,7 @@ export const MetricsPanel: React.FC<MetricsPanelProps> = ({ compact = false }) =
 
   return (
     <div className="animate-card-in rounded-xl bg-surface p-4 shadow-panel">
+      {/* #394: the cards follow this panel's width, not the window's. */}
       <div className="mb-4">
         <div className="text-label uppercase text-inkFaint mb-1">{t('metrics.hostMetrics')}</div>
         <h2 className="text-heading text-ink flex items-center gap-2">
@@ -86,109 +87,111 @@ export const MetricsPanel: React.FC<MetricsPanelProps> = ({ compact = false }) =
         </h2>
       </div>
 
-      {!metrics ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3" aria-busy="true">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="p-3 rounded-lg bg-surfaceRaised">
-              <div className="h-3 w-28 rounded-full bg-base animate-pulse mb-3" />
-              <div className="h-8 w-20 rounded-md bg-base animate-pulse mb-3" />
-              <div className="h-1.5 w-full rounded-full bg-base animate-pulse mb-3" />
-              <div className="h-3 w-40 rounded-full bg-base animate-pulse" />
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {/* 메모리 카드 */}
-          <div className="p-3 rounded-lg bg-surfaceRaised">
-            <div className="flex items-center gap-1.5 text-label uppercase text-inkFaint mb-2">
-              <Database className="w-3.5 h-3.5 text-primary" />
-              <span>{t('metrics.unifiedMemory')}</span>
-            </div>
-            <div className="flex items-baseline gap-1.5 mb-2">
-              <span className="text-metric tabular-nums text-ink font-mono">{usedRam}</span>
-              <span className="text-caption text-inkFaint">/ {totalRam} GB · {memPercent}%</span>
-            </div>
-            {/* ProgressBar */}
-            <div className="w-full h-1.5 bg-base rounded-full overflow-hidden mb-3" role="progressbar" aria-valuenow={memPercent} aria-valuemin={0} aria-valuemax={100}>
-              <div
-                className="h-full bg-primary transition-all duration-500 rounded-full"
-                style={{ width: `${Math.min(memPercent, 100)}%` }}
-              />
-            </div>
-            <p className="text-caption text-inkFaint flex items-center gap-1">
-              <Info className="w-3.5 h-3.5 shrink-0" />
-              {t('metrics.sysinfoNote')}
-            </p>
+      <div className="@container">
+        {!metrics ? (
+          <div className="grid grid-cols-1 @lg:grid-cols-3 gap-3" aria-busy="true">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="p-3 rounded-lg bg-surfaceRaised">
+                <div className="h-3 w-28 rounded-full bg-base animate-pulse mb-3" />
+                <div className="h-8 w-20 rounded-md bg-base animate-pulse mb-3" />
+                <div className="h-1.5 w-full rounded-full bg-base animate-pulse mb-3" />
+                <div className="h-3 w-40 rounded-full bg-base animate-pulse" />
+              </div>
+            ))}
           </div>
+        ) : (
+          <div className="grid grid-cols-1 @lg:grid-cols-3 gap-3">
+            {/* 메모리 카드 */}
+            <div className="p-3 rounded-lg bg-surfaceRaised">
+              <div className="flex items-center gap-1.5 text-label uppercase text-inkFaint mb-2">
+                <Database className="w-3.5 h-3.5 text-primary" />
+                <span>{t('metrics.unifiedMemory')}</span>
+              </div>
+              <div className="flex flex-wrap items-baseline gap-x-1.5 mb-2">
+                <span className="text-metric tabular-nums text-ink font-mono">{usedRam}</span>
+                <span className="text-caption text-inkFaint whitespace-nowrap">/ {totalRam} GB · {memPercent}%</span>
+              </div>
+              {/* ProgressBar */}
+              <div className="w-full h-1.5 bg-base rounded-full overflow-hidden mb-3" role="progressbar" aria-valuenow={memPercent} aria-valuemin={0} aria-valuemax={100}>
+                <div
+                  className="h-full bg-primary transition-all duration-500 rounded-full"
+                  style={{ width: `${Math.min(memPercent, 100)}%` }}
+                />
+              </div>
+              <p className="text-caption text-inkFaint flex items-center gap-1">
+                <Info className="w-3.5 h-3.5 shrink-0" />
+                {t('metrics.sysinfoNote')}
+              </p>
+            </div>
 
-          {/* CPU 카드 */}
-          <div className="p-3 rounded-lg bg-surfaceRaised">
-            <div className="flex items-center gap-1.5 text-label uppercase text-inkFaint mb-2">
-              <Cpu className="w-3.5 h-3.5 text-primary" />
-              <span>{t('metrics.hostCpuUsage')}</span>
+            {/* CPU 카드 */}
+            <div className="p-3 rounded-lg bg-surfaceRaised">
+              <div className="flex items-center gap-1.5 text-label uppercase text-inkFaint mb-2">
+                <Cpu className="w-3.5 h-3.5 text-primary" />
+                <span>{t('metrics.hostCpuUsage')}</span>
+              </div>
+              <div className="flex items-baseline gap-1.5 mb-2">
+                <span className="text-metric tabular-nums text-ink font-mono">{cpuPercent}</span>
+                <span className="text-caption text-inkFaint">%</span>
+              </div>
+              {/* ProgressBar */}
+              <div className="w-full h-1.5 bg-base rounded-full overflow-hidden mb-3" role="progressbar" aria-valuenow={cpuPercent} aria-valuemin={0} aria-valuemax={100}>
+                <div
+                  className="h-full bg-primary transition-all duration-500 rounded-full"
+                  style={{ width: `${Math.min(cpuPercent, 100)}%` }}
+                />
+              </div>
+              <p className="text-caption text-inkFaint flex items-center gap-1">
+                <Info className="w-3.5 h-3.5 shrink-0" />
+                {t('metrics.recommendedVm', { cpu: vmRec.cpu, memoryGb: vmRec.memoryGb })}
+              </p>
             </div>
-            <div className="flex items-baseline gap-1.5 mb-2">
-              <span className="text-metric tabular-nums text-ink font-mono">{cpuPercent}</span>
-              <span className="text-caption text-inkFaint">%</span>
-            </div>
-            {/* ProgressBar */}
-            <div className="w-full h-1.5 bg-base rounded-full overflow-hidden mb-3" role="progressbar" aria-valuenow={cpuPercent} aria-valuemin={0} aria-valuemax={100}>
-              <div
-                className="h-full bg-primary transition-all duration-500 rounded-full"
-                style={{ width: `${Math.min(cpuPercent, 100)}%` }}
-              />
-            </div>
-            <p className="text-caption text-inkFaint flex items-center gap-1">
-              <Info className="w-3.5 h-3.5 shrink-0" />
-              {t('metrics.recommendedVm', { cpu: vmRec.cpu, memoryGb: vmRec.memoryGb })}
-            </p>
-          </div>
 
-          {/* GPU 카드 */}
-          <div className="p-3 rounded-lg bg-surfaceRaised">
-            <div className="flex items-center gap-1.5 text-label uppercase text-inkFaint mb-2">
-              <Activity className="w-3.5 h-3.5 text-primary" />
-              <span>Apple Metal GPU</span>
+            {/* GPU 카드 */}
+            <div className="p-3 rounded-lg bg-surfaceRaised">
+              <div className="flex items-center gap-1.5 text-label uppercase text-inkFaint mb-2">
+                <Activity className="w-3.5 h-3.5 text-primary" />
+                <span>Apple Metal GPU</span>
+              </div>
+              <div className="flex items-baseline gap-1.5 mb-2">
+                {gpuPercent === undefined ? (
+                  <span className="text-bodyStrong text-inkFaint">{gpuUnavailable}</span>
+                ) : (
+                  <span className="text-metric tabular-nums text-ink font-mono">{gpuPercent}</span>
+                )}
+                <span className="text-caption text-inkFaint">
+                  {gpuPercent !== undefined && gpuMemGb !== undefined
+                    ? t('metrics.gpuUsageLabel', { memGb: gpuMemGb })
+                    : gpuPercent !== undefined
+                      ? t('metrics.gpuPercentOnlyLabel')
+                      : gpuMemGb !== undefined
+                        ? `${gpuMemGb} GB`
+                        : ''}
+                </span>
+              </div>
+              {/* ProgressBar */}
+              <div className="w-full h-1.5 bg-base rounded-full overflow-hidden mb-3" role="progressbar" aria-valuenow={gpuPercent ?? undefined} aria-valuemin={0} aria-valuemax={100}>
+                <div
+                  className="h-full bg-primary transition-all duration-500 rounded-full"
+                  style={{ width: `${Math.min(gpuPercent ?? 0, 100)}%` }}
+                />
+              </div>
+              <p className="text-caption text-inkFaint flex items-center gap-1">
+                <Info className="w-3.5 h-3.5 shrink-0" />
+                {t('metrics.gpuMonitoringNote')}
+              </p>
+              {/* 발열 — 장시간 학습에서 처리량을 떨어뜨리는 신호. NSProcessInfo 기반(D2 개정). */}
+              <p className="text-caption text-inkFaint flex items-center gap-1 mt-1">
+                <Thermometer className="w-3.5 h-3.5 shrink-0" />
+                {t('metrics.thermalLabel')}{' '}
+                <span className={thermal ? thermalTone[thermal] : 'text-inkFaint'}>
+                  {thermal ? thermalText[thermal] : t('mlx.guardrail.thermalUnavailable')}
+                </span>
+              </p>
             </div>
-            <div className="flex items-baseline gap-1.5 mb-2">
-              {gpuPercent === undefined ? (
-                <span className="text-bodyStrong text-inkFaint">{gpuUnavailable}</span>
-              ) : (
-                <span className="text-metric tabular-nums text-ink font-mono">{gpuPercent}</span>
-              )}
-              <span className="text-caption text-inkFaint">
-                {gpuPercent !== undefined && gpuMemGb !== undefined
-                  ? t('metrics.gpuUsageLabel', { memGb: gpuMemGb })
-                  : gpuPercent !== undefined
-                    ? t('metrics.gpuPercentOnlyLabel')
-                    : gpuMemGb !== undefined
-                      ? `${gpuMemGb} GB`
-                      : ''}
-              </span>
-            </div>
-            {/* ProgressBar */}
-            <div className="w-full h-1.5 bg-base rounded-full overflow-hidden mb-3" role="progressbar" aria-valuenow={gpuPercent ?? undefined} aria-valuemin={0} aria-valuemax={100}>
-              <div
-                className="h-full bg-primary transition-all duration-500 rounded-full"
-                style={{ width: `${Math.min(gpuPercent ?? 0, 100)}%` }}
-              />
-            </div>
-            <p className="text-caption text-inkFaint flex items-center gap-1">
-              <Info className="w-3.5 h-3.5 shrink-0" />
-              {t('metrics.gpuMonitoringNote')}
-            </p>
-            {/* 발열 — 장시간 학습에서 처리량을 떨어뜨리는 신호. NSProcessInfo 기반(D2 개정). */}
-            <p className="text-caption text-inkFaint flex items-center gap-1 mt-1">
-              <Thermometer className="w-3.5 h-3.5 shrink-0" />
-              {t('metrics.thermalLabel')}{' '}
-              <span className={thermal ? thermalTone[thermal] : 'text-inkFaint'}>
-                {thermal ? thermalText[thermal] : t('mlx.guardrail.thermalUnavailable')}
-              </span>
-            </p>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };

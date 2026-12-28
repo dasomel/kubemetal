@@ -603,11 +603,11 @@ mod tests {
         }
     }
 
-    /// 프런트의 `PORT_FORWARD_TOTAL`(useColima.ts)이 이 배열 길이와 어긋나면 진행률이
+    /// 프런트의 `PORT_FORWARD_TOTAL`(lib/forwards.ts)이 이 배열 길이와 어긋나면 진행률이
     /// 거짓말을 한다 — 예전에 실제로 어긋났다.
     #[test]
     fn jobs_count_matches_frontend_total() {
-        let ts = include_str!("../../../src/hooks/useColima.ts");
+        let ts = include_str!("../../../src/lib/forwards.ts");
         let declared = ts
             .lines()
             .find_map(|l| l.split("PORT_FORWARD_TOTAL = ").nth(1))
@@ -617,7 +617,7 @@ mod tests {
                     .find(|s| !s.is_empty())
                     .and_then(|n| n.parse::<usize>().ok())
             })
-            .expect("PORT_FORWARD_TOTAL not found in useColima.ts");
+            .expect("PORT_FORWARD_TOTAL not found in lib/forwards.ts");
         assert_eq!(
             declared,
             JOBS.len(),
