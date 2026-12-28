@@ -36,11 +36,13 @@
       "src/components/services/ProvisionPanel.tsx",
       "src/hooks/useColima.ts",
       "src/hooks/usePrefect.ts",
+      "src/hooks/useProvisionError.ts",
       "src/i18n/i18nContext.tsx",
       "src/i18n/translations.ts",
       "src/lib/forwardRefusal.ts",
       "src/lib/latestOnly.ts",
       "src/types/ipc.ts",
+      "tests/frontend/action-errors.test.mjs",
       "tests/frontend/kubectl-timeout.test.mjs",
       "tests/frontend/unread-pipeline.test.mjs",
       "tests/frontend/unread-states.test.mjs"
@@ -114,6 +116,17 @@
       "evidence": [
         "test:real kubectl probes, including the recorded write errors",
         "test:41 mutations, 40 failed a test, 1 equivalent"
+      ]
+    },
+    {
+      "id": "e4b",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Follow-up after review passed bdd95af, commit 77e904f: the deploy error is held by App and dropped on a new attempt, a success or a saved target; the install message is cleared on a new attempt or context; the scrolling error areas take focus and have labels; a long error is cut at line ends. Six frontend tests and one Rust test failed first. Seven guards removed one at a time each failed a test. The Python, rag and shell suites and the license check were not run again: their inputs did not change.",
+      "scope": "macOS Apple Silicon, isolated worktree, commit 77e904f; only this trace changed afterwards",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1072 passed, 0 failed, 13 ignored each",
+        "test:clippy -D warnings, fmt, tsc, 282 frontend tests, DESIGN.md lint, IPC, version and manifest checks, pnpm build passed"
       ]
     },
     {
