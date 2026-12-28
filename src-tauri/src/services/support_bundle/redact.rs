@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::userinfo;
+use super::{structured, userinfo};
 
 pub(super) const MASK: &str = "[REDACTED]";
 const MAX_LINE_BYTES: usize = 64 * 1024;
@@ -45,7 +45,7 @@ fn redact_json(value: &mut serde_json::Value) {
     }
 }
 
-fn sensitive_key(key: &str) -> bool {
+pub(super) fn sensitive_key(key: &str) -> bool {
     let normalized: String = key
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -422,8 +422,9 @@ fn standalone_tokens(line: &str) -> Spans {
     spans
 }
 
-/// The line with the union of `spans` masked; ranges that touch get one mask.
-fn masked(line: &str, mut spans: Spans) -> String {
+/// The line with the union of `spans` masked; ranges that touch get one mask. A range that
+/// starts at one of the (sorted) `scalars` replaces a JSON number, so its mask is quoted.
+fn masked(line: &str, mut spans: Spans, scalars: &[usize]) -> String {
     spans.sort_unstable();
     let mut out = String::with_capacity(line.len());
     let mut copied = 0;
@@ -433,11 +434,62 @@ fn masked(line: &str, mut spans: Spans) -> String {
             end = end.max(further);
         }
         out.push_str(&line[copied..start]);
+        let quote = if scalars.binary_search(&start).is_ok() {
+            "\""
+        } else {
+            ""
+        };
+        out.push_str(quote);
         out.push_str(MASK);
+        out.push_str(quote);
         copied = end;
     }
     out.push_str(&line[copied..]);
     out
+}
+
+/// `spans` of a serialized JSON line, moved off its structure so that the line stays JSON: of a
+/// string only whole characters and escapes are hidden, and a number, boolean or null that is
+/// touched is replaced by a quoted mask. Nothing but punctuation is left to show that was hidden.
+fn within_literals(json: &str, mut spans: Spans) -> (Spans, Vec<usize>) {
+    spans.sort_unstable();
+    let bytes = json.as_bytes();
+    let mut spans = spans.into_iter().peekable();
+    let mut reach = 0;
+    let mut touched = |from: usize, to: usize| {
+        while let Some((_, end)) = spans.next_if(|span| span.0 < to) {
+            reach = reach.max(end);
+        }
+        reach > from
+    };
+    let mut out = Spans::new();
+    let mut scalars = Vec::new();
+    let mut quoted = false;
+    let mut at = 0;
+    while at < bytes.len() {
+        let structure = |b: u8| b"{}[],: \t\r\n\"".contains(&b);
+        let (len, content) = match bytes[at] {
+            b'"' => {
+                quoted = !quoted;
+                (1, false)
+            }
+            b'\\' if quoted => (if bytes[at + 1] == b'u' { 6 } else { 2 }, true),
+            _ if quoted => (json[at..].chars().next().map_or(1, char::len_utf8), true),
+            b if structure(b) => (1, false),
+            _ => (
+                bytes[at..].iter().take_while(|&&b| !structure(b)).count(),
+                true,
+            ),
+        };
+        if content && touched(at, at + len) {
+            out.push((at, at + len));
+            if !quoted {
+                scalars.push(at);
+            }
+        }
+        at += len;
+    }
+    (out, scalars)
 }
 
 fn redact_pem(text: &str) -> String {
@@ -566,7 +618,9 @@ pub fn redact_text(text: &str, home: Option<&Path>) -> String {
         let out = if json.is_some() {
             spans.extend(userinfo::json_spans(source));
             spans.extend(userinfo::authority_spans(source));
-            masked(source, spans)
+            spans.extend(userinfo::literal_spans(source, structured::spans));
+            let (spans, scalars) = within_literals(source, spans);
+            masked(source, spans, &scalars)
         } else if carried_to > 0 {
             // Addresses are read from the line as it was written, the carried quote included.
             let shift = |at: usize| at.saturating_sub(MASK.len()) + carried_to;
@@ -577,10 +631,12 @@ pub fn redact_text(text: &str, home: Option<&Path>) -> String {
                 .collect();
             spans.push((0, carried_to));
             spans.extend(userinfo::spans(original));
-            masked(original, spans)
+            spans.extend(structured::spans(original));
+            masked(original, spans, &[])
         } else {
             spans.extend(userinfo::spans(source));
-            masked(source, spans)
+            spans.extend(structured::spans(source));
+            masked(source, spans, &[])
         };
         result.push_str(&out);
         if line.ends_with('\n') {
@@ -600,7 +656,31 @@ mod tests {
 
     #[test]
     fn test_ranges_of_several_rules_get_one_mask() {
-        assert_eq!(masked("abcdefg", vec![(3, 5), (1, 3)]), "a[REDACTED]fg");
+        assert_eq!(
+            masked("abcdefg", vec![(3, 5), (1, 3)], &[]),
+            "a[REDACTED]fg"
+        );
+    }
+
+    #[test]
+    fn test_a_range_inside_an_escape_hides_the_whole_escape() {
+        let json = r#"["a\u001fb\nc",12,true]"#;
+        let at = |text: &str| json.find(text).unwrap();
+        for (span, want) in [
+            ((at("01f"), at("01f") + 1), r#"["a[REDACTED]b\nc",12,true]"#),
+            (
+                (at("nc"), at("nc") + 1),
+                r#"["a\u001fb[REDACTED]c",12,true]"#,
+            ),
+            // A scalar that is only touched is replaced whole.
+            (
+                (at("2,"), at("rue")),
+                r#"["a\u001fb\nc","[REDACTED]","[REDACTED]"]"#,
+            ),
+        ] {
+            let (spans, scalars) = within_literals(json, vec![span]);
+            assert_eq!(masked(json, spans, &scalars), want);
+        }
     }
 
     #[test]

@@ -43,7 +43,7 @@
 //!
 //! Also passing an exception above: `alice://1#pw@h` (user `alice`, password `//1#pw`, reads as
 //! a URL whose host is `1`), and `7:90 -pw@h` (a numeric user and a password beginning with two
-//! digits and a space, read as a time).
+//! digits, or two digits and `Z`, then a space, a quote, `]` or `)`: read as a time).
 
 use super::redact::MASK;
 
@@ -483,6 +483,15 @@ pub(super) fn authority_spans(line: &str) -> Vec<(usize, usize)> {
 /// `spans` for the string literals of one serialized JSON line, so that no mask crosses the
 /// structure. The rule reads each string as written text, escapes undone.
 pub(super) fn json_spans(json: &str) -> Vec<(usize, usize)> {
+    literal_spans(json, spans)
+}
+
+/// `rule` run on every string literal of a serialized JSON line, escapes undone, with its ranges
+/// given where they are written.
+pub(super) fn literal_spans(
+    json: &str,
+    rule: fn(&str) -> Vec<(usize, usize)>,
+) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut chars = json.char_indices();
     while let Some((_, quote)) = chars.next() {
@@ -519,7 +528,7 @@ pub(super) fn json_spans(json: &str) -> Vec<(usize, usize)> {
             text.push(c);
             written.resize(text.len(), at);
         }
-        for (start, end) in spans(&text) {
+        for (start, end) in rule(&text) {
             found.push((written[start], written[end]));
         }
     }

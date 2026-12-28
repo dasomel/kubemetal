@@ -19,6 +19,7 @@ import unittest
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import structured_leaks  # noqa: E402
 import userinfo_leaks  # noqa: E402
 import verify_support_bundle as v  # noqa: E402
 
@@ -366,6 +367,20 @@ class UserinfoLeakTests(unittest.TestCase):
         self.assertEqual(list(userinfo_leaks.leaking_lines("token:[REDACTED] Zq2@h")), [1])
         self.assertEqual(list(userinfo_leaks.leaking_lines("9http://Zq1 [REDACTED]@h")), [1])
 
+    def test_the_reach_of_a_spaced_password_is_exact(self):
+        def at(head, offset):
+            return head + "x" * (head.index(":") + offset - len(head)) + "@h"
+        self.assertEqual(masked(at("u:Zq ", 127)), "[REDACTED]@h")
+        for line in (at("u:Zq ", 128), at("u:Zq /@s/ ", 128)):
+            self.assertEqual(masked(line), line)
+        self.assertTrue(masked(at("u:Zq a@b ", 128)).startswith("[REDACTED]@b x"))
+
+    def test_a_range_that_ends_in_a_masked_address_is_not_a_leak(self):
+        for line in ("image nginx:1.2 socks5h://[REDACTED]@db/x", "a:1 http:\\/\\/[REDACTED]@db"):
+            self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [], line)
+        for line in ("image nginx:Zq socks5h://[REDACTED] Zq@db/x", "u:Zq [REDACTED]@db"):
+            self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [1], line)
+
     def test_every_shape_of_the_shared_matrix_is_found(self):
         m = self.cases["matrix"]
         missed = []
@@ -407,6 +422,76 @@ class UserinfoLeakTests(unittest.TestCase):
             code, output = run(root)
         self.assertEqual(code, 1, output)
         self.assertIn("FAIL[url-userinfo] logs/app.log:2:", output)
+        self.assertNotIn("Zq", output)
+
+
+def structured_contexts(value):
+    """The contexts of the Rust tests: plain, escaped once to three times, and \\u0022."""
+    quote = lambda text: json.dumps(text, ensure_ascii=False)
+    lines = [f"2026-12-28 WARN {value} then retry 3", f"  {value}", f'{{"msg":{quote(value)},"n":1}}']
+    inner = value
+    for _ in range(3):
+        inner = quote(inner)
+        lines += [f"WARN got {inner} then retry 3", f'{{"msg":{quote(inner)},"n":1}}']
+    unicode = "\\\\".join(part.replace('\\"', "\\u0022") for part in quote(value).split("\\\\"))
+    return lines + [f"WARN got {unicode} then retry 3", f'{{"msg":{unicode},"n":1}}']
+
+
+class StructuredValueTests(unittest.TestCase):
+    """#406: the same cases as the Rust redactor's tests."""
+
+    def setUp(self):
+        with open(os.path.join(os.path.dirname(__file__), "structured_cases.json"), encoding="utf-8") as f:
+            self.cases = json.load(f)
+
+    def test_cases_match_the_redactor(self):
+        for line in self.cases["keep"]:
+            self.assertEqual(list(structured_leaks.leaking_lines(line)), [], line)
+        for given, want in self.cases["mask"]:
+            # A secret is marked `Zq`; the other rows only keep a JSON line valid.
+            if "Zq" in given:
+                self.assertTrue(list(structured_leaks.leaking_lines(given)), given)
+            self.assertEqual(list(structured_leaks.leaking_lines(want)), [], want)
+
+    def test_the_rule_hides_exactly_these_ranges(self):
+        for line, want in self.cases["rule"]:
+            out = line
+            for start, end in reversed(structured_leaks.spans(line)):
+                out = out[:start] + structured_leaks.MASK + out[end:]
+            self.assertEqual(out, want, line)
+
+    def test_every_shape_of_the_shared_matrix_is_found(self):
+        m = self.cases["matrix"]
+        missed = []
+        for key, (form, template), (_, password) in itertools.product(
+                m["keys"], m["forms"], m["passwords"]):
+            if form.startswith("plain") and " " in password:
+                continue  # the documented limit
+            escaped = lambda mark: password.replace("\\", "\\\\").replace(mark, "\\" + mark)
+            value = (template.replace("%k", key).replace("%d", escaped('"'))
+                     .replace("%s", escaped("'")).replace("%p", password))
+            missed += [line for line in structured_contexts(value)
+                       if list(structured_leaks.leaking_lines(line)) != [1]]
+        self.assertEqual(missed[:8], [], f"{len(missed)} not found")
+
+    def test_key_terms_match_the_redactor(self):
+        rust = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                            "src-tauri", "src", "services", "support_bundle", "redact.rs")
+        with open(rust, encoding="utf-8") as f:
+            body = f.read().split("fn sensitive_key(")[1].split("\nfn ")[0]
+        lists = [tuple(re.findall(r'"([a-z]+)"', part)) for part in
+                 (body.split("[", 1)[1].split("]", 1)[0],
+                  body.split("normalized.as_str(),")[1].split(")")[0],
+                  body.split('ends_with("key")')[1].split("]")[0])]
+        self.assertEqual(lists, [structured_leaks.TERMS, structured_leaks.EXACT,
+                                 structured_leaks.NOT_KEYS])
+
+    def test_a_bundle_with_a_secret_fails_without_repeating_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            build_bundle(root, extra_files={"logs/app.log": b'ok\npassword: Some("Zq1")\n'})
+            code, output = run(root)
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL[secret-value] logs/app.log:2:", output)
         self.assertNotIn("Zq", output)
 
 

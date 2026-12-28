@@ -3,7 +3,7 @@
 
 A bundle is untrusted input after import, so this checks the manifest against the schema the
 Rust side really serializes (SupportBundleManifest), recomputes every listed file's sha256,
-refuses traversal/symlinks, and looks for passwords left in addresses. Python stdlib only; no network, no app, no daemon.
+refuses traversal/symlinks, and looks for passwords left in addresses or after sensitive names. Python stdlib only; no network, no app, no daemon.
 
 Exit codes: 0 = every check ran and passed, 1 = at least one problem (bundle not verified),
 2 = usage error or the bundle/manifest could not be read at all.
@@ -21,6 +21,7 @@ import re
 import stat
 import sys
 
+import structured_leaks
 import userinfo_leaks
 
 MANIFEST_FILE = "manifest.json"
@@ -29,7 +30,7 @@ SUPPORTED_SCHEMA = 1  # SCHEMA_VERSION in support_bundle.rs
 # one is not something the service produced and is refused rather than hashed.
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 MANIFEST_MAX_BYTES = 16 * 1024 * 1024
-KNOWN_RULES_VERSION = 4  # REDACTION_RULES_VERSION
+KNOWN_RULES_VERSION = 5  # REDACTION_RULES_VERSION
 REQUIRED_FILES = ("app_info.json", "health_summary.json")  # always written by the service
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 CREATED_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -193,7 +194,7 @@ def validate_schema(m, rep):
         if red_ok:
             rep.note(f"redaction: mode={red['mode']} rules_version={red['rules_version']} "
                      f"review_before_sharing={red['review_before_sharing']} (best-effort denylist; "
-                     "only passwords in addresses are looked for here)")
+                     "only passwords in addresses and values after sensitive names are looked for here)")
         ok = ok and red_ok
     else:
         rep.fail("redaction-malformed", "redaction metadata absent or malformed")
@@ -294,6 +295,8 @@ def hash_file(root, rel, size_cap, rep):
     # only: the finding must not repeat what it found.
     for number in userinfo_leaks.leaking_lines(data.decode("utf-8", "replace")):
         rep.fail("url-userinfo", f"{rel}:{number}: a password or user name is left in an address")
+    for number in structured_leaks.leaking_lines(data.decode("utf-8", "replace")):
+        rep.fail("secret-value", f"{rel}:{number}: a value is left after a sensitive name")
     if rel == "health_summary.json":
         try:
             health = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dupes)

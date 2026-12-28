@@ -274,23 +274,26 @@ def spans(line):
 # One name, then only masks and what stands between them: another rule masked the same text,
 # or the name is a scheme (`name://[REDACTED]`).
 MASKED = re.compile(r"""(?:[^\s:=\0]*[:=])?[/\\\s\[\]"';,]*\0[\0\s\[\]"';,]*""")
+# What ends in a masked address was read across it (`nginx:1.2 socks5h://[REDACTED]@db`): the
+# writer leaves nothing before one that it would still hide.
+ADDRESS_MASKED = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:(?://|\\/\\/)\0\Z")
 
 
 def _leaks(line):
-    return any(not MASKED.fullmatch(line[start:end].replace(MASK, "\0"))
-               for start, end in spans(line))
+    ranges = (line[start:end].replace(MASK, "\0") for start, end in spans(line))
+    return any(not (MASKED.fullmatch(text) or ADDRESS_MASKED.search(text)) for text in ranges)
 
 
-def _strings(value):
+def strings_of(value):
     if isinstance(value, str):
         yield value
     elif isinstance(value, list):
         for item in value:
-            yield from _strings(item)
+            yield from strings_of(item)
     elif isinstance(value, dict):
         for key, item in value.items():
             yield key
-            yield from _strings(item)
+            yield from strings_of(item)
 
 
 def leaking_lines(text):
@@ -302,7 +305,7 @@ def leaking_lines(text):
         values = [line]
         if line.lstrip().startswith(("{", "[")):
             try:
-                values = list(_strings(json.loads(line)))
+                values = list(strings_of(json.loads(line)))
             except (ValueError, RecursionError):
                 pass
         if any(_leaks(value) for value in values):

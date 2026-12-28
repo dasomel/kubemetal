@@ -1,0 +1,566 @@
+{
+ "keep": [
+  "tokens: 512",
+  "max_tokens=4096",
+  "tokenizer: {'model_max_length': 4096}",
+  "author=Kim <kim> (team)",
+  "Missing key(s) in state_dict: \"lora_a.weight\", \"lora_b.weight\".",
+  "Iter 10: Train loss 2.301, Learning Rate 1.000e-05, It/sec 1.234, Tokens/sec 456.7, Trained Tokens 5120, Peak mem 8.123 GB",
+  "Trainable parameters: 0.042% (0.393M/932.0M)",
+  "Fetching 9 files: 100%|██████████| 9/9 [00:00<00:00, 27654.12it/s]",
+  "Setting `pad_token_id` to `eos_token_id`:151645 for open-end generation.",
+  "{'loss': 2.31, 'grad_norm': 1.2, 'learning_rate': 4.9e-05, 'epoch': 0.1}",
+  "{\"cfg\":{\"layers\":[1,2],\"tokens\":512},\"level\":\"info\",\"msg\":\"loaded (mlx) {ok}\"}",
+  "{\"msg\":\"invalid token: \",\"n\":1}",
+  "{\"msg\":\"wrong password: \",\"retry\":true,\"who\":\"a\"}",
+  "{\"msg\":\"enter password:\",\"next\":\"(none)\"}",
+  "INFO:     127.0.0.1:52100 - \"GET /v1/models?limit=10&offset=0 HTTP/1.1\" 200 OK",
+  "level=info msg=\"listening\" addr=127.0.0.1:8080 workers=4",
+  "python -m mlx_lm lora --model Qwen/Qwen2.5-0.5B --data ./data --iters 100",
+  "map[cpu:2 memory:4Gi]",
+  "&{Name:mlflow Ready:true}",
+  "  \"tokenizer_config\": {",
+  "/usr/bin/mlflow --host=0.0.0.0,--port=5000 --workers=2",
+  "say \\u0022auth: \\u0022 ok",
+  "password=\"\" ok",
+  "password: [REDACTED] ok",
+  "password: \"[REDACTED]\" ok",
+  "password: |",
+  "password: >"
+ ],
+ "mask": [
+  [
+   "{\"msg\":\"{\\\"password\\\":\\\"Zq\\\"}\"}",
+   "{\"msg\":\"{\\\"password\\\":\\\"[REDACTED]\\\"}\"}"
+  ],
+  [
+   "INFO {\"msg\":\"{\\\"password\\\":\\\"Zq\\\"}\"} done",
+   "INFO {\"msg\":\"{\\\"password\\\":\\\"[REDACTED]\\\"}\"} done"
+  ],
+  [
+   "INFO {\\u0022password\\u0022:\\u0022Zq\\u0022} done",
+   "INFO {\\u0022password\\u0022:\\u0022[REDACTED]\\u0022} done"
+  ],
+  [
+   "INFO {\\u0022auth\\u0022: \\u0022Zq\\u0022} done",
+   "INFO {\\u0022auth\\u0022: \\u0022[REDACTED]\\u0022} done"
+  ],
+  [
+   "password: Some(\"Zqa1\")",
+   "password: [REDACTED])"
+  ],
+  [
+   "auth=('u', 'Zqa1') ok",
+   "auth=[REDACTED]) ok"
+  ],
+  [
+   "password=Zq,Zq",
+   "password=[REDACTED]"
+  ],
+  [
+   "password=Zq;Zq&Zq'Zq\"Zq next",
+   "password=[REDACTED] next"
+  ],
+  [
+   "password=Zq,user=bob",
+   "password=[REDACTED],user=bob"
+  ],
+  [
+   "password=Zq,host:db",
+   "password=[REDACTED],host:db"
+  ],
+  [
+   "curl \"http://h/?x=1\" password=Zq,Zq\" -v",
+   "curl \"http://h/?x=1\" password=[REDACTED]\" -v"
+  ],
+  [
+   "map[password:Zq Zq] ok",
+   "map[password:[REDACTED]] ok"
+  ],
+  [
+   "&{User:bob Password:Zq Zq Host:db} ok",
+   "&{User:bob Password:[REDACTED]} ok"
+  ],
+  [
+   "password: Secret::new(\"Zq Zq\") end",
+   "password: [REDACTED]) end"
+  ],
+  [
+   "password: secrets.Value_1(\"Zq Zq\") end",
+   "password: [REDACTED]) end"
+  ],
+  [
+   "password: Creds { value: \"Zq }\" } end",
+   "password: [REDACTED] {[REDACTED]} end"
+  ],
+  [
+   "password: &Some(\"Zq )\") end",
+   "password: &Some([REDACTED]) end"
+  ],
+  [
+   "password: b'Zq Zq' end",
+   "password: [REDACTED]'[REDACTED]' end"
+  ],
+  [
+   "password: rb\"Zq Zq\" end",
+   "password: [REDACTED]\"[REDACTED]\" end"
+  ],
+  [
+   "password: a(b)Zq,Zq end",
+   "password: [REDACTED] end"
+  ],
+  [
+   "password: Some(\"Zq Zq",
+   "password: [REDACTED]"
+  ],
+  [
+   "password: \"Zq Zq",
+   "password: \"[REDACTED]"
+  ],
+  [
+   "{\"m\":\"a Cookie: Zq\",\"n\":\"Zq\"}",
+   "{\"m\":\"a Cookie: [REDACTED]\",\"[REDACTED]\":\"[REDACTED]\"}"
+  ],
+  [
+   "[\"no password: \",987654]",
+   "[\"no password: \",\"[REDACTED]\"]"
+  ],
+  [
+   "x={a} token :abc rest }",
+   "x={a} token :[REDACTED] rest }"
+  ],
+  [
+   "x={ token: abc rest }",
+   "x={ token: [REDACTED] rest }"
+  ],
+  [
+   "{x token=abc rest}",
+   "{x token=[REDACTED] rest}"
+  ],
+  [
+   "token:abc then {x}",
+   "token:[REDACTED] then {x}"
+  ],
+  [
+   "password: can't connect to db",
+   "password: [REDACTED] connect to db"
+  ],
+  [
+   "[x] map[password:Zq Zq",
+   "[x] map[password:[REDACTED]"
+  ],
+  [
+   "{password:Zq}Zq ok",
+   "{password:[REDACTED] ok"
+  ],
+  [
+   "say \\\"password: \"Zq Zq\" ok",
+   "say \\\"password: \"[REDACTED]\" ok"
+  ],
+  [
+   "say \\\\\\\"password: \\\"Zq Zq\\\" ok",
+   "say \\\\\\\"password: [REDACTED]"
+  ],
+  [
+   "password: list[\"Zq Zq\"] end",
+   "password: [REDACTED]] end"
+  ],
+  [
+   "f(password=Zq,Zq)]},;& ok",
+   "f(password=[REDACTED])]},;& ok"
+  ],
+  [
+   "password=Zq,user_name=a",
+   "password=[REDACTED],user_name=a"
+  ],
+  [
+   "password=Zq,my-host.x:1",
+   "password=[REDACTED],my-host.x:1"
+  ],
+  [
+   "password=Zq;n=1",
+   "password=[REDACTED];n=1"
+  ],
+  [
+   "password=Zq&n=1",
+   "password=[REDACTED]&n=1"
+  ],
+  [
+   "password=Zq,Zq\", next",
+   "password=[REDACTED]\", next"
+  ],
+  [
+   "password=f\"Zq\\\\u0022Zq\" end",
+   "password=[REDACTED]\"[REDACTED]\" end"
+  ],
+  [
+   "password: Some(\"Zq\\\\\") end",
+   "password: [REDACTED]) end"
+  ],
+  [
+   "password=Zq,:Zq ok",
+   "password=[REDACTED] ok"
+  ],
+  [
+   "password=Zqa\"",
+   "password=[REDACTED]\""
+  ],
+  [
+   "say \\\"password\\\": \\\"Zq Zq",
+   "say \\\"password\\\": \\\"[REDACTED]"
+  ],
+  [
+   "curl -H 'Authorization: Basic\n x' password: Some(\"Zq Zq\") ok",
+   "curl -H 'Authorization: [REDACTED]\n[REDACTED]' password: [REDACTED]) ok"
+  ]
+ ],
+ "matrix": {
+  "keys": [
+   "password",
+   "DB_PASSWORD",
+   "api_key",
+   "token",
+   "auth",
+   "secret",
+   "client.secret"
+  ],
+  "forms": [
+   [
+    "plain",
+    "%k=%p"
+   ],
+   [
+    "plain-colon",
+    "%k: %p"
+   ],
+   [
+    "double",
+    "%k: \"%d\""
+   ],
+   [
+    "single",
+    "%k='%s'"
+   ],
+   [
+    "some",
+    "%k: Some(\"%d\")"
+   ],
+   [
+    "ok",
+    "%k: Ok(\"%d\")"
+   ],
+   [
+    "tuple-struct",
+    "%k: Secret(\"%d\")"
+   ],
+   [
+    "nested",
+    "%k: Some(Secret::new(\"%d\"))"
+   ],
+   [
+    "struct",
+    "%k: Creds { user: \"a\", value: \"%d\" }"
+   ],
+   [
+    "field",
+    "Config { %k: Some(\"%d\"), port: 1 }"
+   ],
+   [
+    "tuple",
+    "%k=('u', '%s')"
+   ],
+   [
+    "list",
+    "%k=[\"%d\", \"x\"]"
+   ],
+   [
+    "dict",
+    "%k={'a': '%s'}"
+   ],
+   [
+    "bytes",
+    "%k=b'%s'"
+   ],
+   [
+    "fstring",
+    "%k=f\"%d\""
+   ],
+   [
+    "some-bytes",
+    "%k: Some(b\"%d\")"
+   ],
+   [
+    "go-map",
+    "map[%k:%p]"
+   ],
+   [
+    "go-map-second",
+    "map[user:a %k:%p]"
+   ],
+   [
+    "go-struct",
+    "&{%k:%p}"
+   ],
+   [
+    "go-plus-v",
+    "{User:a %k:%p Host:h}"
+   ]
+  ],
+  "passwords": [
+   [
+    "plain",
+    "ZqaZqb"
+   ],
+   [
+    "space",
+    "Zqa Zqb"
+   ],
+   [
+    "comma",
+    "Zqa,Zqb"
+   ],
+   [
+    "semicolon-amp",
+    "Zqa;&Zqb"
+   ],
+   [
+    "apostrophe",
+    "Zqa'Zqb"
+   ],
+   [
+    "quote",
+    "Zqa\"Zqb"
+   ],
+   [
+    "escaped-quote",
+    "Zqa\\\"Zqb"
+   ],
+   [
+    "backslash-end",
+    "ZqaZqb\\"
+   ],
+   [
+    "closers",
+    "Zqa)]}Zqb"
+   ],
+   [
+    "openers",
+    "Zqa([{Zqb"
+   ],
+   [
+    "colon-equals",
+    "Zqa:=Zqb"
+   ],
+   [
+    "multi-byte",
+    "Zqa한글Zqb"
+   ]
+  ]
+ },
+ "rule": [
+  [
+   "password=f\"a\\\\u0022b\" end",
+   "password=f\"[REDACTED]\" end"
+  ],
+  [
+   "password=\"ab\\\\\" end",
+   "password=\"[REDACTED]\" end"
+  ],
+  [
+   "password=\"a'b\" end",
+   "password=\"[REDACTED]\" end"
+  ],
+  [
+   "password=\\\"a\"b\\\" end",
+   "password=\\\"[REDACTED]\\\" end"
+  ],
+  [
+   "password=(\")\") end",
+   "password=([REDACTED]) end"
+  ],
+  [
+   "password=((a)b) end",
+   "password=([REDACTED]) end"
+  ],
+  [
+   "password=([a]b) end",
+   "password=([REDACTED]) end"
+  ],
+  [
+   "password={{a}b} end",
+   "password={[REDACTED]} end"
+  ],
+  [
+   "password=[[a]b] end",
+   "password=[[REDACTED]] end"
+  ],
+  [
+   "password=&Some(a b) end",
+   "password=&Some([REDACTED]) end"
+  ],
+  [
+   "password=a_b(c d) end",
+   "password=a_b([REDACTED]) end"
+  ],
+  [
+   "password=a.b(c d) end",
+   "password=a.b([REDACTED]) end"
+  ],
+  [
+   "password=a::b(c d) end",
+   "password=a::b([REDACTED]) end"
+  ],
+  [
+   "password=Creds {a b} end",
+   "password=Creds {[REDACTED]} end"
+  ],
+  [
+   "password=list[a b] end",
+   "password=list[[REDACTED]] end"
+  ],
+  [
+   "password=a,b_c=1",
+   "password=[REDACTED],b_c=1"
+  ],
+  [
+   "password=a,b-c:1",
+   "password=[REDACTED],b-c:1"
+  ],
+  [
+   "password=a,b.c=1",
+   "password=[REDACTED],b.c=1"
+  ],
+  [
+   "password=a,=b,:c end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password=a;n=1",
+   "password=[REDACTED];n=1"
+  ],
+  [
+   "password=a&n=1",
+   "password=[REDACTED]&n=1"
+  ],
+  [
+   "password=a b",
+   "password=[REDACTED] b"
+  ],
+  [
+   "password=abc\",x\" end",
+   "password=[REDACTED]\",x\" end"
+  ],
+  [
+   "password=a\"b end",
+   "password=a\"[REDACTED]"
+  ],
+  [
+   "password=abc\"b end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password=abc\"",
+   "password=[REDACTED]\""
+  ],
+  [
+   "f(password=abc,abc)]},;& ok",
+   "f(password=[REDACTED])]},;& ok"
+  ],
+  [
+   "\\u0022auth\\u0022: \\u0022a b\\u0022 end",
+   "\\u0022auth\\u0022: \\u0022[REDACTED]\\u0022 end"
+  ],
+  [
+   "password: > ",
+   "password: > "
+  ],
+  [
+   "password: |",
+   "password: |"
+  ],
+  [
+   "password:   ",
+   "password:   "
+  ],
+  [
+   "password: [REDACTED] end",
+   "password: [REDACTED] end"
+  ],
+  [
+   "password=\"\" end",
+   "password=\"\" end"
+  ],
+  [
+   "password: rb\"a b\" end",
+   "password: rb\"[REDACTED]\" end"
+  ],
+  [
+   "password: abc\"d e\" end",
+   "password: [REDACTED] e\" end"
+  ],
+  [
+   "-H \"password:\" \"x\"",
+   "-H \"password:\" \"x\""
+  ],
+  [
+   "say \\\"password: \"a b\" end",
+   "say \\\"password: \"[REDACTED]\" end"
+  ],
+  [
+   "{'password': 'a b'} end",
+   "{'password': '[REDACTED]'} end"
+  ],
+  [
+   "password: \"a b",
+   "password: \"[REDACTED]"
+  ],
+  [
+   "password=Some(a)b,c end",
+   "password=Some([REDACTED] end"
+  ],
+  [
+   "password=([x]) end",
+   "password=([REDACTED]) end"
+  ],
+  [
+   "password=Some(a b",
+   "password=Some([REDACTED]"
+  ],
+  [
+   "token:abc then {x}",
+   "token:[REDACTED] then {x}"
+  ],
+  [
+   "map[password:a b] end",
+   "map[password:[REDACTED]] end"
+  ],
+  [
+   "&{User:u Password:a b} end",
+   "&{User:u Password:[REDACTED]} end"
+  ],
+  [
+   "x={a} token :abc rest }",
+   "x={a} token :[REDACTED] rest }"
+  ],
+  [
+   "x={ token: abc rest }",
+   "x={ token: [REDACTED] rest }"
+  ],
+  [
+   "{x token=abc rest}",
+   "{x token=[REDACTED] rest}"
+  ],
+  [
+   "[x] map[password:a b",
+   "[x] map[password:[REDACTED]"
+  ],
+  [
+   "{password:a}b end",
+   "{password:[REDACTED] end"
+  ],
+  [
+   "map[password:a}b c] end",
+   "map[password:[REDACTED]] end"
+  ]
+ ]
+}

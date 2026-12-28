@@ -448,3 +448,20 @@ fn review_bypasses() {
     }
     assert!(leaks.is_empty(), "{leaks:#?}");
 }
+
+/// The reach of a password with a space: an `@` 127 bytes from the colon ends it, one at 128
+/// does not, also behind an `@` that is part of a name.
+#[test]
+fn the_reach_of_a_spaced_password_is_exact() {
+    let at = |head: &str, offset: usize| {
+        let colon = head.find(':').unwrap();
+        format!("{head}{}@h", "x".repeat(colon + offset - head.len()))
+    };
+    assert_eq!(redact_text(&at("u:Zq ", 127), None), "[REDACTED]@h");
+    for line in [at("u:Zq ", 128), at("u:Zq /@s/ ", 128)] {
+        assert_eq!(redact_text(&line, None), line);
+    }
+    // A second `@` at 128, beyond a space, is out of reach too.
+    let line = at("u:Zq a@b ", 128);
+    assert!(redact_text(&line, None).starts_with("[REDACTED]@b x"), "{line}");
+}
