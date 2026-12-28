@@ -63,11 +63,14 @@ STAND_IN = """
         sys.exit("boom in " + step + " key=s3cr3t-Value-386")
     with open(os.environ["FAKE_DVC_LOG"] + ".env", "a") as log:
         log.write("".join(k + "=" + v + "\\n" for k, v in os.environ.items()))
-    if os.environ.get("FAKE_DVC_HASHING") == step:  # silent and busy, like md5 of a large file
+    if os.environ.get("FAKE_DVC_SPIN") == step:  # busy and never done, like a lock retried forever
         import time
-        block, end = bytes(1 << 20), time.monotonic() + 7
+        end = time.monotonic() + 30  # bounded only so that a broken limit cannot leave it behind
         while time.monotonic() < end:
-            hashlib.md5(block)
+            pass
+    if os.environ.get("FAKE_DVC_SILENT") == step:  # says nothing, like md5 of a large file
+        import time
+        time.sleep(5)
     if args[0] == "init":
         Path(".dvc").mkdir(exist_ok=True)
         Path(".dvc/config").write_text("[core]\\n    no_scm = True\\n")
@@ -389,6 +392,8 @@ class StandInTest(unittest.TestCase):
                     code, result = self.commit()
                 self.assertEqual(code, 1, result)
                 self.assertIn("copying the data", result["error"])
+                if change == "rewrite, same size and time":
+                    self.assertIn("metadata such as a tag, attribute or hard link", result["error"])
                 self.assertEqual(self.verified, [])
                 (self.data / "late").unlink(missing_ok=True)
 
@@ -427,8 +432,18 @@ class StandInTest(unittest.TestCase):
             code, result = self.commit()
         self.assertEqual(code, 0, result)
 
-    def test_silent_step_that_is_computing_is_not_stopped(self):
-        with patch.dict(os.environ, {"FAKE_DVC_HASHING": "add", "KUBEMETAL_DVC_STALL_SECONDS": "4"}):
+    def test_step_that_spins_on_the_cpu_is_stopped(self):
+        started = time.monotonic()
+        with patch.dict(os.environ, {"FAKE_DVC_SPIN": "add", "KUBEMETAL_DVC_STALL_SECONDS": "2"}):
+            code, result = self.commit()
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(code, 1, result)
+        self.assertIn("failed at dvc add: no progress for 2 seconds", result["error"])
+
+    def test_add_may_be_silent_for_as_long_as_hashing_its_data_takes(self):
+        with open(self.data / "large", "wb") as stream:
+            stream.truncate(160 << 20)  # 8 s more at 20 MB/s, sparse so that it costs no disk
+        with patch.dict(os.environ, {"FAKE_DVC_SILENT": "add", "KUBEMETAL_DVC_STALL_SECONDS": "2"}):
             code, result = self.commit()
         self.assertEqual(code, 0, result)
 
@@ -867,8 +882,40 @@ class RealDvcRoundTripTest(unittest.TestCase):
         for n in range(40):
             (data / f"f{n}").write_text(str(n))
         self.stub.delay = 0.2
+        log = self.tmp / "clients.log"
+        self.env.update(self.customized(f"""
+            import sys
+            if any("dvc_backup.py" in arg for arg in sys.orig_argv):
+                from aiobotocore.session import AioSession
+                create = AioSession.create_client
+                def counted(self, *args, **kwargs):
+                    with open({str(log)!r}, "a") as out:
+                        out.write("client\\n")
+                    return create(self, *args, **kwargs)
+                AioSession.create_client = counted
+            """))
         self.assertEqual(self.commit(data)["status"], "ok")
         self.assertEqual(self.stub.events[:2], ["start", "end"])
+        # The one made when the filesystem connects and the one made at its first request.
+        self.assertIn(len(log.read_text().split()), (1, 2))
+
+    def test_credentials_without_list_or_head_permission_still_back_up(self):
+        data = self.directory()
+        for denied in ("LIST", "HEAD"):
+            with self.subTest(denied=denied):
+                self.stub.objects.clear()
+                self.stub.denied = {denied}
+                result = self.commit(data)
+                self.assertEqual(result["status"], "ok", result)
+                self.assertEqual(self.stub.refused, [], "asked for something the backup does not need")
+
+    def test_missing_bucket_fails_with_its_cause(self):
+        self.stub.no_bucket = True
+        result = self.commit(self.directory())
+        self.assertEqual(result["status"], "error", result)
+        self.assertIn("failed at upload and verification", result["error"])
+        self.assertIn("bucket", result["error"].lower())
+        self.assertEqual(self.stub.objects, {})
 
     def test_links_and_awkward_names_round_trip(self):
         data = self.tmp / "a:b"

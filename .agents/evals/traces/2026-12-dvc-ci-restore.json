@@ -32,10 +32,31 @@
       "id": "e4",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "Local run of the job's two commands on macOS arm64 with Python 3.14 in a fresh venv: the locked install succeeded and make test-dvc ran 54 tests with none skipped. Naming a dvc that does not exist made the target exit 2. actionlint exited 0 on ci.yml. The job has not run on a GitHub runner",
+      "summary": "Local run of the job's two commands on macOS arm64 with Python 3.14 in a fresh venv: the locked install succeeded and make test-dvc ran 54 tests with none skipped. Naming a dvc that does not exist made the target exit 2. actionlint exited 0 on ci.yml. The job had not run on a GitHub runner at this point",
       "scope": ".github/workflows/ci.yml",
       "evidence": [
         "test:make-test-dvc-54-passed",
+        "artifact:.github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "e4b",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "On commit 4091292 the dvc-restore job ran on a GitHub macos-15 runner and passed in 4m37s with 54 tests (CI run 52300334599)",
+      "scope": ".github/workflows/ci.yml",
+      "evidence": [
+        "ci:run-52300334599-dvc-restore-54-passed"
+      ]
+    },
+    {
+      "id": "e4c",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "For the review-fix commit, locally on macOS arm64 with the app venv's dvc 3.67.1: tests/rag/test_dvc_backup.py 57 passed, the other tests/rag files 155 passed, the other Python suites and scripts/ci checks passed, actionlint exited 0. ci.yml is unchanged by that commit. The dvc-restore job has not run on it, and it was not rerun in a fresh venv from the lock",
+      "scope": ".github/workflows/ci.yml",
+      "evidence": [
+        "test:test-dvc-backup-57-passed",
         "artifact:.github/workflows/ci.yml"
       ]
     },

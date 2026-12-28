@@ -37,6 +37,11 @@ _PART = 8 << 20
 # Seconds without progress before a step is stopped; there is no limit on the total time.
 _DVC_STALL = 600
 _TRANSFER_STALL = 120
+# Bytes per second. `dvc add` hashes everything before its first cache object appears and says
+# nothing meanwhile (measured), so it may be silent for this much longer. md5 does about 600 MB/s
+# here; the margin is for a busy or slow machine. CPU time is no sign of life: a lock that is
+# retried forever on a full disk uses it too.
+_HASH_RATE = 20_000_000
 
 
 class BackupError(Exception):
@@ -77,15 +82,6 @@ def _md5(path, tick=lambda: None) -> str:
             digest.update(chunk)
             tick()
     return digest.hexdigest()
-
-
-def _cpu_seconds(pid: int) -> int:
-    """Whole CPU seconds a process has used. dvc prints nothing while it hashes a large file."""
-    out = subprocess.run(["/bin/ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout
-    total = 0.0
-    for part in out.strip().replace("-", ":").split(":"):
-        total = total * 60 + float(part or 0)
-    return int(total)
 
 
 def _end_with(parent: int):
@@ -217,7 +213,8 @@ def _stage(source: Path, staged: Path):
                      if files.get(rel, (None, None))[1] != after.get(rel, (None, None))[1])
     if changed:
         raise BackupError("copying the data", f"{len(changed)} files changed while being copied "
-                          f"({', '.join(changed[:5])}); run the backup when nothing is writing to the data")
+                          f"({', '.join(changed[:5])}); a change of metadata such as a tag, attribute or hard "
+                          "link counts too. Run the backup again when nothing is writing to the data")
     return manifest, size, skipped
 
 
@@ -268,9 +265,11 @@ def _drop_damaged_cache(repo_dir: Path, manifest: dict):
             path.unlink()
 
 
-def _run(step: str, argv, cwd: Path, env: dict, stall: float, secrets, progress=lambda pid: None) -> str:
-    """Run a step, stopping it when neither its output nor ``progress(pid)`` moves for ``stall`` s."""
-    stall = float(env.get("KUBEMETAL_DVC_STALL_SECONDS", stall))
+def _run(step: str, argv, cwd: Path, env: dict, stall: float, secrets, progress=lambda: None,
+         extra: float = 0) -> str:
+    """Run a step, stopping it when neither its output nor ``progress()`` moves for
+    ``stall`` + ``extra`` s. KUBEMETAL_DVC_STALL_SECONDS replaces ``stall`` only."""
+    stall = float(env.get("KUBEMETAL_DVC_STALL_SECONDS", stall)) + extra
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=True)
@@ -287,18 +286,18 @@ def _run(step: str, argv, cwd: Path, env: dict, stall: float, secrets, progress=
     readers = [threading.Thread(target=read, args=(pipe,), daemon=True) for pipe in output]
     for reader in readers:
         reader.start()
-    seen = progress(proc.pid)
+    seen = progress()
     try:
         while True:
             try:
                 proc.wait(timeout=min(2.0, stall / 4))
                 break
             except subprocess.TimeoutExpired:
-                now = progress(proc.pid)
+                now = progress()
                 if now != seen:
                     seen, moved[0] = now, time.monotonic()
                 if time.monotonic() - moved[0] > stall:
-                    raise BackupError(step, f"no progress for {stall:g} seconds, so the step was stopped")
+                    raise BackupError(step, f"no progress for {stall:.0f} seconds, so the step was stopped")
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -390,12 +389,14 @@ def _transfer(repo_dir: Path, dvc_file: Path, manifest_file: Path) -> dict:
                                       f"object {item} is still missing or different after uploading it")
             return found
 
-        # One request before the threads start. s3fs 2026.4.0 takes a client that has not sent
+        # The first object alone, then the threads. s3fs 2026.4.0 takes a client that has not sent
         # anything for a closed one and builds another, so concurrent first calls kept doing that
-        # (measured over 600 files: 9 to 30 clients and more, 225 MB to 1.7 GB).
-        fs.exists(odb.oid_to_path(oid))
+        # (measured over 600 files: 9 to 30 clients and more, 225 MB to 1.7 GB). This is the GET
+        # that is needed anyway: a request of its own could need rights the backup does not.
+        first, *rest = paths.items()
+        found = [ensure(*first)]
         with ThreadPoolExecutor(8) as pool:
-            found = list(pool.map(lambda pair: ensure(*pair), paths.items()))
+            found += pool.map(lambda pair: ensure(*pair), rest)
         # The listing goes last: DVC takes it to mean that every file is there.
         if oid.endswith(".dir"):
             found.append(ensure(oid, checked_cache(oid)))
@@ -452,10 +453,10 @@ def _backup(step, secrets, source, remote_url, bucket, access_key, secret_key, d
         return sum(not name.endswith(".tmp") and not name.startswith("._")
                    for _, _, names in os.walk(repo_dir / ".dvc" / "cache") for name in names)
 
-    def dvc(name, *args):
+    def dvc(name, *args, hashing=0):
         step[0] = name
-        return _run(name, [dvc_bin, *args], repo_dir, local, _DVC_STALL, secrets,
-                    lambda pid: (cached(), _cpu_seconds(pid)))
+        return _run(name, [dvc_bin, *args], repo_dir, local, _DVC_STALL, secrets, cached,
+                    hashing / _HASH_RATE)
 
     step[0] = "preparing the backup directory"
     repo_dir.mkdir(parents=True, exist_ok=True)
@@ -486,7 +487,7 @@ def _backup(step, secrets, source, remote_url, bucket, access_key, secret_key, d
 
             step[0] = "cache check"
             _drop_damaged_cache(repo_dir, manifest)
-            dvc("dvc add", "add", f"{STAGING}/{source.name}")
+            dvc("dvc add", "add", f"{STAGING}/{source.name}", hashing=size)
             added = staging / f"{source.name}.dvc"
             fields = _dvc_fields(added)
             tracked = (int(fields.get("nfiles", 1)), int(fields.get("size", -1)))

@@ -24,6 +24,9 @@ class S3Stub:
         self.multiparts = 0
         self.delay = 0  # seconds before each request is handled, like a remote that is not next door
         self.events = []  # "start" and "end" of the requests, in order
+        self.denied = set()  # "HEAD", "LIST": answered 403, as for credentials without that right
+        self.no_bucket = False
+        self.refused = []  # what was answered because of the two above
         self.closing = threading.Event()
         stub = self
 
@@ -69,6 +72,17 @@ class S3Stub:
                     out, data = out + data[:size], data[size + 2:]
                 return out
 
+            def _refused(self, kind):
+                if stub.no_bucket:
+                    status, code = 404, "NoSuchBucket"
+                elif kind in stub.denied:
+                    status, code = 403, "AccessDenied"
+                else:
+                    return False
+                stub.refused.append(kind)
+                self._reply(status, f"<Error><Code>{code}</Code><Message>{code}</Message></Error>".encode())
+                return True
+
             def _object_headers(self, data):
                 return [("ETag", f'"{_etag(data)}"'),
                         ("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT"),
@@ -76,6 +90,8 @@ class S3Stub:
 
             def do_HEAD(self):
                 key, _ = self._target()
+                if self._refused("HEAD"):
+                    return
                 if "/" not in key.rstrip("/"):
                     return self._reply(200)
                 data = stub.objects.get(key)
@@ -85,7 +101,10 @@ class S3Stub:
 
             def do_GET(self):
                 key, query = self._target()
-                if "list-type" in query or "/" not in key.rstrip("/"):
+                listing = "list-type" in query or "/" not in key.rstrip("/")
+                if self._refused("LIST" if listing else "GET"):
+                    return
+                if listing:
                     return self._list(key.rstrip("/"), query)
                 data = stub.objects.get(key)
                 if data is None:
@@ -124,6 +143,8 @@ class S3Stub:
             def do_PUT(self):
                 key, query = self._target()
                 data = self._body()
+                if self._refused("PUT"):
+                    return
                 if stub.fail_puts:
                     return self._reply(403, b"<Error><Code>AccessDenied</Code><Message>denied</Message></Error>")
                 if "partNumber" in query:
@@ -135,6 +156,8 @@ class S3Stub:
             def do_POST(self):
                 key, query = self._target()
                 self._body()
+                if self._refused("POST"):
+                    return
                 bucket, _, name = key.partition("/")
                 if "uploads" in query:
                     return self._reply(200, (
