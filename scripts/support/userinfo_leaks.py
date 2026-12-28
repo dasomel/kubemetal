@@ -279,21 +279,27 @@ MASKED = re.compile(r"""(?:[^\s:=\0]*[:=])?[/\\\s\[\]"';,]*\0[\0\s\[\]"';,]*""")
 ADDRESS_MASKED = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:(?://|\\/\\/)\0\Z")
 
 
+def _ends_in_masked_address(text):
+    """Not with an "@" before the scheme: that may end a password of its own."""
+    address = ADDRESS_MASKED.search(text)
+    return address is not None and "@" not in text[:address.start()]
+
+
 def _leaks(line):
     ranges = (line[start:end].replace(MASK, "\0") for start, end in spans(line))
-    return any(not (MASKED.fullmatch(text) or ADDRESS_MASKED.search(text)) for text in ranges)
+    return any(not (MASKED.fullmatch(text) or _ends_in_masked_address(text)) for text in ranges)
 
 
-def strings_of(value):
+def _strings(value):
     if isinstance(value, str):
         yield value
     elif isinstance(value, list):
         for item in value:
-            yield from strings_of(item)
+            yield from _strings(item)
     elif isinstance(value, dict):
         for key, item in value.items():
             yield key
-            yield from strings_of(item)
+            yield from _strings(item)
 
 
 def leaking_lines(text):
@@ -305,7 +311,7 @@ def leaking_lines(text):
         values = [line]
         if line.lstrip().startswith(("{", "[")):
             try:
-                values = list(strings_of(json.loads(line)))
+                values = list(_strings(json.loads(line)))
             except (ValueError, RecursionError):
                 pass
         if any(_leaks(value) for value in values):

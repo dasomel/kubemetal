@@ -33,7 +33,10 @@ fn escaped(text: &str, quote: char) -> String {
 }
 
 fn written(form: &str, key: &str, password: &str) -> String {
+    let shell = |apostrophe: &str| format!("'{}'", password.replace('\'', apostrophe));
     form.replace("%k", key)
+        .replace("%h", &shell("'\"'\"'"))
+        .replace("%b", &shell("'\\''"))
         .replace("%d", &escaped(password, '"'))
         .replace("%s", &escaped(password, '\''))
         .replace("%p", password)
@@ -216,6 +219,11 @@ fn structured_cost_is_bounded() {
         "key=b'",
         "pass:aaaaaaaa",
         "password=&&&&",
+        "password='a'\\''",
+        "password=\"a\"b",
+        "password='\\' ",
+        "password=[REDACTED]",
+        "password=[REDACTED]'x ",
     ] {
         let line = unit.repeat((64 * 1024 - 16) / unit.len());
         for text in [

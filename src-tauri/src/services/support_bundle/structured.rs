@@ -4,15 +4,17 @@
 //! `scripts/support/structured_cases.json`.
 //!
 //! After `key` (its quote may be escaped any number of times, or written `\u0022`) and `:`/`=`:
-//! - a quote at escape depth `n`, also behind up to two letters (`b'`, `rb"`), runs to the next quote at depth `n`;
+//! - a quote at escape depth `n`, also behind up to two letters (`b'`, `rb"`), runs to the next quote at depth `n`,
+//!   and on over what is glued to it (`'a'\''b'`, `"a"b`);
 //! - `(`, `[`, `{`, also behind a name (`Some(`, `map[`, `&{`, `Creds {`), runs to the
 //!   balanced closer, quotes skipped;
 //! - anything else runs to the next space; a `, ; &` ends it only before another `name=` or
-//!   `name:`, and a quote only before a space or punctuation;
+//!   `name:`, and a quote only before a space, a separator or a closer;
 //! - `key:value` with no space inside `map[` or `{` (Go `%v`, `%+v`) runs to the last closer,
 //!   because a space there may belong to the value.
 //!
-//! A value without its closer runs to the end of the line.
+//! A value without its closer runs to the end of the line. Behind `[REDACTED]`, what is glued to
+//! the mask is hidden.
 //!
 //! Limits: an unquoted value with a space outside Go containers keeps what follows the space
 //! (prose cannot be told from it); one holding `,name=` or `,name:` keeps that tail; a value
@@ -99,6 +101,34 @@ fn skip_space(bytes: &[u8], mut at: usize) -> usize {
     at
 }
 
+/// What ends a value that goes on with nothing in between: space, a separator or a closer.
+fn stops(b: u8) -> bool {
+    b.is_ascii_whitespace() || b",;&|>)]}".contains(&b)
+}
+
+/// Where a value ends that goes on after its closing quote, as shell words are joined
+/// (`'a'\''b'`, `'a'"'"'b'`, `"a"b`): more quoted parts, escaped quotes and anything else glued.
+fn attached(bytes: &[u8], mut at: usize, quote: u8, run: usize) -> usize {
+    while at < bytes.len() {
+        match quote_at(bytes, at) {
+            Some((_, escapes, len)) if escapes > run => at += len,
+            // A shallower quote, or another quote before a stop, closes what is around the value.
+            Some((found, escapes, len))
+                if escapes < run
+                    || found != quote && bytes.get(at + len).is_none_or(|&b| stops(b)) =>
+            {
+                break;
+            }
+            Some((found, escapes, len)) => {
+                at = closing(bytes, at + len, found, escapes).map_or(bytes.len(), |end| end.1);
+            }
+            None if stops(bytes[at]) => break,
+            None => at += backslashes(bytes, at).max(1),
+        }
+    }
+    at
+}
+
 /// `name=` or `name:` at `at`.
 fn starts_pair(bytes: &[u8], at: usize) -> bool {
     let name = bytes[at..]
@@ -117,10 +147,7 @@ fn plain(bytes: &[u8], start: usize) -> (usize, usize) {
             break;
         }
         if let Some((_, _, len)) = quote_at(bytes, at) {
-            if bytes
-                .get(at + len)
-                .is_none_or(|b| !b.is_ascii_alphanumeric())
-            {
+            if bytes.get(at + len).is_none_or(|&b| stops(b)) {
                 break;
             }
             at += len;
@@ -130,7 +157,7 @@ fn plain(bytes: &[u8], start: usize) -> (usize, usize) {
     }
     let mut end = at;
     // The separator before a value is not in this set, so this stops inside the line.
-    while b",;&)]}".contains(&bytes[end - 1]) {
+    while b",;&)]}".contains(&bytes[end - 1]) && !bytes[..end].ends_with(MASK.as_bytes()) {
         end -= 1;
     }
     (at, end)
@@ -172,8 +199,16 @@ pub(super) fn spans(line: &str) -> Vec<(usize, usize)> {
         let colon = value;
         value = skip_space(bytes, value + 1);
         let rest = &line[value..];
-        // Nothing, a YAML block marker, or text already masked.
-        if matches!(&line[value..written.max(value)], "" | "|" | ">") || rest.starts_with(MASK) {
+        // Nothing, or a YAML block marker.
+        if matches!(&line[value..written.max(value)], "" | "|" | ">") {
+            continue;
+        }
+        // Text already masked: only what is glued to the mask is left to hide.
+        if rest.starts_with(MASK) {
+            // With nothing glued on, this masks the mask.
+            let (next, end) = plain(bytes, value + MASK.len());
+            found.push((value, end));
+            at = at.max(next);
             continue;
         }
         // `b'`, `rb"`, `f"`: up to two letters may stand before the quote.
@@ -193,10 +228,28 @@ pub(super) fn spans(line: &str) -> Vec<(usize, usize)> {
             {
                 continue;
             }
-            match closing(bytes, open + len, quote, run) {
-                Some((end, after)) => (open + len, end, after),
+            let (mut from, mut to, mut next) = match closing(bytes, open + len, quote, run) {
+                // With more glued on, the opening quote is hidden too: none is left unpaired.
+                Some((end, after)) => match attached(bytes, after, quote, run) {
+                    next if next > after => (open, next, next),
+                    next => (open + len, end, next),
+                },
                 None => (open + len, bytes.len(), bytes.len()),
+            };
+            // A shell ends `'…'` at the first `'`, backslash or not (`'a\'"'"'b'`). Python does
+            // not (`b'a\'"b'`), so this reading only ever hides further.
+            if quote == b'\'' && run == 0 {
+                let shell = bytes[open + len..].iter().position(|&b| b == b'\'');
+                let shell = shell.map(|found| open + len + found + 1);
+                if let Some(after) = shell.filter(|&at| matches!(bytes.get(at), Some(b'"' | b'\\')))
+                {
+                    let further = attached(bytes, after, quote, run);
+                    if further > next {
+                        (from, to, next) = (open, further, further);
+                    }
+                }
             }
+            (from, to, next)
         } else if let Some(open) = opener(bytes, value) {
             match balanced(bytes, open) {
                 // What is glued behind the closer is part of the value too.

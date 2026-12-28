@@ -26,7 +26,10 @@
   "password: [REDACTED] ok",
   "password: \"[REDACTED]\" ok",
   "password: |",
-  "password: >"
+  "password: >",
+  "password=[REDACTED],user=bob",
+  "password: [REDACTED]' https://x",
+  "msg=\"the password: '[REDACTED]'\" ok"
  ],
  "mask": [
   [
@@ -212,6 +215,38 @@
   [
    "curl -H 'Authorization: Basic\n x' password: Some(\"Zq Zq\") ok",
    "curl -H 'Authorization: [REDACTED]\n[REDACTED]' password: [REDACTED]) ok"
+  ],
+  [
+   "password='Zq'\\''Zq' ok",
+   "password=[REDACTED] ok"
+  ],
+  [
+   "password='Zq'\"'\"'Zq Zq' ok",
+   "password=[REDACTED] ok"
+  ],
+  [
+   "password=\"Zq\"Zq ok",
+   "password=[REDACTED] ok"
+  ],
+  [
+   "password=[REDACTED]Zq ok",
+   "password=[REDACTED] ok"
+  ],
+  [
+   "password=[REDACTED],Zq ok",
+   "password=[REDACTED] ok"
+  ],
+  [
+   "password=[REDACTED]\"Zq ok",
+   "password=[REDACTED] ok"
+  ],
+  [
+   "password=[REDACTED])Zq ok",
+   "password=[REDACTED] ok"
+  ],
+  [
+   "password: [REDACTED]) end",
+   "password: [REDACTED] end"
   ]
  ],
  "matrix": {
@@ -304,6 +339,30 @@
    [
     "go-plus-v",
     "{User:a %k:%p Host:h}"
+   ],
+   [
+    "shlex",
+    "%k=%h"
+   ],
+   [
+    "shell-backslash",
+    "%k=%b"
+   ],
+   [
+    "glued-word",
+    "%k='%s'Zqz"
+   ],
+   [
+    "glued-quote",
+    "%k=\"x\"'%s'"
+   ],
+   [
+    "glued-double",
+    "%k=\"x\"\"%d\""
+   ],
+   [
+    "glued-after",
+    "%k=\"%d\"Zqz"
    ]
   ],
   "passwords": [
@@ -561,6 +620,146 @@
   [
    "map[password:a}b c] end",
    "map[password:[REDACTED]] end"
+  ],
+  [
+   "password=\"a b\",x",
+   "password=\"[REDACTED]\",x"
+  ],
+  [
+   "password='a b'\",x",
+   "password='[REDACTED]'\",x"
+  ],
+  [
+   "password=\"a b\";x",
+   "password=\"[REDACTED]\";x"
+  ],
+  [
+   "password='a b'\";x",
+   "password='[REDACTED]'\";x"
+  ],
+  [
+   "password=\"a b\"&x",
+   "password=\"[REDACTED]\"&x"
+  ],
+  [
+   "password='a b'\"&x",
+   "password='[REDACTED]'\"&x"
+  ],
+  [
+   "password=\"a b\"|x",
+   "password=\"[REDACTED]\"|x"
+  ],
+  [
+   "password='a b'\"|x",
+   "password='[REDACTED]'\"|x"
+  ],
+  [
+   "password=\"a b\">x",
+   "password=\"[REDACTED]\">x"
+  ],
+  [
+   "password='a b'\">x",
+   "password='[REDACTED]'\">x"
+  ],
+  [
+   "password=\"a b\")x",
+   "password=\"[REDACTED]\")x"
+  ],
+  [
+   "password='a b'\")x",
+   "password='[REDACTED]'\")x"
+  ],
+  [
+   "password=\"a b\"]x",
+   "password=\"[REDACTED]\"]x"
+  ],
+  [
+   "password='a b'\"]x",
+   "password='[REDACTED]'\"]x"
+  ],
+  [
+   "password=\"a b\"}x",
+   "password=\"[REDACTED]\"}x"
+  ],
+  [
+   "password='a b'\"}x",
+   "password='[REDACTED]'\"}x"
+  ],
+  [
+   "password=\"a b\" x",
+   "password=\"[REDACTED]\" x"
+  ],
+  [
+   "password='a b'\" x",
+   "password='[REDACTED]'\" x"
+  ],
+  [
+   "password='a'\\''b c' end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password='a'\"'\"' b' end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password=\"a\"b end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password=\"a\"\"b c\" end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "say \\\"password\\\": \\\"a b\\\"\", \"n",
+   "say \\\"password\\\": \\\"[REDACTED]\\\"\", \"n"
+  ],
+  [
+   "password=\\\"a b\\\"\\\"c d\\\" end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password=[REDACTED]x end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password=[REDACTED]'#x end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password=[REDACTED]'[REDACTED]' end",
+   "password=[REDACTED]' end"
+  ],
+  [
+   "password='a b\\'x' end",
+   "password='[REDACTED]' end"
+  ],
+  [
+   "password=\"a b\\\"c\" end",
+   "password=\"[REDACTED]\" end"
+  ],
+  [
+   "password='a\\'\"b' c\" end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password=b'a\\'\"|x' end",
+   "password=b'[REDACTED]' end"
+  ],
+  [
+   "\"password='a b'\"",
+   "\"password='[REDACTED]'\""
+  ],
+  [
+   "password=\"a b\\\"\" c\" end",
+   "password=\"[REDACTED]\" c\" end"
+  ],
+  [
+   "password='a\\'\\''b c' end",
+   "password=[REDACTED] end"
+  ],
+  [
+   "password=\"a'\" end",
+   "password=\"[REDACTED]\" end"
   ]
  ]
 }

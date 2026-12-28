@@ -463,5 +463,8 @@ fn the_reach_of_a_spaced_password_is_exact() {
     }
     // A second `@` at 128, beyond a space, is out of reach too.
     let line = at("u:Zq a@b ", 128);
-    assert!(redact_text(&line, None).starts_with("[REDACTED]@b x"), "{line}");
+    assert!(
+        redact_text(&line, None).starts_with("[REDACTED]@b x"),
+        "{line}"
+    );
 }

@@ -378,7 +378,8 @@ class UserinfoLeakTests(unittest.TestCase):
     def test_a_range_that_ends_in_a_masked_address_is_not_a_leak(self):
         for line in ("image nginx:1.2 socks5h://[REDACTED]@db/x", "a:1 http:\\/\\/[REDACTED]@db"):
             self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [], line)
-        for line in ("image nginx:Zq socks5h://[REDACTED] Zq@db/x", "u:Zq [REDACTED]@db"):
+        for line in ("image nginx:Zq socks5h://[REDACTED] Zq@db/x", "u:Zq [REDACTED]@db",
+                     "admin:Zq@db1 http://[REDACTED]@db2"):
             self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [1], line)
 
     def test_every_shape_of_the_shared_matrix_is_found(self):
@@ -437,6 +438,13 @@ def structured_contexts(value):
     return lines + [f"WARN got {unicode} then retry 3", f'{{"msg":{unicode},"n":1}}']
 
 
+def structured_value(template, key, password):
+    escaped = lambda mark: password.replace("\\", "\\\\").replace(mark, "\\" + mark)
+    shell = lambda apostrophe: "'" + password.replace("'", apostrophe) + "'"
+    return (template.replace("%k", key).replace("%h", shell("'\"'\"'")).replace("%b", shell("'\\''"))
+            .replace("%d", escaped('"')).replace("%s", escaped("'")).replace("%p", password))
+
+
 class StructuredValueTests(unittest.TestCase):
     """#406: the same cases as the Rust redactor's tests."""
 
@@ -467,12 +475,39 @@ class StructuredValueTests(unittest.TestCase):
                 m["keys"], m["forms"], m["passwords"]):
             if form.startswith("plain") and " " in password:
                 continue  # the documented limit
-            escaped = lambda mark: password.replace("\\", "\\\\").replace(mark, "\\" + mark)
-            value = (template.replace("%k", key).replace("%d", escaped('"'))
-                     .replace("%s", escaped("'")).replace("%p", password))
+            value = structured_value(template, key, password)
             missed += [line for line in structured_contexts(value)
                        if list(structured_leaks.leaking_lines(line)) != [1]]
         self.assertEqual(missed[:8], [], f"{len(missed)} not found")
+
+    def test_partly_masked_lines_are_all_found(self):
+        m = self.cases["matrix"]
+        mask = structured_leaks.MASK
+        missed = []
+        for (form, template), (_, password) in itertools.product(m["forms"], m["passwords"]):
+            if form.startswith("plain") and " " in password:
+                continue
+            value = lambda secret: structured_value(template, "password", secret)
+            partly = [
+                value(mask + password),  # the head of the value masked
+                value(password + mask),  # its tail
+                f"{value(mask)} and {value(password)}",  # one of two secrets
+                f"{value(password)} and {value(mask)}",
+            ]
+            missed += [line for given in partly for line in structured_contexts(given)
+                       if not list(structured_leaks.leaking_lines(line))]
+        self.assertEqual(missed[:8], [], f"{len(missed)} not found")
+
+    def test_json_objects_are_walked_as_the_writer_walks_them(self):
+        for line in ('{"password":"Zq"}', '{"password":123}', '{"a":[{"token":null}]}',
+                     '["--token","Zq"]', '["--token=Zq"]', '{"secret":{"v":"Zq"}}',
+                     '{"password":"Zq","password":"[REDACTED]"}', '{"password":"[REDACTED]Zq"}',
+                     '["--password","[REDACTED]","--token","Zq"]', '["--token=[REDACTED] Zq"]',
+                     '{"x auth=Zq":1}'):
+            self.assertEqual(list(structured_leaks.leaking_lines(line)), [1], line)
+        for line in ('{"password":"[REDACTED]"}', '["--token","[REDACTED]","x"]',
+                     '["--token=[REDACTED]","--n=1"]', '{"user":"bob","n":123}'):
+            self.assertEqual(list(structured_leaks.leaking_lines(line)), [], line)
 
     def test_key_terms_match_the_redactor(self):
         rust = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",

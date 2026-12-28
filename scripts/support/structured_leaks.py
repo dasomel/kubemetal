@@ -5,9 +5,10 @@ import json
 import re
 import string
 
-from userinfo_leaks import MASK, strings_of
+from userinfo_leaks import MASK
 
 SPACE = " \t\n\r\x0c"  # Rust is_ascii_whitespace
+STOPS = SPACE + ",;&|>)]}"
 ALNUM = frozenset(string.ascii_letters + string.digits)
 KEY = re.compile(r"[A-Za-z0-9_.\-]+")
 BACKSLASHES = re.compile(r"\\*")
@@ -97,6 +98,31 @@ def _opener(line, at):
     return end if line[end:end + 1] in ("(", "[") else None
 
 
+def _stops(c):
+    return c in STOPS
+
+
+def _attached(line, at, quote, run):
+    """Where a value ends that goes on after its closing quote, as shell words are joined."""
+    while at < len(line):
+        found = _quote_at(line, at)
+        if not found:
+            if _stops(line[at]):
+                break
+            at += max(_run(line, at), 1)
+            continue
+        other, escapes, length = found
+        if escapes > run:
+            at += length
+            continue
+        after = line[at + length:at + length + 1]
+        if escapes < run or (other != quote and (not after or _stops(after))):
+            break
+        closed = _closing(line, at + length, other, escapes)
+        at = closed[1] if closed else len(line)
+    return at
+
+
 def _plain(line, start):
     at = start
     while at < len(line) and line[at] not in SPACE:
@@ -105,13 +131,13 @@ def _plain(line, start):
         found = _quote_at(line, at)
         if found:
             after = line[at + found[2]:at + found[2] + 1]
-            if after not in ALNUM:
+            if not after or _stops(after):
                 break
             at += found[2]
             continue
         at += max(_run(line, at), 1)
     end = at
-    while line[end - 1] in ",;&)]}":
+    while line[end - 1] in ",;&)]}" and not line.endswith(MASK, 0, end):
         end -= 1
     return at, end
 
@@ -139,7 +165,12 @@ def spans(line):
         if line[colon:colon + 1] not in (":", "="):
             continue
         value = _skip_space(line, colon + 1)
-        if line[value:max(value, written)] in ("", "|", ">") or line.startswith(MASK, value):
+        if line[value:max(value, written)] in ("", "|", ">"):
+            continue
+        if line.startswith(MASK, value):
+            nxt, end = _plain(line, value + len(MASK))
+            found.append((value, end))
+            resume = max(at, nxt)
             continue
         opened = value
         while opened < value + 2 and line[opened:opened + 1] and line[opened] in string.ascii_letters:
@@ -151,8 +182,21 @@ def spans(line):
             if (closed is None and line.endswith(token, 0, start)
                     and not line.endswith("\\", 0, start - length)):
                 continue
-            end = _closing(line, opened + length, mark, run)
-            span, nxt = (opened + length, end[0] if end else len(line)), end[1] if end else len(line)
+            closing = _closing(line, opened + length, mark, run)
+            end, nxt = closing if closing else (len(line), len(line))
+            begin = opened + length
+            if closing:
+                nxt = _attached(line, closing[1], mark, run)
+                if nxt > closing[1]:
+                    begin, end = opened, nxt
+            # A shell ends '...' at the first ', backslash or not; this only ever hides further.
+            if mark == "'" and run == 0:
+                shell = line.find("'", opened + length) + 1
+                if shell and line[shell:shell + 1] in ('"', "\\"):
+                    further = _attached(line, shell, mark, run)
+                    if further > nxt:
+                        begin, end, nxt = opened, further, further
+            span = (begin, end)
         elif (bracket := _opener(line, value)) is not None:
             close = _balanced(line, bracket)
             if close is None:
@@ -177,15 +221,47 @@ def _leaks(line):
                for start, end in spans(line))
 
 
+class Pairs(list):
+    """An object as written: a repeated key hides none of its values."""
+
+
+def _json_leaks(value):
+    """Walked as redact_json walks it: what follows a sensitive name must be exactly the mask."""
+    if isinstance(value, str):
+        return _leaks(value)
+    if isinstance(value, Pairs):
+        return any(_leaks(key) or (item != MASK if sensitive_key(key) else _json_leaks(item))
+                   for key, item in value)
+    if not isinstance(value, list):
+        return False
+    mask_next = False
+    for item in value:
+        if mask_next:
+            mask_next = False
+            if item != MASK:
+                return True
+            continue
+        if isinstance(item, str) and item.startswith("--"):
+            key, equals, given = item[2:].partition("=")
+            if sensitive_key(key):
+                if equals and given != MASK:
+                    return True
+                mask_next = not equals
+        if _json_leaks(item):
+            return True
+    return False
+
+
 def leaking_lines(text):
     """Numbers of the lines that still hold such a secret. A JSON line is read value by value,
     as the writer redacts it."""
     for number, line in enumerate(text.split("\n"), 1):
-        values = [line]
         if line.lstrip().startswith(("{", "[")):
             try:
-                values = list(strings_of(json.loads(line)))
+                if _json_leaks(json.loads(line, object_pairs_hook=Pairs)):
+                    yield number
+                continue
             except (ValueError, RecursionError):
                 pass
-        if any(_leaks(value) for value in values):
+        if _leaks(line):
             yield number
