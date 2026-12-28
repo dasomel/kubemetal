@@ -13,6 +13,7 @@
       "docs/mistakes-log.md",
       "src-tauri/src/commands/deploy_target.rs",
       "src-tauri/src/lib.rs",
+      "src-tauri/src/services/bounded.rs",
       "src-tauri/src/services/deploy_operation.rs",
       "src-tauri/src/services/deploy_operation/tests.rs",
       "src-tauri/src/services/deploy_target.rs",
@@ -51,13 +52,13 @@
     {
       "id": "e4",
       "type": "regression_verification",
-      "summary": "Ran the parts of make verify on commit 73961be; only this trace changed afterwards.",
+      "summary": "Ran the parts of make verify on commit 8986947; only this trace changed afterwards.",
       "status": "passed",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites; kubectl stand-ins and a loopback stub, no real cluster",
       "evidence": [
-        "test:cargo test --locked --lib three times: 1091 passed, 0 failed, 13 ignored each",
+        "test:cargo test --locked --lib three times: 1092 passed, 0 failed, 13 ignored each",
         "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
-        "test:pnpm test:frontend 292 passed; tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license-check, pnpm build: exit 0",
+        "test:pnpm test:frontend 293 passed; tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license-check, pnpm build: exit 0",
         "test:unittest rag 212, mlx 89, support 46 (1 skipped), cumetal 60, kagent 22, bundle manifests 4: OK",
         "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0",
         "runtime:kubectl 1.38 against a loopback stub API server: missing namespace, Kyverno denial, forbidden, PodSecurity, image pull, curl failure and success gave the intended reason codes; --overrides set activeDeadlineSeconds 120 and kept the container"
