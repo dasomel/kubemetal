@@ -68,7 +68,8 @@ export interface ClusterStatus {
   stack_provisioned: boolean;
   /** D63: 스택 조회 실패 — 값이 있으면 위 스택 필드는 관측값이 아니다. */
   stack_probe_error: string | null;
-  /** D63: `colima status` 조회 실패 — 값이 있으면 `is_running`을 포함한 위 필드는 관측값이 아니다. */
+  /** D63: `colima status` 조회 실패 — 값이 있으면 `is_running`을 포함한 위 필드는 관측값이 아니다.
+   * 응답이 없었으면(#412) `kubectl_timeout:` 코드라 `errorText`로 번역한다. */
   status_probe_error: string | null;
 }
 

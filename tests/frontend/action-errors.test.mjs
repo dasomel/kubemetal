@@ -272,7 +272,9 @@ async function kagentView() {
     await settle();
   };
   const text = () => JSON.stringify(tree);
-  return { reads, state, settle, select, answer, text, tree: () => tree };
+  const busy = () => find(tree, (n) => n.type === 'button'
+    && JSON.stringify(n.props.children ?? '').includes('kagent.refresh')).props.disabled;
+  return { reads, state, settle, select, answer, text, busy, tree: () => tree };
 }
 
 // #412: diagnostics answer late; by then another context may be selected.
@@ -290,10 +292,25 @@ test('diagnostics of a context no longer selected are dropped', async () => {
   await view.select('third');
   await view.answer('other');
   assert.ok(!view.text().includes('diagnosis of other'), 'a late answer');
+  assert.ok(view.busy(), 'the read of the selected context still runs');
   await view.answer('third');
-  await view.answer('other', 'late failure');
+  await view.select('fourth');
+  await view.select('third');
+  await view.answer('third');
+  await view.answer('fourth', 'late failure');
   assert.match(view.text(), /diagnosis of third/);
   assert.ok(!view.text().includes('late failure'));
+
+  // The button under a failure goes back to the app's own context and reads it at once.
+  await view.select('broken');
+  await view.answer('broken', 'no route');
+  view.reads.length = 0;
+  find(view.tree(), (n) => n.type === 'button'
+    && JSON.stringify(n.props.children ?? '').includes('로컬 colima')).props.onClick();
+  assert.deepEqual(view.reads.map((r) => r.context), ['colima-kubemetal']);
+  await view.settle();
+  await view.answer('colima-kubemetal');
+  assert.match(view.text(), /diagnosis of colima-kubemetal/);
 });
 
 test('a failed install or switch names where it ran', async () => {
@@ -375,4 +392,27 @@ test('a cut air-gap run is shown in the user\'s words, as unknown', async () => 
     assert.ok(shown.includes(`kubectl.timeout.${op}`), shown);
     assert.ok(!shown.includes('kubectl_timeout:') && !shown.includes(`airgap.${op.split('_')[1]}Failed`));
   }
+});
+
+// The re-reads that follow a switch of an agent are timed; the context can change before them.
+test('a timed re-read of a context no longer selected is not made', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const view = await kagentView();
+  globalThis.invoke = (command, args) => (command === 'get_kagent_diagnostics'
+    ? new Promise((resolve) => view.reads.push({ context: args.context, resolve }))
+    : Promise.resolve(command === 'toggle_kagent_agent' ? 'applied' : []));
+  await view.settle();
+  await view.answer('colima-kubemetal');
+  find(view.tree(), (n) => n.type === 'button' && n.key === 'agents').props.onClick();
+  await view.settle();
+  find(view.tree(), (n) => n.props.onToggle).props.onToggle('a1');
+  await view.settle();
+  await view.select('other');
+  await view.answer('other');
+  find(view.tree(), (n) => n.type === 'button' && n.key === 'diagnostics').props.onClick();
+  view.reads.length = 0;
+  t.mock.timers.tick(6000);
+  await view.settle();
+  assert.deepEqual(view.reads, []);
+  assert.equal(view.busy(), false);
 });

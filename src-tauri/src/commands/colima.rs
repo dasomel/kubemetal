@@ -1280,7 +1280,7 @@ mod bounded_tests {
         use crate::test_wait::{eventually, HANG_LIMIT};
         let (stand, colima) = stand_in(
             "[ -p /dev/stderr ] && echo > \"$DIR/pipe\"\necho $$ > \"$DIR/pid\"\n\
-             while [ ! -f \"$DIR/go\" ]; do sleep 0.05; done\n\
+             while [ -d \"$DIR\" ] && [ ! -f \"$DIR/go\" ]; do sleep 0.05; done\n\
              echo late >&2\necho > \"$DIR/finished\"",
         );
         let guard = std::sync::Arc::new(());

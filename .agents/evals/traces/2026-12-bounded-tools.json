@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-bounded-tools",
+  "task": "Fix #412 part 2: limits and redaction for helm, colima and air-gap runs, failure texts that name their target, stale diagnostics, translated reasons, review leftovers",
+  "changeContext": {
+    "paths": [
+      ".agents/**",
+      "src-tauri/**",
+      ".agents/evals/traces/2026-12-bounded-tools.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "src-tauri/src/commands/colima.rs",
+      "src-tauri/src/commands/kagent.rs",
+      "src-tauri/src/services/bounded.rs",
+      "src/App.tsx",
+      "src/components/airgap/AirgapManagerView.tsx",
+      "src/components/kagent/KagentOpsView.tsx",
+      "src/components/pipeline/PipelineView.tsx",
+      "src/hooks/useColima.ts",
+      "src/i18n/translations.ts",
+      "src/lib/forwardRefusal.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/action-errors.test.mjs",
+      "tests/frontend/cluster-read.test.mjs",
+      "tests/frontend/cluster-view.test.mjs",
+      "tests/frontend/kubectl-timeout.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "helm, colima and the air-gap scripts, their stderr, the texts of deploy, kagent install and agent switch, kagent diagnostics, two translations and the #418 review leftovers. Asking before quitting during a write and #419 are out. No cluster, colima profile, ~/.kubemetal or ~/.kube was touched."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Tests failed first.",
+      "evidence": [
+        "test:6 new Rust tests against the old calls: hangs, raw secrets, an English reason",
+        "test:9 new frontend tests failed before the change; the three leftover-condition tests and the MLflow one passed and were checked by mutation"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "investigation",
+      "summary": "helm 4.3.3 on SIGTERM during an upgrade, against a loopback stand-in API server with a scratch HOME and KUBECONFIG.",
+      "evidence": [
+        "runtime:the release record went pending-install then failed, and helm exited within 0.02 s"
+      ]
+    },
+    {
+      "id": "e4",
+      "type": "bug_fix",
+      "summary": "helm and the air-gap scripts run through services/bounded.rs with limits; colima start and stop are reported but not ended and keep the lifecycle guard; stderr is redacted; failure texts name context and namespace; late diagnostics are dropped."
+    },
+    {
+      "id": "e5",
+      "type": "regression_verification",
+      "summary": "Gates on the code commit; only docs, this trace, a test's stand-in loop and a type comment changed afterwards, and cargo and the frontend tests were run with those.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1112 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy -D warnings: exit 0",
+        "test:pnpm test:frontend 338 passed; tsc, design.md lint, pnpm build: exit 0",
+        "ci:check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test: exit 0"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "verification",
+      "summary": "Each mutation of a new condition made a test fail, after two that first survived got tests (a late failure of a left context, the switch-to-local-context button).",
+      "status": "passed",
+      "scope": "Stand-in processes and component renders; the running app, a real cluster and a real colima were not observed",
+      "evidence": [
+        "test:28 mutations each made a test fail"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "completion_claim",
+      "summary": "Holds in tests. Not verified: the running app, a real colima start past its wait, survival of colima after quitting the app, real air-gap durations against the limits, helm upgrade after a failed release.",
+      "evidence": [
+        "e3",
+        "e5",
+        "e6"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "task_outcome",
+      "summary": "#412 part 2 done except the items listed as out of scope.",
+      "state": "A"
+    }
+  ]
+}
