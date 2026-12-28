@@ -45,29 +45,30 @@
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "The probe pod gets labels, D38 securityContext, requests equal to limits, no token and the registry's image (render.sh rule, compared by a test that runs the script). The listener serves connections concurrently with a per-run value compared inside the container. Refusals: denial first, quota separate, terminating only in its real form, curl 1/63 are another server. Card results are dropped on namespace or registry change. After review of PR #416: the relay card no longer preselects loopback for an external target without a verified address; results are compared with the values they were found for; a registry unused at L1 does not block saving; one-word hosts, empty labels and port 0 are refused; 'status unknown for quota' says detect again."
+      "summary": "The probe pod gets labels, D38 securityContext, requests equal to limits, no token and the registry's image (render.sh rule, compared by a test that runs the script). The listener serves connections concurrently with a per-run value compared inside the container. Refusals: denial first, quota separate, terminating only in its real form, curl 1/63 are another server. Card results are dropped on namespace or registry change. After review of PR #416: the relay card no longer preselects loopback for an external target without a verified address; results are compared with the values they were found for; a registry unused at L1 does not block saving; one-word hosts, empty labels and port 0 are refused; 'status unknown for quota' says detect again. After the re-review: a bridge result that lands while the card shows other values is kept for them, only the newest question's answer counts and a context switch drops earlier ones; an unreadable saved target leaves the relay address empty; a typed address is not overwritten; registry path separators and leading-zero ports follow the grammar."
     },
     {
       "id": "e4",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "Makefile verify parts on commit 1b92b98. Only this trace changed afterwards.",
-      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14, commit 1b92b98",
+      "summary": "Rust fmt, clippy and tests, frontend tests, tsc, design lint, IPC check and build on commit 581026f. The other verify parts ran on 1b92b98; their inputs did not change. Only this trace changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree, commit 581026f",
       "evidence": [
         "test:cargo test --locked --lib three times: 1099 passed, 0 failed, 13 ignored each",
-        "test:pnpm test:frontend 302 passed",
-        "test:tests/rag 212, tests/mlx, tests/cumetal, tests/kagent, scripts/support, airgap, k8s script tests, fmt, clippy, tsc, design lint, ci checks, license-check and pnpm build passed"
+        "test:pnpm test:frontend 311 passed",
+        "test:fmt, clippy, tsc, design lint, check_ipc_types and pnpm build passed"
       ]
     },
     {
       "id": "e5",
       "type": "verification",
       "status": "passed",
-      "summary": "The code path run with real kubectl 1.38 against a loopback stub posted the expected pod object. 29 weakenings chosen by the author each failed a test, but review found three wirings with no test (the registry's image through detect_with, the value the listener serves, the image in the pull detail). Those are now covered; they and 17 more weakenings of the follow-up each failed a test.",
+      "summary": "The code path run with real kubectl 1.38 against a loopback stub posted the expected pod object. 29 weakenings chosen by the author each failed a test, but review found three wirings with no test (the registry's image through detect_with, the value the listener serves, the image in the pull detail). Those are now covered; they and 17 more weakenings of the follow-up each failed a test. 12 weakenings of the re-review fixes each failed a test.",
       "scope": "Temporary uncommitted test, temp HOME and KUBECONFIG, loopback stand-in API server",
       "evidence": [
         "test:real kubectl 1.38 pod object carries labels, mirrored image, securityContext, resources and no stdin or tty",
-        "test:29 first-round and 20 follow-up mutations each failed a test"
+        "test:29 first-round and 20 follow-up mutations each failed a test",
+        "test:12 re-review mutations each failed a test"
       ]
     },
     {
