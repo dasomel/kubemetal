@@ -25,6 +25,7 @@ const hookReact = `
     if (!before || !deps || deps.some((d, n) => d !== before[n])) h.effects.push(effect);
   };
   export const useCallback = (fn) => fn;
+  export const useSyncExternalStore = (_, get) => get();
   export default {};`;
 const nothing = (...names) => names.map((n) => `export const ${n} = () => null;`).join('');
 const child = (name) => nothing(name);
@@ -84,7 +85,7 @@ const data = (source) => ({ url: `data:text/javascript,${encodeURIComponent(sour
 registerHooks({ resolve(specifier, context, next) {
   const parent = context.parentURL ?? '';
   if (parent.startsWith(output)) {
-    if (specifier === 'react' && /(hooks\/use(Colima|ProvisionError)|KagentOpsView)\.js$/.test(parent)) {
+    if (specifier === 'react' && /(hooks\/use(Colima|ProvisionError)|lib\/sharedRead|KagentOpsView)\.js$/.test(parent)) {
       return data(hookReact);
     }
     if (specifier.endsWith('i18n/i18nContext')) return data(stubs.i18n);

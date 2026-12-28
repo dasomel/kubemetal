@@ -915,7 +915,6 @@ export const translations: Record<Language, Record<string, string>> = {
     'chat.latency.dismissNotice': '닫기',
 
     // Cluster control toasts/errors (hooks/useColima)
-    'cluster.err.statusLoad': '클러스터 상태 로드 오류:',
     'cluster.toast.starting': 'Colima K8s 클러스터 구동 중...',
     'cluster.toast.started': 'Colima K8s 클러스터가 시작되었습니다.',
     'cluster.toast.startFailed': '클러스터 구동 실패: {error}',
@@ -931,7 +930,6 @@ export const translations: Record<Language, Record<string, string>> = {
     'cluster.toast.forwardStopFailed': '포트포워딩 정지 실패: {error}',
 
     // Orchestration toasts/errors (hooks/usePrefect)
-    'orch.err.statusLoad': 'Prefect 상태 로드 오류:',
     'orch.toast.envSetupStarted': 'Prefect 환경 설치를 시작했습니다.',
     'orch.toast.envSetupFailed': 'Prefect 환경 설치 실패: {error}',
     'orch.toast.runnerStarted': 'Prefect 러너를 시작했습니다.',
@@ -2382,7 +2380,6 @@ export const translations: Record<Language, Record<string, string>> = {
     'chat.latency.dismissNotice': 'Dismiss',
 
     // Cluster control toasts/errors (hooks/useColima)
-    'cluster.err.statusLoad': 'Cluster status load error:',
     'cluster.toast.starting': 'Starting Colima K8s cluster...',
     'cluster.toast.started': 'Colima K8s cluster has started.',
     'cluster.toast.startFailed': 'Cluster start failed: {error}',
@@ -2398,7 +2395,6 @@ export const translations: Record<Language, Record<string, string>> = {
     'cluster.toast.forwardStopFailed': 'Port forwarding stop failed: {error}',
 
     // Orchestration toasts/errors (hooks/usePrefect)
-    'orch.err.statusLoad': 'Prefect status load error:',
     'orch.toast.envSetupStarted': 'Started installing the Prefect environment.',
     'orch.toast.envSetupFailed': 'Prefect environment installation failed: {error}',
     'orch.toast.runnerStarted': 'Prefect runner started.',
