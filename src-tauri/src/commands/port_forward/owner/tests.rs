@@ -114,12 +114,17 @@ fn me() -> Me {
     }
 }
 
+/// A port the stand-ins can bind on any address. One that is free on `127.0.0.1` alone can be
+/// the local port of another program's connection, which refuses a wildcard bind.
 fn free_port() -> u16 {
-    TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    loop {
+        let v4 = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = v4.local_addr().unwrap().port();
+        drop(v4);
+        if TcpListener::bind(("::", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn running(child: &mut ChildGuard) -> bool {
