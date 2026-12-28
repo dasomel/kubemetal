@@ -17,8 +17,10 @@ TIME_CHARS = "0123456789TZ:.,+-"
 TIME_WORD, HOST_NAME = 48, 260  # as in the writer
 TIME = re.compile(r"(?:.{4}-.{2}-.{2}T)?[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?"
                   r"(?:Z|[+-](?=[0-9:]{4})[0-9]+(?::[0-9]+)*)?")
-ENCODED_SCHEME = re.compile("%3a%2f%2f", re.IGNORECASE | re.ASCII)
-ENCODED_VALUE = re.compile(r"""[^\s"'&#<]*""")
+ENCODED = [(re.compile(sign, re.IGNORECASE | re.ASCII), at_sign)
+           for sign, at_sign in (("%3a%2f%2f", "%40"), ("%253a%252f%252f", "%2540"))]
+# A value and what ends it. Python's extra spaces (NOT_SPACE) do not end one for the writer.
+ENCODED_VALUE = re.compile(r"""(?:[^\s"&#<]|[\x1c-\x1f])+""")
 SOURCES = ("js", "jsx", "mjs", "cjs", "ts", "tsx", "py", "rs", "go")
 WORD_BREAKS = "\"'=([{,;<"
 
@@ -167,15 +169,18 @@ def _is_json_key(line, colon):
 
 
 def _encoded_spans(line):
-    """The userinfo of a percent-encoded URL, up to the last %40 before the value ends."""
-    if "%40" not in line:
+    """The userinfo of a percent-encoded URL, encoded once or twice, up to the last "@" before
+    the value ends."""
+    if "%40" not in line and "%2540" not in line:
         return []
     found = []
-    for marker in ENCODED_SCHEME.finditer(line):
-        value = ENCODED_VALUE.match(line, marker.end()).group()
-        at = value.rfind("%40")
-        if at > 0:
-            found.append((marker.end(), marker.end() + at))
+    for value in ENCODED_VALUE.finditer(line):
+        for scheme, at_sign in ENCODED:
+            marker = scheme.search(line, value.start(), value.end())
+            if marker:
+                at = line.rfind(at_sign, marker.end(), value.end())
+                if at > marker.end():
+                    found.append((marker.end(), at))
     return found
 
 
@@ -293,7 +298,7 @@ def leaking_lines(text):
     """Numbers of the lines that still hold a userinfo. A JSON line is read value by value, as
     the writer redacts it."""
     for number, line in enumerate(text.split("\n"), 1):
-        if "@" not in line and "\\u0040" not in line and "%40" not in line:
+        if "@" not in line and "\\u0040" not in line and "%40" not in line and "%2540" not in line:
             continue
         values = [line]
         if line.lstrip().startswith(("{", "[")):

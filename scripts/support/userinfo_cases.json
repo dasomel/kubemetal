@@ -33,6 +33,10 @@
     "user   123  0.0  python3 -m mlx_lm.server --host 127.0.0.1 --port 8080 git@github.com:org/repo"
   ],
   "mask": [
+    ["q=http%253A%252F%252Fu%253AZq1'Zq2%2540h&n=1", "q=http%253A%252F%252F[REDACTED]%2540h&n=1"],
+    ["q=http%3A%2F%2Fu%3AZq1+Zq2%40h&n=1", "q=http%3A%2F%2F[REDACTED]%40h&n=1"],
+    ["to=http%3a%2f%2fu%3aZq1!*()~-_.Zq2%40h x", "to=http%3a%2f%2f[REDACTED]%40h x"],
+    ["to=http%3A%2F%2Fu%3AZq1'Zq2%40h", "to=http%3A%2F%2F[REDACTED]%40h"],
     ["pull alice:Zq1@reg.example.com/img@sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "pull [REDACTED]@reg.example.com/img@sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"],
     ["9a://10.0.0.1:5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx Zq1 x@h3", "[REDACTED]@h3"],
     ["GET 9http://a.b:Zq1/@db/simple/", "GET 9http://[REDACTED]@db/simple/"],

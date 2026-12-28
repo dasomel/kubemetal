@@ -329,6 +329,8 @@ fn address_cost_is_bounded() {
         ("", "a:", "/@s/"),
         // Every scheme is looked at, also inside what an earlier name already took.
         ("x:y ", "a://b:c@", "h"),
+        // Encoded schemes without an end between them.
+        ("%40 ", "%3a%2f%2f", ""),
     ];
     for (head, unit, tail) in long {
         let body = unit.repeat((64 * 1024 - 16) / unit.len());
