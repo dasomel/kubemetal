@@ -33,7 +33,7 @@
     {
       "id": "e2",
       "type": "reproduction",
-      "summary": "Tests first. On 753c7e8 the matrix leaked in 1316 of 1568 cells. Review of the first fix (ca0fcba) found four bypasses, reproduced as failing tests before the second fix.",
+      "summary": "Tests first. On 753c7e8 the matrix leaked in 1316 of 1568 cells. Review of the first fix (ca0fcba) found four bypasses, reproduced as failing tests before the second fix. Three rounds of PR #405 review added bypasses (an earlier name switching off the URL rules, a scheme behind a digit or colour code, percent-encoded values ended by an apostrophe, unencoded slashes), each reproduced as a failing case before its fix.",
       "evidence": [
         "test:matrix on 753c7e8: 1316 of 1568 cells leak",
         "test:review_bypasses on ca0fcba failed for key masking, exceptions inside a URL, a comma after digits and an e-mail user with a digit-first password"
@@ -42,32 +42,33 @@
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "support_bundle/userinfo.rs is the one address rule; every line rule reads the line as written and the union of their ranges is masked; the copy in access/secret.rs is removed; verify_support_bundle.py applies the same rule; REDACTION_RULES_VERSION 4 (D71)."
+      "summary": "support_bundle/userinfo.rs is the one address rule; every line rule reads the line as written and the union of their ranges is masked; an ambiguous run is read both as a scheme and as a user name; percent-encoded URLs are read, encoded once or twice; the copy in access/secret.rs is removed; verify_support_bundle.py applies the same rule; REDACTION_RULES_VERSION 4 (D71)."
     },
     {
       "id": "e4",
       "type": "verification",
       "status": "passed",
-      "summary": "Every input where the redactor before #404 hid a marker still hides it, and the Rust and Python rules agree. Mutants of the new code each fail a test; two rules that no input could distinguish were removed.",
-      "scope": "Temporary uncommitted harness in a copied tree under /tmp, generated inputs, code of 1ee411f",
+      "summary": "On generated inputs nothing hidden by the redactor before #404, or by the earlier commits 1ee411f, bfbd246 and 6a4edb2, shows again; Rust and Python agree; a bundle from the real writer passes the verifier; mutants of the new conditions each fail a test. Against ca0fcba some host or header text shows again, all of it already shown by 1ee411f.",
+      "scope": "Temporary uncommitted harness in a copied tree under /tmp, generated inputs, code of 9f5f7e9",
       "evidence": [
-        "test:old/new comparison on 1205775 inputs over 3 seeds: 0 show what 753c7e8 hid",
-        "test:Rust/Python comparison on 600000 lines: 0 differ",
-        "test:mutation run on the reviewed rewrite, then each survivor given a failing input or deleted",
-        "test:extended matrix: 753c7e8 6560 of 9200 leak, ca0fcba 536, 1ee411f 0"
+        "test:old/new comparison, 3 seeds of 401925 inputs each: 0 show what 753c7e8, 1ee411f, bfbd246 or 6a4edb2 hid",
+        "test:Rust/Python comparison, 3 seeds of 300000 lines: 0 differ",
+        "artifact:support bundle written by generate_support_bundle from 7486 lines: verify_support_bundle.py RESULT OK",
+        "test:generated percent-encoded addresses, 36800 cells: 0 leak",
+        "test:mutants of the new conditions: each failed a test, after adding the missing inputs"
       ]
     },
     {
       "id": "e5",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "Every part of make verify on 1ee411f, independent parts in parallel; tests/rag and test_simulated_gpu.sh afterwards on their own. Only this trace was added afterwards.",
+      "summary": "Every part of make verify on 9f5f7e9, independent parts in parallel; tests/rag and test_simulated_gpu.sh afterwards on their own. Only this trace changed afterwards.",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14",
       "evidence": [
-        "test:cargo test --locked --lib three times: 1033 passed, 0 failed, 13 ignored each",
+        "test:cargo test --locked --lib three times: 1034 passed, 0 failed, 13 ignored each",
         "test:cargo fmt --check and clippy --all-targets -D warnings: ok",
         "test:pnpm test:frontend: 264 passed, 0 failed",
-        "test:unittest rag 203, mlx 89, support 36 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:unittest rag 203, mlx 89, support 37 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
         "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license-check, pnpm build: exit 0",
         "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
       ]
