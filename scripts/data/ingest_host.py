@@ -629,6 +629,9 @@ def main():
         if not target.exists():
             target = db_path
         try:
+            # A table that is a link out of the store is not part of this collection's data.
+            if not target.resolve().is_relative_to(db_path.resolve()):
+                raise dvc_backup.BackupError("source check", f"{target} is a link to outside {db_path}")
             result = dvc_backup.backup(
                 target, args.remote_url, args.bucket, args.access_key, args.secret_key
             )

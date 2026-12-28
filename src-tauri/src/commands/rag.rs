@@ -154,6 +154,13 @@ pub struct DvcStatus {
     pub dataset_path: Option<String>,
     pub tags: Vec<DvcVersionTag>,
     pub last_error: Option<String>,
+    /// 마지막으로 원격 내용 확인까지 끝난 백업의 대상.
+    pub backup_source: Option<String>,
+    pub backed_up_at: Option<String>,
+    /// 그 대상이 데이터 저장소 전체인지(표 하나만인지).
+    pub covers_dataset: bool,
+    /// 옛 `.dvc` 설정이 있는데 저장소 전체의 검증된 백업이 없다.
+    pub needs_new_backup: bool,
 }
 
 pub(crate) fn default_lancedb_dir() -> Result<PathBuf, String> {
@@ -170,19 +177,55 @@ struct BackupMarker {
     verified_at: String,
 }
 
-/// `data_dir` 또는 그 안의 항목을 대상으로 한 가장 최근의 검증된 백업. 기록이 없거나 읽을 수
-/// 없으면 `None` — 데이터 폴더의 `.dvc` 존재는 백업의 증거가 아니다(D22).
-fn latest_verified_backup(backup_root: &Path, data_dir: &Path) -> Option<BackupMarker> {
+/// `data_dir` 안의 검증된 백업 기록에서 카드에 보일 상태를 만든다. 데이터 폴더의 `.dvc`
+/// 존재는 백업의 증거가 아니다(D22). 읽을 수 없는 기록은 `last_error`로 드러낸다.
+fn dvc_backup_status(backup_root: &Path, data_dir: &Path) -> DvcStatus {
     // 파이썬 쪽 `source`는 심볼릭 링크를 푼 경로다.
-    let data_dir = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
-    std::fs::read_dir(backup_root)
-        .ok()?
-        .filter_map(|entry| {
-            let text = std::fs::read_to_string(entry.ok()?.path().join(DVC_BACKUP_MARKER)).ok()?;
-            serde_json::from_str::<BackupMarker>(&text).ok()
-        })
-        .filter(|marker| marker.source.starts_with(&data_dir))
-        .max_by(|a, b| a.verified_at.cmp(&b.verified_at))
+    let real = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let mut backups = Vec::new();
+    let mut last_error = None;
+    let repos = match std::fs::read_dir(backup_root) {
+        Ok(repos) => repos.flatten().map(|entry| entry.path()).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            last_error = Some(format!("Cannot read {}: {e}", backup_root.display()));
+            Vec::new()
+        }
+    };
+    for repo in repos {
+        let record = repo.join(DVC_BACKUP_MARKER);
+        if !record.is_file() {
+            continue;
+        }
+        let parsed = std::fs::read_to_string(&record)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                serde_json::from_str::<BackupMarker>(&text).map_err(|e| e.to_string())
+            });
+        match parsed {
+            Ok(marker) if marker.source.starts_with(&real) => backups.push(marker),
+            Ok(_) => {}
+            Err(e) => last_error = Some(format!("Cannot read {}: {e}", record.display())),
+        }
+    }
+    let whole = backups.iter().any(|marker| marker.source == real);
+    let latest = backups
+        .into_iter()
+        .max_by(|a, b| a.verified_at.cmp(&b.verified_at));
+    DvcStatus {
+        initialized: latest.is_some(),
+        remote_url: latest.as_ref().map(|m| m.remote_url.clone()),
+        current_tag: None,
+        dataset_path: Some(data_dir.to_string_lossy().to_string()),
+        tags: Vec::new(),
+        last_error,
+        covers_dataset: latest.as_ref().is_some_and(|m| m.source == real),
+        backup_source: latest
+            .as_ref()
+            .map(|m| m.source.to_string_lossy().to_string()),
+        backed_up_at: latest.map(|m| m.verified_at),
+        needs_new_backup: !whole && data_dir.join(".dvc").is_dir(),
+    }
 }
 
 /// `ingest_host.py`/`rag_host.py`의 `dvc init`은 항상 `--no-scm`(git 저장소 미생성)으로
@@ -230,41 +273,14 @@ async fn fetch_git_tags(dir: &Path) -> Vec<DvcVersionTag> {
 
 #[tauri::command]
 pub async fn get_dvc_status() -> Result<DvcStatus, String> {
-    let Ok(db_dir) = default_lancedb_dir() else {
-        return Ok(DvcStatus {
-            initialized: false,
-            remote_url: None,
-            current_tag: None,
-            dataset_path: None,
-            tags: Vec::new(),
-            last_error: Some("Cannot resolve default LanceDB path.".into()),
-        });
-    };
-    let dataset_path = Some(db_dir.to_string_lossy().to_string());
-
+    let db_dir = default_lancedb_dir()?;
     let backup_root = home_dir()?.join(".kubemetal").join("dvc-backup");
-    let Some(backup) = latest_verified_backup(&backup_root, &db_dir) else {
-        return Ok(DvcStatus {
-            initialized: false,
-            remote_url: None,
-            current_tag: None,
-            dataset_path,
-            tags: Vec::new(),
-            last_error: Some("No verified DVC backup yet — run a backup.".into()),
-        });
-    };
-
-    let tags = fetch_git_tags(&db_dir).await;
-    let current_tag = tags.first().map(|t| t.tag.clone());
-
-    Ok(DvcStatus {
-        initialized: true,
-        remote_url: Some(backup.remote_url),
-        current_tag,
-        dataset_path,
-        tags,
-        last_error: None,
-    })
+    let mut status = dvc_backup_status(&backup_root, &db_dir);
+    if status.initialized {
+        status.tags = fetch_git_tags(&db_dir).await;
+        status.current_tag = status.tags.first().map(|t| t.tag.clone());
+    }
+    Ok(status)
 }
 
 async fn check_rag_env_installed() -> bool {
@@ -785,11 +801,17 @@ mod dvc_backup_tests {
     #[test]
     fn dvc_status_counts_only_verified_backups_of_the_data_dir() {
         let tmp = std::env::temp_dir().join(format!("km-dvc-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
         let data = tmp.join("lance db");
         let root = tmp.join("dvc-backup");
+        std::fs::create_dir_all(&data).unwrap();
+        let fresh = dvc_backup_status(&root, &data);
+        assert!(!fresh.initialized && !fresh.needs_new_backup && fresh.last_error.is_none());
+
         // An old-style repository inside the data directory proves nothing.
         std::fs::create_dir_all(data.join(".dvc")).unwrap();
-        assert!(latest_verified_backup(&root, &data).is_none());
+        let old = dvc_backup_status(&root, &data);
+        assert!(!old.initialized && old.needs_new_backup);
 
         let data_real = std::fs::canonicalize(&data).unwrap();
         write_marker(
@@ -799,18 +821,36 @@ mod dvc_backup_tests {
             "http://x",
             "2026-03",
         );
-        assert!(latest_verified_backup(&root, &data).is_none());
+        assert!(!dvc_backup_status(&root, &data).initialized);
 
-        write_marker(&root, "all", &data_real, "http://old", "2026-01");
+        // One table is not the whole store: the notice stays.
         write_marker(
             &root,
             "one",
             &data_real.join("a.lance"),
-            "http://new",
+            "http://one",
             "2026-02",
         );
-        let latest = latest_verified_backup(&root, &data).unwrap();
-        assert_eq!(latest.remote_url, "http://new");
+        let partial = dvc_backup_status(&root, &data);
+        assert!(partial.initialized && !partial.covers_dataset && partial.needs_new_backup);
+        assert_eq!(partial.backed_up_at.as_deref(), Some("2026-02"));
+        assert_eq!(
+            partial.backup_source.as_deref(),
+            data_real.join("a.lance").to_str()
+        );
+
+        write_marker(&root, "all", &data_real, "http://all", "2026-01");
+        let both = dvc_backup_status(&root, &data);
+        assert_eq!(both.remote_url.as_deref(), Some("http://one"));
+        assert!(!both.covers_dataset && !both.needs_new_backup);
+
+        write_marker(&root, "all", &data_real, "http://all", "2026-04");
+        assert!(dvc_backup_status(&root, &data).covers_dataset);
+
+        std::fs::write(root.join("one").join(DVC_BACKUP_MARKER), "{").unwrap();
+        let broken = dvc_backup_status(&root, &data);
+        assert!(broken.last_error.unwrap().contains("one"));
+        assert!(broken.initialized);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

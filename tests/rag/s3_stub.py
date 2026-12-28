@@ -1,10 +1,16 @@
 """In-memory, loopback-only stand-in for the few S3 calls DVC makes. Test double, no auth."""
 
+import functools
 import hashlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 from xml.sax.saxutils import escape
+
+
+@functools.lru_cache(maxsize=None)
+def _etag(data):
+    return hashlib.md5(data).hexdigest()
 
 
 class S3Stub:
@@ -14,6 +20,9 @@ class S3Stub:
         self.access_keys = set()
         self.fail_puts = False
         self.drop_puts = False  # answer 200 and keep nothing
+        self.hang = threading.Event()  # set: accept connections and never answer
+        self.multiparts = 0
+        self.closing = threading.Event()
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -23,6 +32,8 @@ class S3Stub:
                 pass
 
             def _target(self):
+                if stub.hang.is_set():
+                    stub.closing.wait()
                 url = urlsplit(self.path)
                 auth = self.headers.get("Authorization", "")
                 if "Credential=" in auth:
@@ -53,7 +64,7 @@ class S3Stub:
                 return out
 
             def _object_headers(self, data):
-                return [("ETag", f'"{hashlib.md5(data).hexdigest()}"'),
+                return [("ETag", f'"{_etag(data)}"'),
                         ("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT"),
                         ("Accept-Ranges", "bytes")]
 
@@ -85,10 +96,10 @@ class S3Stub:
                 prefix = query.get("prefix", [""])[0]
                 delimiter = query.get("delimiter", [""])[0]
                 contents, prefixes = [], set()
-                for full, data in sorted(stub.objects.items()):
-                    name, _, key = full.partition("/")
-                    if name != bucket or not key.startswith(prefix):
-                        continue
+                wanted = f"{bucket}/{prefix}"
+                for full, data in sorted(pair for pair in list(stub.objects.items())
+                                         if pair[0].startswith(wanted)):
+                    key = full.partition("/")[2]
                     rest = key[len(prefix):]
                     if delimiter and delimiter in rest:
                         prefixes.add(prefix + rest.split(delimiter)[0] + delimiter)
@@ -96,7 +107,7 @@ class S3Stub:
                         contents.append(
                             f"<Contents><Key>{escape(key)}</Key><Size>{len(data)}</Size>"
                             f"<LastModified>2024-01-01T00:00:00Z</LastModified>"
-                            f"<ETag>&quot;{hashlib.md5(data).hexdigest()}&quot;</ETag></Contents>")
+                            f"<ETag>&quot;{_etag(data)}&quot;</ETag></Contents>")
                 common = "".join(f"<CommonPrefixes><Prefix>{escape(p)}</Prefix></CommonPrefixes>"
                                  for p in sorted(prefixes))
                 self._reply(200, (
@@ -123,6 +134,7 @@ class S3Stub:
                     return self._reply(200, (
                         f"<InitiateMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{escape(name)}</Key>"
                         f"<UploadId>{len(stub.parts)}</UploadId></InitiateMultipartUploadResult>").encode())
+                stub.multiparts += 1
                 parts = stub.parts.pop(query["uploadId"][0])
                 stub.objects[key] = b"".join(parts[n] for n in sorted(parts))
                 self._reply(200, (
@@ -136,9 +148,11 @@ class S3Stub:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
+        self.server.handle_error = lambda *args: None  # a client that was stopped mid-request
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self):
+        self.closing.set()
         self.server.shutdown()
         self.server.server_close()

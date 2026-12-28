@@ -17,7 +17,10 @@
       "tests/rag/s3_stub.py",
       "docs/02-requirements.md",
       "docs/mistakes-log.md",
-      ".agents/evals/traces/2026-12-dvc-backup.json"
+      ".agents/evals/traces/2026-12-dvc-backup.json",
+      "src/components/pipeline/DvcCard.tsx",
+      "src/types/ipc.ts",
+      "tests/frontend/dvc-backup-state.test.mjs"
     ]
   },
   "events": [
@@ -68,18 +71,50 @@
       ]
     },
     {
-      "id": "e6",
-      "type": "completion_claim",
-      "summary": "Directory and single file round trips with the real dvc restore byte-identical content and leave the originals' bytes, inode, mode and mtime unchanged; a 500 row LanceDB table was restored and opened. Not verified: the running Tauri app and its UI, the real SeaweedFS, a backup during a concurrent ingestion, and a process killed mid-backup.",
+      "id": "e8",
+      "type": "reproduction",
+      "summary": "The approval review failed the first commit with one High: only sizes were compared, so damaged content of the same size passed as verified and restored wrong data. The security and other findings were links leaving the data, a readable backup directory, undeletable staged copies, no timeout, lost ingest results, silent omissions, a card that did not say what was backed up, and an unverified <name>.dvc after a kill. The corruption tests are in the suite; e3 and e4 describe the superseded first commit."
+    },
+    {
+      "id": "e9",
+      "type": "bug_fix",
+      "summary": "Every cache and remote object is compared by MD5 (remote objects are read back through a file), damaged ones are replaced; upload moved into a child process that is stopped when it makes no progress; the backup directory is owner only; links are bounded by the data folder; staged copies are unlocked; <name>.dvc is written only after verification; the card shows source, time, partial and old-repository notices. Measuring found that reading through s3fs file objects took gigabytes of memory, and parallel part download buffered large objects; both are covered by tests."
+    },
+    {
+      "id": "e10",
+      "type": "regression_verification",
+      "summary": "Ran every part of make verify on the merged base, independent parts concurrently and test_simulated_gpu.sh in its own foreground call. Only this trace changed afterwards.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree; real dvc 3.67.1 against a loopback S3 stand-in",
       "evidence": [
-        "e4",
-        "e5"
+        "test:cargo test --locked --lib three times: 931 passed, 0 failed, 13 ignored each",
+        "test:unittest rag 203 (includes the real dvc round-trip, corruption, hang and memory tests), mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend 212 passed; fmt, clippy -D warnings, tsc, design.md lint, check scripts, license, pnpm build, airgap and k3s shell tests, test_simulated_gpu: exit 0"
       ]
     },
     {
-      "id": "e7",
+      "id": "e11",
+      "type": "verification",
+      "summary": "Mutation check: each new condition was broken once and at least one test failed; sources were restored. Six survived at first and got stronger tests.",
+      "status": "passed",
+      "scope": "Python, Rust and frontend DVC tests",
+      "evidence": [
+        "test:mutations of dvc_backup.py, ingest_host.py, rag.rs and DvcCard.tsx"
+      ]
+    },
+    {
+      "id": "e12",
+      "type": "completion_claim",
+      "summary": "Success is reported only after the remote content matched. CI has no dvc, so it skips the round-trip, corruption, hang and memory tests and says so in its output; they ran only on this Mac. Not verified: the running Tauri app and its UI, the real SeaweedFS, a slow real network, a kill of the app mid-backup.",
+      "evidence": [
+        "e10",
+        "e11"
+      ]
+    },
+    {
+      "id": "e13",
       "type": "task_outcome",
-      "summary": "Fixed #386 on branch fix/dvc-backup-truth; app-level runtime check against the real SeaweedFS remains.",
+      "summary": "Fixed the review findings of #386 on branch fix/dvc-backup-truth; app-level runtime check remains.",
       "state": "A"
     }
   ]
