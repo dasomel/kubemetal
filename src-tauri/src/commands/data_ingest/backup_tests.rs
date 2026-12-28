@@ -46,7 +46,7 @@ async fn run(after: &str, later: &str) -> (IngestFlowResult, Vec<String>, Vec<St
         },
         |context, namespace| {
             reads.lock().unwrap().push(format!("{context}/{namespace}"));
-            async { Vec::new() }
+            async { Ok(Vec::new()) }
         },
         |remote| {
             pushes.lock().unwrap().push(remote.url);
@@ -102,7 +102,7 @@ async fn a_failed_backup_keeps_the_ingest_and_none_is_tried_unless_asked() {
             async { Ok(ingested()) },
             backup,
             || async { Ok(reading(&[("seaweedfs-s3", "saved", 8399)])) },
-            |_, _| async { Vec::new() },
+            |_, _| async { Ok(Vec::new()) },
             |_| {
                 pushes.fetch_add(1, Ordering::SeqCst);
                 async { Err("push failed".to_string()) }
@@ -189,7 +189,7 @@ async fn the_backup_starts_after_the_ingest_process_has_exited() {
         run_pipeline(cmd, &state),
         true,
         || async { Ok(reading(&[("seaweedfs-s3", "saved", 8399)])) },
-        |_, _| async { Vec::new() },
+        |_, _| async { Ok(Vec::new()) },
         |_| async {
             assert!(written.is_file(), "the ingest was still running");
             Ok("verified".to_string())
@@ -200,4 +200,44 @@ async fn the_backup_starts_after_the_ingest_process_has_exited() {
 
     assert!(result.dvc_backed_up);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #400: a Secret that cannot be read stops the backup, not the ingest.
+#[tokio::test]
+async fn an_unreadable_secret_fails_the_backup_and_keeps_the_ingest() {
+    let pushes = AtomicUsize::new(0);
+    let result = ingest_then_back_up(
+        async { Ok(ingested()) },
+        true,
+        || async { Ok(reading(&[("seaweedfs-s3", "saved", 8399)])) },
+        |_, _| async {
+            Err(SecretError {
+                code: "forbidden",
+                saved: "saved/ns".into(),
+                detail: "no".into(),
+                backup: false,
+            })
+        },
+        |_| {
+            pushes.fetch_add(1, Ordering::SeqCst);
+            async { Ok("verified".to_string()) }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(pushes.load(Ordering::SeqCst), 0);
+    assert_eq!(result.total_chunks_created, 7);
+    assert!(!result.dvc_backed_up);
+    let node = &result.dag_nodes[1];
+    assert_eq!(node.status, "failed");
+    assert!(
+        node.details.starts_with("secret_unread:"),
+        "{}",
+        node.details
+    );
+    assert!(
+        node.details.contains(r#""backup":true"#),
+        "{}",
+        node.details
+    );
 }

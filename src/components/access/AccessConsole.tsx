@@ -6,6 +6,7 @@ import { ForwardNotice } from '../common/ForwardNotice';
 import type { ServiceAccess, CredentialItem } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
 import { openEndpoint } from '../../lib/openEndpoint';
+import { errorText } from '../../lib/forwardRefusal';
 
 const SERVICE_ICON: Record<string, React.ElementType> = {
   MLflow: Archive,
@@ -82,7 +83,9 @@ const ServiceCard: React.FC<{ service: ServiceAccess }> = ({ service }) => {
       </div>
 
       {service.credential_hint && (
-        <div className="text-caption text-inkFaint mb-2">{service.credential_hint}</div>
+        <div className="text-caption text-inkFaint mb-2 break-words">
+          {errorText(service.credential_hint, t)}
+        </div>
       )}
 
       {elsewhere && service.service === 'SeaweedFS S3 API' && (

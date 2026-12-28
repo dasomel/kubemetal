@@ -6,7 +6,8 @@ use tauri::Manager;
 
 use super::status::{current, ForwardStatus};
 use super::PortForwardState;
-use crate::commands::access::{fetch_seaweedfs_credentials, CredentialItem};
+use crate::commands::access::secret::{self, SecretError};
+use crate::commands::access::CredentialItem;
 
 /// How long a loopback connect may take before the port counts as taken.
 const CONNECT_LIMIT: Duration = Duration::from_millis(500);
@@ -118,19 +119,28 @@ pub(crate) struct S3Remote {
     pub secret_key: String,
 }
 
-/// `fetch` is not called unless the forward check passed. When the Secret cannot be read the
-/// manifest's `stringData` defaults are used (`seaweedfs-s3-credentials.yaml`, D13/D21).
-pub(crate) async fn s3_remote<F: Future<Output = Vec<CredentialItem>>>(
+/// `fetch` is not called unless the forward check passed. The manifest's `stringData` defaults
+/// (`seaweedfs-s3-credentials.yaml`, D13/D21) are used only when the API server answered that
+/// there is no Secret; any other failure to read it ends the backup (#400).
+pub(crate) async fn s3_remote<F>(
     reading: &Reading,
     fetch: impl FnOnce(String, String) -> F,
-) -> Result<S3Remote, String> {
+) -> Result<S3Remote, String>
+where
+    F: Future<Output = Result<Vec<CredentialItem>, SecretError>>,
+{
     let endpoint = reading.endpoint("seaweedfs-s3")?;
     let mut remote = S3Remote {
         url: endpoint.url,
         access_key: "kubemetal".into(),
         secret_key: "kubemetal-local".into(),
     };
-    for item in fetch(endpoint.context, endpoint.namespace).await {
+    let items = match fetch(endpoint.context, endpoint.namespace).await {
+        Ok(items) => items,
+        Err(e) if e.code == "not_found" => Vec::new(),
+        Err(e) => return Err(SecretError { backup: true, ..e }.into()),
+    };
+    for item in items {
         match item.key.as_str() {
             "access-key-id" => remote.access_key = item.value,
             "secret-access-key" => remote.secret_key = item.value,
@@ -141,8 +151,11 @@ pub(crate) async fn s3_remote<F: Future<Output = Vec<CredentialItem>>>(
 }
 
 /// What `s3_remote` reads credentials with outside tests.
-pub(crate) async fn saved_credentials(context: String, namespace: String) -> Vec<CredentialItem> {
-    fetch_seaweedfs_credentials(&context, &namespace).await.0
+pub(crate) async fn saved_credentials(
+    context: String,
+    namespace: String,
+) -> Result<Vec<CredentialItem>, SecretError> {
+    secret::read(context, namespace).await
 }
 
 /// One upload to the saved target's S3: `read` and `fetch` happen right before `push`. `push`
@@ -155,7 +168,7 @@ pub(crate) async fn s3_upload<R, F, P>(
 ) -> Result<String, String>
 where
     R: Future<Output = Result<Reading, String>>,
-    F: Future<Output = Vec<CredentialItem>>,
+    F: Future<Output = Result<Vec<CredentialItem>, SecretError>>,
     P: Future<Output = Result<String, String>>,
 {
     let reading = read().await?;
