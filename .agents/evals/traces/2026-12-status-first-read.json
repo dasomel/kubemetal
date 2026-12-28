@@ -168,20 +168,56 @@
       ]
     },
     {
-      "id": "e20",
+      "id": "e22",
+      "type": "reproduction",
+      "summary": "QA of 429fe16 in the app (another agent): with colima status hanging the Prefect card said Not Ready while the pipeline said the server was ready.",
+      "evidence": [
+        "test:the new view test and both languages of the changed #387 test failed before the fix"
+      ]
+    },
+    {
+      "id": "e23",
+      "type": "bug_fix",
+      "summary": "A server read as ready without a saved forward is ready and not forwarded, without the success colour. The #387 test that pinned Not Ready there was changed for this requirement."
+    },
+    {
+      "id": "e24",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "On commit 53c1d16; only this trace changed afterwards. No Rust file changed since e11, so cargo was not run.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:pnpm test:frontend 328 passed",
+        "test:tsc, design.md lint, pnpm build: exit 0"
+      ]
+    },
+    {
+      "id": "e25",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Showing Not Ready without a forward, and naming no forward when the list was not read, each fail a test.",
+      "scope": "Component renders; this session did not observe the running app",
+      "evidence": [
+        "test:2 mutations each made a test fail"
+      ]
+    },
+    {
+      "id": "e26",
       "type": "completion_claim",
       "summary": "Parts A to C and the review findings hold in tests. Not verified by this session: the running app, a real hung cluster, a real cold import of lm_eval against the 60 s limit, window visibility in WKWebView.",
       "evidence": [
         "e11",
         "e12",
         "e18",
-        "e19"
+        "e19",
+        "e24",
+        "e25"
       ]
     },
     {
-      "id": "e21",
+      "id": "e27",
       "type": "task_outcome",
-      "summary": "Re-review items N1 and N2 done, N3 left with its reason; parts D-E and L9 remain.",
+      "summary": "Re-review items N1, N2 and QA D2 done, N3 left with its reason; D1 is covered by the reason under the dashboard banner, in English; parts D-E and L9 remain.",
       "state": "A"
     }
   ]
