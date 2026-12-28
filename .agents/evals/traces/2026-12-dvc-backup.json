@@ -103,11 +103,24 @@
       ]
     },
     {
+      "id": "e14",
+      "type": "regression_verification",
+      "summary": "Merged origin/main at c13c79b (#391); the only conflict was docs/mistakes-log.md, where the rows of both sides were kept. Ran every part of make verify again on the merge commit, and test_simulated_gpu.sh in its own foreground call. Only this trace changed afterwards.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 986 passed, 0 failed, 13 ignored each",
+        "test:unittest rag 203, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 231 passed, 0 failed",
+        "test:fmt, clippy -D warnings, tsc, design.md lint, check scripts, license, pnpm build, airgap and k3s shell tests, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
       "id": "e12",
       "type": "completion_claim",
       "summary": "Success is reported only after the remote content matched. CI has no dvc, so it skips the round-trip, corruption, hang and memory tests and says so in its output; they ran only on this Mac. Not verified: the running Tauri app and its UI, the real SeaweedFS, a slow real network, a kill of the app mid-backup.",
       "evidence": [
-        "e10",
+        "e14",
         "e11"
       ]
     },
