@@ -7,22 +7,25 @@
     "paths": [
       "src-tauri/**",
       ".agents/**",
+      ".agents/evals/traces/2026-12-bridge-probe-truth.json",
       "docs/02-requirements.md",
       "docs/03-mvp-design.md",
       "docs/mistakes-log.md",
       "src-tauri/src/commands/deploy_target.rs",
       "src-tauri/src/lib.rs",
       "src-tauri/src/services/deploy_operation.rs",
+      "src-tauri/src/services/deploy_operation/tests.rs",
       "src-tauri/src/services/deploy_target.rs",
       "src/components/services/DeployTargetCard.tsx",
+      "src/hooks/useColima.ts",
       "src/hooks/useDeployTarget.ts",
       "src/i18n/translations.ts",
       "src/lib/confirmDeployOperation.ts",
       "src/lib/createNamespace.ts",
       "src/lib/forwardRefusal.ts",
       "src/types/ipc.ts",
-      "tests/frontend/bridge-probe.test.mjs",
-      ".agents/evals/traces/2026-12-bridge-probe-truth.json"
+      "tests/frontend/bridge-hooks.test.mjs",
+      "tests/frontend/bridge-probe.test.mjs"
     ]
   },
   "events": [
@@ -36,37 +39,38 @@
       "type": "reproduction",
       "summary": "New stand-in tests failed against the old probe logic: missing namespace, denial, attach loss and a run without a test were reported as unreachable or verified from the exit status.",
       "evidence": [
-        "test:cargo test --lib commands::deploy_target before the change: 9 passed, 6 failed"
+        "test:cargo test --lib commands::deploy_target before the change: 9 passed, 6 failed",
+        "test:review follow-up tests before the change: 7 Rust and 5 frontend failures, and a connection reset from the old listener"
       ]
     },
     {
       "id": "e3",
       "type": "bug_fix",
-      "summary": "The container prints a per-run marker with curl's exit code; only it proves the test ran. Other failures get their own reason; shared ones stop the loop. The pod is no longer --rm so its log and status can be read. Namespace creation is a confirmed command. check_target refuses names before any kubectl."
+      "summary": "The container prints a per-run marker with curl's exit code; only it proves the test ran. Other failures get their own reason; shared ones stop the loop. The pod is no longer --rm so its log and status can be read. Namespace creation is a confirmed command. check_target refuses names before any kubectl. PR #414 review follow-up: refusals split by their text, service-account wait, curl codes split, old saved unreachable re-read as untested, coded errors translated, own states for failed/cut creation, pod deadline."
     },
     {
       "id": "e4",
       "type": "regression_verification",
-      "summary": "Ran the parts of make verify on commit bef49d2; only this trace changed afterwards.",
+      "summary": "Ran the parts of make verify on commit 73961be; only this trace changed afterwards.",
       "status": "passed",
       "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites; kubectl stand-ins and a loopback stub, no real cluster",
       "evidence": [
-        "test:cargo test --locked --lib three times: 1081 passed, 0 failed, 13 ignored each",
+        "test:cargo test --locked --lib three times: 1091 passed, 0 failed, 13 ignored each",
         "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
-        "test:pnpm test:frontend 287 passed; tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license-check, pnpm build: exit 0",
+        "test:pnpm test:frontend 292 passed; tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license-check, pnpm build: exit 0",
         "test:unittest rag 212, mlx 89, support 46 (1 skipped), cumetal 60, kagent 22, bundle manifests 4: OK",
         "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0",
-        "runtime:kubectl 1.38 against a loopback stub API server: missing namespace, Kyverno denial, forbidden, PodSecurity, image pull, curl failure and success gave the intended reason codes"
+        "runtime:kubectl 1.38 against a loopback stub API server: missing namespace, Kyverno denial, forbidden, PodSecurity, image pull, curl failure and success gave the intended reason codes; --overrides set activeDeadlineSeconds 120 and kept the container"
       ]
     },
     {
       "id": "e5",
       "type": "verification",
-      "summary": "Mutation check: 19 mutations of the probe and consent conditions and 11 of the name check. One (pod phase) survived, got a test and was then killed; all others failed a test.",
+      "summary": "Mutation check: 19 mutations of the probe and consent conditions and 11 of the name check. One (pod phase) survived, got a test and was then killed; all others failed a test. Review follow-up: 21 more mutations, all failed a test.",
       "status": "passed",
       "scope": "deploy_target Rust tests and frontend tests",
       "evidence": [
-        "test:30 single-line mutations killed after the added test"
+        "test:30 earlier and 21 follow-up single-line mutations killed"
       ]
     },
     {
