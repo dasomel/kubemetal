@@ -22,6 +22,11 @@ class S3Stub:
         self.drop_puts = False  # answer 200 and keep nothing
         self.hang = threading.Event()  # set: accept connections and never answer
         self.multiparts = 0
+        self.delay = 0  # seconds before each request is handled, like a remote that is not next door
+        self.events = []  # "start" and "end" of the requests, in order
+        self.denied = set()  # "HEAD", "LIST": answered 403, as for credentials without that right
+        self.no_bucket = False
+        self.refused = []  # what was answered because of the two above
         self.closing = threading.Event()
         stub = self
 
@@ -32,8 +37,11 @@ class S3Stub:
                 pass
 
             def _target(self):
+                stub.events.append("start")
                 if stub.hang.is_set():
                     stub.closing.wait()
+                if stub.delay:
+                    stub.closing.wait(stub.delay)
                 url = urlsplit(self.path)
                 auth = self.headers.get("Authorization", "")
                 if "Credential=" in auth:
@@ -41,6 +49,7 @@ class S3Stub:
                 return unquote(url.path).lstrip("/"), parse_qs(url.query, keep_blank_values=True)
 
             def _reply(self, status, body=b"", headers=()):
+                stub.events.append("end")
                 self.send_response(status)
                 for key, value in headers:
                     self.send_header(key, value)
@@ -63,6 +72,17 @@ class S3Stub:
                     out, data = out + data[:size], data[size + 2:]
                 return out
 
+            def _refused(self, kind):
+                if stub.no_bucket:
+                    status, code = 404, "NoSuchBucket"
+                elif kind in stub.denied:
+                    status, code = 403, "AccessDenied"
+                else:
+                    return False
+                stub.refused.append(kind)
+                self._reply(status, f"<Error><Code>{code}</Code><Message>{code}</Message></Error>".encode())
+                return True
+
             def _object_headers(self, data):
                 return [("ETag", f'"{_etag(data)}"'),
                         ("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT"),
@@ -70,6 +90,8 @@ class S3Stub:
 
             def do_HEAD(self):
                 key, _ = self._target()
+                if self._refused("HEAD"):
+                    return
                 if "/" not in key.rstrip("/"):
                     return self._reply(200)
                 data = stub.objects.get(key)
@@ -79,7 +101,10 @@ class S3Stub:
 
             def do_GET(self):
                 key, query = self._target()
-                if "list-type" in query or "/" not in key.rstrip("/"):
+                listing = "list-type" in query or "/" not in key.rstrip("/")
+                if self._refused("LIST" if listing else "GET"):
+                    return
+                if listing:
                     return self._list(key.rstrip("/"), query)
                 data = stub.objects.get(key)
                 if data is None:
@@ -118,6 +143,8 @@ class S3Stub:
             def do_PUT(self):
                 key, query = self._target()
                 data = self._body()
+                if self._refused("PUT"):
+                    return
                 if stub.fail_puts:
                     return self._reply(403, b"<Error><Code>AccessDenied</Code><Message>denied</Message></Error>")
                 if "partNumber" in query:
@@ -129,6 +156,8 @@ class S3Stub:
             def do_POST(self):
                 key, query = self._target()
                 self._body()
+                if self._refused("POST"):
+                    return
                 bucket, _, name = key.partition("/")
                 if "uploads" in query:
                     return self._reply(200, (

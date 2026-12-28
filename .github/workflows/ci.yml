@@ -41,3 +41,27 @@ jobs:
         run: cargo install --locked cargo-deny
       - name: Supply-chain policy gate
         run: make supply-chain-check
+
+  # #395: verify has no dvc, so its backup and restore tests are skipped there. This job installs
+  # the pinned dvc[s3] and fails if they cannot run.
+  dvc-restore:
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The lock is resolved for this Python (make dvc-lock); the app's venv runs 3.14 too.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      # Outside the repository, hashes required. antlr4 (via omegaconf) publishes no wheel.
+      - name: Install pinned dvc[s3]
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dvc"
+          "$RUNNER_TEMP/dvc/bin/python" -m pip install --require-hashes --only-binary=:all: \
+            --no-binary=antlr4-python3-runtime -r tests/rag/requirements-dvc.lock
+      - name: Back up and restore with real dvc
+        run: make test-dvc DVC_VENV="$RUNNER_TEMP/dvc"

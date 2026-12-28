@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-ci-dvc-restore-395",
+  "task": "Run the real-dvc backup and restore tests in CI with a hash-locked dvc[s3], and fail if they cannot run (issue #395)",
+  "changeContext": {
+    "paths": [
+      ".github/workflows/ci.yml",
+      ".agents/evals/traces/**"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "ci.yml gains one job, dvc-restore, on macos-15 with contents: read, no secrets, actions pinned by SHA (checkout and setup-python, both already used in this repository). The verify and supply-chain jobs are unchanged"
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "No workflow installs dvc, so find_real_dvc() returns nothing on a runner and the real dvc class is skipped while unittest still exits 0",
+      "evidence": [
+        "artifact:tests/rag/test_dvc_backup.py"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "The job installs tests/rag/requirements-dvc.lock with --require-hashes and runs make test-dvc, which sets KUBEMETAL_REQUIRE_DVC=1 and names the dvc to use"
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Local run of the job's two commands on macOS arm64 with Python 3.14 in a fresh venv: the locked install succeeded and make test-dvc ran 54 tests with none skipped. Naming a dvc that does not exist made the target exit 2. actionlint exited 0 on ci.yml. The job had not run on a GitHub runner at this point",
+      "scope": ".github/workflows/ci.yml",
+      "evidence": [
+        "test:make-test-dvc-54-passed",
+        "artifact:.github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "e4b",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "On commit 4091292 the dvc-restore job ran on a GitHub macos-15 runner and passed in 4m37s with 54 tests (CI run 52300334599)",
+      "scope": ".github/workflows/ci.yml",
+      "evidence": [
+        "ci:run-52300334599-dvc-restore-54-passed"
+      ]
+    },
+    {
+      "id": "e4c",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "For the review-fix commit, locally on macOS arm64 with the app venv's dvc 3.67.1: tests/rag/test_dvc_backup.py 57 passed, the other tests/rag files 155 passed, the other Python suites and scripts/ci checks passed, actionlint exited 0. ci.yml is unchanged by that commit. The dvc-restore job has not run on it, and it was not rerun in a fresh venv from the lock",
+      "scope": ".github/workflows/ci.yml",
+      "evidence": [
+        "test:test-dvc-backup-57-passed",
+        "artifact:.github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "completion_claim",
+      "summary": "The dvc-restore job's steps pass locally and fail when dvc is absent; the job itself is unexercised until the pull request's CI run",
+      "evidence": [
+        "e4"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "task_outcome",
+      "state": "A",
+      "summary": "Job added and its steps verified locally; the first GitHub runner execution is still to come"
+    }
+  ]
+}
