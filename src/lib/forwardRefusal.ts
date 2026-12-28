@@ -1,13 +1,25 @@
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
 const PREFIX = 'forward_refused:';
+const SECRET_PREFIX = 'secret_unread:';
+
+/** #400: why the S3 credential Secret was not read, and for a backup that nothing was sent. */
+function secretText(body: string, t: Translate): string {
+  const { code, saved, detail, backup } = JSON.parse(body);
+  const parts = [t(`secret.unread.${code}`, { saved })];
+  if (backup) parts.unshift(t('forward.refused.nothingDone'));
+  if (code !== 'not_found') parts.push(t('secret.unread.detail', { detail }));
+  return parts.join(' ');
+}
 
 /** D70: the backend refuses a cluster operation with a stable code (D31); this is its text in
  * the user's language. Any other error is returned as it came. */
 export function errorText(error: unknown, t: Translate): string {
   const raw = String(error);
-  if (!raw.startsWith(PREFIX)) return raw;
+  const secret = raw.startsWith(SECRET_PREFIX);
+  if (!secret && !raw.startsWith(PREFIX)) return raw;
   try {
+    if (secret) return secretText(raw.slice(SECRET_PREFIX.length), t);
     const { state, service, target, saved, sent, push_error, port } =
       JSON.parse(raw.slice(PREFIX.length));
     const upload = String(state).endsWith('_upload');

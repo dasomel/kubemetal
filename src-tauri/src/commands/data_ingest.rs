@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
+use crate::commands::access::secret::SecretError;
 use crate::commands::access::CredentialItem;
 use crate::commands::mlx::{validate_home_subpath, venv_python};
 use crate::commands::port_forward::target::{s3_upload, saved_credentials, Reading, S3Remote};
@@ -299,7 +300,7 @@ async fn ingest_then_back_up<R, F, P>(
 ) -> Result<IngestFlowResult, String>
 where
     R: Future<Output = Result<Reading, String>>,
-    F: Future<Output = Vec<CredentialItem>>,
+    F: Future<Output = Result<Vec<CredentialItem>, SecretError>>,
     P: Future<Output = Result<String, String>>,
 {
     let mut result = ingest.await?;

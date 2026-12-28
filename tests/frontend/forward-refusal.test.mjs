@@ -23,6 +23,14 @@ const uploadStates = [
 const states = ['other_target', 'unknown', 'none', 'port_taken', 'moved', 'runner_stale', ...uploadStates];
 const nothingDone = { ko: '작업하지 않았습니다', en: 'Nothing was done' };
 
+const secretSource = readFileSync(
+  new URL('../../src-tauri/src/commands/access/secret.rs', import.meta.url),
+  'utf8',
+);
+const secretCodes = [
+  'not_found', 'timeout', 'unreachable', 'forbidden', 'unauthorized', 'unreadable', 'failed',
+];
+
 const t = (language) => (key, params = {}) => {
   assert.ok(translations[language][key], `${language} ${key}`);
   return Object.entries(params).reduce(
@@ -78,3 +86,23 @@ test('a failed backup node is opened, whatever failed it', () => {
   }
   assert.equal(nodeToOpen([done, node('dvc_backup', 'completed', 'ok')]), undefined);
 });
+
+// #400: why the S3 credential Secret was not read, on the access card and for a backup.
+for (const language of ['ko', 'en']) {
+  test(`an unread Secret is a sentence in ${language}`, () => {
+    const seen = new Set();
+    for (const code of secretCodes) {
+      assert.ok(secretSource.includes(`"${code}"`), code);
+      for (const backup of [false, true]) {
+        const payload = { code, saved: 'ctx/ns', detail: 'kubectl said', backup };
+        const text = errorText(`secret_unread:${JSON.stringify(payload)}`, t(language));
+        assert.ok(!text.includes('secret_unread') && !/\{\w+\}/.test(text), text);
+        assert.ok(text.includes('ctx/ns'), text);
+        assert.equal(text.includes('kubectl said'), code !== 'not_found', text);
+        assert.equal(text.startsWith(nothingDone[language]), backup, text);
+        seen.add(text);
+      }
+    }
+    assert.equal(seen.size, secretCodes.length * 2);
+  });
+}

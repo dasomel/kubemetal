@@ -128,10 +128,10 @@ async fn credentials_are_of_the_endpoints_target_and_unread_when_refused() {
     let fetch = |context: String, namespace: String| {
         reads.fetch_add(1, Ordering::SeqCst);
         async move {
-            vec![CredentialItem {
+            Ok(vec![CredentialItem {
                 key: "access-key-id".into(),
                 value: format!("{context}/{namespace}"),
-            }]
+            }])
         }
     };
     for (state, reading) in refused("seaweedfs-s3", 8399) {
@@ -144,7 +144,7 @@ async fn credentials_are_of_the_endpoints_target_and_unread_when_refused() {
     let remote = s3_remote(&saved, fetch).await.unwrap();
     assert_eq!(remote.url, "http://127.0.0.1:8399");
     assert_eq!(remote.access_key, "saved/ns");
-    // A Secret that gives nothing leaves the manifest's defaults.
+    // A key the Secret does not give keeps the manifest's default.
     assert_eq!(remote.secret_key, "kubemetal-local");
 }
 
@@ -166,7 +166,8 @@ async fn an_upload_is_reported_by_where_it_went() {
                 }
             };
             let pushed = push.clone();
-            let outcome = s3_upload(read, |_, _| async { Vec::new() }, |_| async { pushed }).await;
+            let outcome =
+                s3_upload(read, |_, _| async { Ok(Vec::new()) }, |_| async { pushed }).await;
             assert_eq!(reads.load(Ordering::SeqCst), 2, "{push:?} {after}");
             if after == "same" {
                 assert_eq!(outcome, push);
@@ -266,7 +267,7 @@ async fn a_saved_target_changed_during_an_upload_is_not_a_moved_forward() {
         };
         let done = s3_upload(
             read,
-            |_, _| async { Vec::new() },
+            |_, _| async { Ok(Vec::new()) },
             |_| async { Ok("done".into()) },
         );
         let error = done.await.unwrap_err();

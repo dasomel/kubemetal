@@ -1,0 +1,201 @@
+//! #400: every kubectl here is a shell stand-in; no cluster or network beyond loopback.
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+use crate::commands::port_forward::target::tests::{reading, Stub};
+use crate::commands::port_forward::target::{s3_upload, S3Remote};
+use crate::services::process::{external_command, pid_is_alive};
+use crate::test_wait::{eventually, HANG_LIMIT};
+
+/// A directory with a `kubectl` that runs `script`; `$DIR` in it is that directory.
+pub(crate) struct Kubectl(pub(crate) PathBuf);
+
+impl Kubectl {
+    pub(crate) fn new(script: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("km-secret-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o755)
+            .open(dir.join("kubectl"))
+            .unwrap();
+        write!(file, "#!/bin/sh\nDIR='{}'\n{script}\n", dir.display()).unwrap();
+        Self(dir)
+    }
+
+    pub(crate) async fn read(&self, limit: Duration) -> Result<Vec<CredentialItem>, SecretError> {
+        let program = self.0.join("kubectl");
+        let read = read_with(&program, limit, "saved", "ns");
+        tokio::time::timeout(HANG_LIMIT, read)
+            .await
+            .expect("the read never returned")
+    }
+
+    fn pid(&self, file: &str) -> Option<u32> {
+        std::fs::read_to_string(self.0.join(file))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+}
+
+impl Drop for Kubectl {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `seaweedfs-s3-credentials` as kubectl prints it: `id` / `key`.
+const FOUND: &str = r#"echo '{"data":{"access-key-id":"aWQ=","secret-access-key":"a2V5"}}'"#;
+
+fn says(stderr: &str) -> String {
+    format!("cat >&2 <<'END'\n{stderr}\nEND\nexit 1")
+}
+
+/// What real kubectl 1.38 prints, measured against a stand-in API server.
+const FAILURES: [(&str, &str); 7] = [
+    ("not_found", "Error from server (NotFound): secrets \"seaweedfs-s3-credentials\" not found"),
+    ("forbidden", "Error from server (Forbidden): secrets \"seaweedfs-s3-credentials\" is forbidden: User \"x\" cannot get resource \"secrets\""),
+    ("unauthorized", "error: You must be logged in to the server (Unauthorized)"),
+    ("unauthorized", "Unable to connect to the server: getting credentials: exec: executable /usr/bin/false failed with exit code 1"),
+    ("timeout", "Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded while awaiting headers)"),
+    ("unreachable", "The connection to the server 127.0.0.1:1 was refused - did you specify the right host or port?"),
+    // A 404 that says nothing about this Secret, e.g. a wrong API path behind a proxy.
+    ("failed", "Error from server (NotFound): the server could not find the requested resource"),
+];
+
+const UNREADABLE: [&str; 4] = [
+    "echo garbage",
+    "echo '{}'",
+    r#"echo '{"data":{"access-key-id":"aWQ="}}'"#,
+    r#"echo '{"data":{"access-key-id":"aWQ=","secret-access-key":"!!"}}'"#,
+];
+
+#[tokio::test]
+async fn each_failure_has_its_own_reason_and_success_gives_both_keys() {
+    let found = Kubectl::new(FOUND).read(HANG_LIMIT).await.unwrap();
+    let found: Vec<_> = found.iter().map(|c| (&*c.key, &*c.value)).collect();
+    assert_eq!(
+        found,
+        [("access-key-id", "id"), ("secret-access-key", "key")]
+    );
+    for (code, stderr) in FAILURES {
+        let error = Kubectl::new(&says(stderr)).read(HANG_LIMIT).await;
+        let error = error.expect_err(code);
+        assert_eq!(error.code, code, "{stderr}");
+        assert_eq!(error.saved, "saved/ns");
+    }
+    for script in UNREADABLE {
+        let error = Kubectl::new(script).read(HANG_LIMIT).await;
+        assert_eq!(error.expect_err(script).code, "unreadable", "{script}");
+    }
+}
+
+/// The request names the saved target, bounds itself and cannot wait for input.
+#[tokio::test]
+async fn kubectl_gets_a_request_limit_and_no_input() {
+    let kubectl = Kubectl::new(&format!(
+        "echo \"$@\" > \"$DIR/args\"\ncat > \"$DIR/stdin\"\n{FOUND}"
+    ));
+    kubectl.read(HANG_LIMIT).await.unwrap();
+    let args = std::fs::read_to_string(kubectl.0.join("args")).unwrap();
+    assert_eq!(
+        args.trim(),
+        "--context saved --request-timeout=15s get secret seaweedfs-s3-credentials -n ns -o json"
+    );
+    assert_eq!(std::fs::read(kubectl.0.join("stdin")).unwrap(), b"");
+}
+
+/// A login plugin that waits for input: kubectl's own limit does not end it, ours does, and
+/// neither kubectl nor the plugin is left.
+#[tokio::test]
+async fn a_hanging_read_ends_at_the_limit_and_leaves_no_process() {
+    let kubectl = Kubectl::new(
+        "echo $$ > \"$DIR/kubectl.pid\"\nsleep 300 &\necho $! > \"$DIR/plugin.pid\"\nwait",
+    );
+    // A busy host may not have started the plugin within the first limit: try a longer one.
+    let mut limit = Duration::from_millis(500);
+    let (error, parent, plugin) = loop {
+        let error = kubectl.read(limit).await.expect_err("a hang is an error");
+        if let (Some(parent), Some(plugin)) =
+            (kubectl.pid("kubectl.pid"), kubectl.pid("plugin.pid"))
+        {
+            break (error, parent, plugin);
+        }
+        limit *= 2;
+        assert!(limit < HANG_LIMIT);
+    };
+    assert_eq!(error.code, "timeout");
+    assert!(!pid_is_alive(parent), "kubectl is reaped before returning");
+    eventually("the login plugin ends", || {
+        (!pid_is_alive(plugin)).then_some(())
+    })
+    .await;
+}
+
+/// A backup upload whose credentials `kubectl` provides, to a stand-in S3.
+async fn upload(script: &str, limit: Duration) -> (Result<String, String>, Vec<String>, String) {
+    let kubectl = Kubectl::new(script);
+    let stub = Stub::start();
+    let used = std::sync::Mutex::new(String::new());
+    let outcome = s3_upload(
+        || async { Ok(reading(&[("seaweedfs-s3", "saved", stub.port)])) },
+        |_, _| kubectl.read(limit),
+        |remote: S3Remote| {
+            *used.lock().unwrap() = format!("{}:{}", remote.access_key, remote.secret_key);
+            async move {
+                let sent = external_command("curl")?
+                    .args(["-sf", "-X", "PUT", &format!("{}/dvc", remote.url)])
+                    .output()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                assert!(sent.status.success());
+                Ok("done".to_string())
+            }
+        },
+    )
+    .await;
+    let requests = stub.requests();
+    (outcome, requests, used.into_inner().unwrap())
+}
+
+#[tokio::test]
+async fn a_backup_sends_nothing_unless_the_secret_was_read_or_does_not_exist() {
+    let failures = FAILURES.iter().filter(|(code, _)| *code != "not_found");
+    let scripts = failures
+        .map(|(code, stderr)| (*code, says(stderr)))
+        .chain(UNREADABLE.map(|script| ("unreadable", script.to_string())))
+        .chain([("timeout", "exec sleep 300".to_string())]);
+    for (code, script) in scripts {
+        let limit = if script.contains("sleep") {
+            Duration::from_millis(200)
+        } else {
+            HANG_LIMIT
+        };
+        let (outcome, requests, _) = upload(&script, limit).await;
+        let error = outcome.expect_err(&script);
+        let body = error.strip_prefix("secret_unread:").expect(&error);
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["code"], code, "{script}");
+        assert_eq!(body["backup"], true);
+        assert!(requests.is_empty(), "{script}: {requests:?}");
+    }
+    // The two outcomes that send: the Secret's keys, and the manifest's when there is none.
+    for (script, keys) in [
+        (FOUND.to_string(), "id:key"),
+        (says(FAILURES[0].1), "kubemetal:kubemetal-local"),
+    ] {
+        let (outcome, requests, used) = upload(&script, HANG_LIMIT).await;
+        assert_eq!(outcome, Ok("done".into()));
+        assert_eq!(requests, ["PUT /dvc"]);
+        assert_eq!(used, keys);
+    }
+}

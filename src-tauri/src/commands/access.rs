@@ -1,13 +1,15 @@
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
 use serde::Serialize;
+use std::future::Future;
 use tauri::State;
+
+pub(crate) mod secret;
 
 use crate::commands::mlx::MlxState;
 use crate::commands::port_forward::status::{get_forwards, ForwardStatus};
 use crate::commands::port_forward::PortForwardState;
 use crate::services::ports;
 use crate::services::process::external_command;
+use secret::SecretError;
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(specta::Type))]
@@ -102,89 +104,6 @@ pub(crate) async fn probe_serving_health(base_url: &str) -> Result<String, Strin
     }
 }
 
-/// SeaweedFS S3 크리덴셜은 `seaweedfs-s3-credentials` Secret(default 네임스페이스,
-/// `scripts/k8s/seaweedfs-s3-credentials.yaml`로 프로비저닝됨)에서 조회한다.
-/// `kubectl get secret -o json`의 `data` 필드는 K8s가 항상 base64 인코딩해 반환하므로
-/// (매니페스트가 `stringData`를 쓰더라도) 여기서 디코드가 필요하다.
-pub(crate) async fn fetch_seaweedfs_credentials(
-    context: &str,
-    namespace: &str,
-) -> (Vec<CredentialItem>, Option<String>) {
-    let mut cmd = match external_command("kubectl") {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                Vec::new(),
-                Some(format!("kubectl executable not found: {e}")),
-            )
-        }
-    };
-    let output = match cmd
-        .args([
-            "--context",
-            context,
-            "get",
-            "secret",
-            "seaweedfs-s3-credentials",
-            "-n",
-            namespace,
-            "-o",
-            "json",
-        ])
-        .output()
-        .await
-    {
-        Ok(o) => o,
-        Err(e) => return (Vec::new(), Some(format!("kubectl execution failed: {e}"))),
-    };
-    if !output.status.success() {
-        return (
-            Vec::new(),
-            Some(format!(
-                "Failed to fetch SeaweedFS credential secret — verify MLOps stack provisioning completed in the dashboard: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-        );
-    }
-
-    let json: serde_json::Value = match serde_json::from_slice(&output.stdout) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                Vec::new(),
-                Some(format!("Failed to parse secret response: {e}")),
-            )
-        }
-    };
-    let data = match json.get("data").and_then(|d| d.as_object()) {
-        Some(d) => d,
-        None => return (Vec::new(), Some("Secret has no data field.".into())),
-    };
-
-    let mut creds = Vec::new();
-    for key in ["access-key-id", "secret-access-key"] {
-        if let Some(encoded) = data.get(key).and_then(|v| v.as_str()) {
-            if let Ok(bytes) = BASE64.decode(encoded) {
-                if let Ok(value) = String::from_utf8(bytes) {
-                    creds.push(CredentialItem {
-                        key: key.into(),
-                        value,
-                    });
-                }
-            }
-        }
-    }
-
-    if creds.is_empty() {
-        (
-            Vec::new(),
-            Some("Failed to read credential values from secret.".into()),
-        )
-    } else {
-        (creds, None)
-    }
-}
-
 /// #387: what is shown for a forwarded service. `answers` is whether its port gave a healthy
 /// response; without a forward to the saved target behind it that proves nothing, and the
 /// saved target's credentials are not shown beside it.
@@ -226,6 +145,24 @@ pub async fn get_service_access(
     // The forwards and the credentials are judged against one reading of the saved target.
     let target = crate::commands::deploy_target::load_deploy_target(&app)?;
     let forwards = get_forwards(app, forwards).await?;
+    // Model Serving 포트는 고정값이 아니라 실제 기동된 서빙 프로세스의 포트를 따른다
+    // (사용자가 서빙 시작 시 임의의 빈 포트를 지정할 수 있으므로).
+    let serving_port = {
+        let guard = state.serving.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().map(|s| s.port)
+    };
+    let secret = secret::read(target.context, target.namespace);
+    Ok(service_access(&forwards, serving_port, secret).await)
+}
+
+/// The health checks and the Secret read run side by side. `secret` is awaited only when the
+/// S3 forward leads to the saved target: otherwise its values are not shown (#387), so an
+/// unreachable cluster is not waited for (#400).
+async fn service_access(
+    forwards: &[ForwardStatus],
+    serving_port: Option<u16>,
+    secret: impl Future<Output = Result<Vec<CredentialItem>, SecretError>>,
+) -> Vec<ServiceAccess> {
     let find = |key: &str| forwards.iter().find(|f| f.service == key);
     // 포워드가 있으면 그것이 실제로 잡은 포트를, 없으면 D1 우선 포트를 확인한다.
     let probed = |key: &str| {
@@ -236,40 +173,47 @@ pub async fn get_service_access(
     let mlflow_url = probed("mlflow");
     let s3_url = probed("seaweedfs-s3");
     let filer_url = probed("seaweedfs-filer");
+    let s3_saved = find("seaweedfs-s3").is_some_and(|f| f.state == "saved");
 
-    // Model Serving 포트는 고정값이 아니라 실제 기동된 서빙 프로세스의 포트를 따른다
-    // (사용자가 서빙 시작 시 임의의 빈 포트를 지정할 수 있으므로).
-    let serving_port = {
-        let guard = state.serving.lock().map_err(|e| e.to_string())?;
-        guard.as_ref().map(|s| s.port)
+    let serving = async {
+        match serving_port {
+            Some(port) => {
+                let base_url = format!("http://127.0.0.1:{port}/v1");
+                let health = check_serving_health(&base_url).await;
+                (
+                    base_url,
+                    health,
+                    Some("OpenAI-compatible API — no API key required.".to_string()),
+                )
+            }
+            None => (
+                String::new(),
+                "unreachable".to_string(),
+                Some("Serving is not running — start serving from the MLX Studio tab.".to_string()),
+            ),
+        }
+    };
+    let s3_secret = async {
+        if !s3_saved {
+            return (Vec::new(), None);
+        }
+        match secret.await {
+            Ok(credentials) => (credentials, None),
+            Err(e) => (Vec::new(), Some(String::from(e))),
+        }
     };
 
-    let (mlflow_health, s3_health, filer_health, (s3_credentials, s3_hint)) = tokio::join!(
+    let (mlflow_health, s3_health, filer_health, (s3_credentials, s3_hint), serving) = tokio::join!(
         check_health(&mlflow_url),
         check_health(&s3_url),
         check_health(&filer_url),
-        fetch_seaweedfs_credentials(&target.context, &target.namespace),
+        s3_secret,
+        serving,
     );
-
-    let (serving_url, serving_health, serving_hint) = match serving_port {
-        Some(port) => {
-            let base_url = format!("http://127.0.0.1:{port}/v1");
-            let health = check_serving_health(&base_url).await;
-            (
-                base_url,
-                health,
-                Some("OpenAI-compatible API — no API key required.".to_string()),
-            )
-        }
-        None => (
-            String::new(),
-            "unreachable".to_string(),
-            Some("Serving is not running — start serving from the MLX Studio tab.".to_string()),
-        ),
-    };
+    let (serving_url, serving_health, serving_hint) = serving;
 
     let open = Some("No authentication required.".to_string());
-    Ok(vec![
+    vec![
         forwarded(
             "MLflow",
             find("mlflow"),
@@ -298,12 +242,14 @@ pub async fn get_service_access(
             credential_hint: serving_hint,
             credentials: Vec::new(),
         },
-    ])
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::port_forward::target::tests::{reading, Stub};
+    use crate::test_wait::HANG_LIMIT;
 
     #[test]
     fn only_a_forward_to_the_saved_target_is_ok_and_carries_its_credentials() {
@@ -348,6 +294,47 @@ mod tests {
         // Something answers on the default port and no forward is known to be it.
         assert_eq!(shown(None, true), expect("unknown_target", "", false));
         assert_eq!(shown(None, false), expect("unreachable", "", false));
+    }
+
+    async fn access(
+        state: &str,
+        secret: impl Future<Output = Result<Vec<CredentialItem>, SecretError>>,
+    ) -> Vec<ServiceAccess> {
+        let stubs: Vec<_> = (0..3).map(|_| Stub::start()).collect();
+        let forwards: Vec<_> = ["mlflow", "seaweedfs-s3", "seaweedfs-filer"]
+            .iter()
+            .zip(&stubs)
+            .map(|(service, stub)| (*service, state, stub.port))
+            .collect();
+        let reading = reading(&forwards);
+        let work = service_access(&reading.forwards, None, secret);
+        tokio::time::timeout(HANG_LIMIT, work)
+            .await
+            .expect("service access never returned")
+    }
+
+    /// #400: a Secret read that hangs ends at its limit and the health results still arrive.
+    #[tokio::test]
+    async fn health_is_reported_when_the_secret_cannot_be_read() {
+        let kubectl = secret::tests::Kubectl::new("exec sleep 300");
+        let secret = kubectl.read(std::time::Duration::from_millis(200));
+        let got = access("saved", secret).await;
+        let health: Vec<_> = got.iter().take(3).map(|s| s.health.as_str()).collect();
+        assert_eq!(health, ["ok", "ok", "ok"]);
+        assert!(got[1].credentials.is_empty());
+        let hint = got[1].credential_hint.as_deref().unwrap();
+        assert!(hint.starts_with("secret_unread:"), "{hint}");
+        assert!(hint.contains(r#""code":"timeout""#), "{hint}");
+        assert!(hint.contains(r#""backup":false"#), "{hint}");
+    }
+
+    /// Nothing of the Secret is shown beside another target's forward, so it is not read.
+    #[tokio::test]
+    async fn the_secret_is_not_read_without_a_forward_to_the_saved_target() {
+        for state in ["other_target", "unknown"] {
+            let got = access(state, async { panic!("the Secret was read") }).await;
+            assert!(got[1].credential_hint.is_none());
+        }
     }
 
     /// SeaweedFS S3 플레이스홀더 자격증명은 **네 곳**에 같은 값으로 존재한다:
