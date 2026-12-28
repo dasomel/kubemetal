@@ -25,6 +25,7 @@
       "src/hooks/useColima.ts",
       "src/hooks/useDeployTarget.ts",
       "src/hooks/usePrefect.ts",
+      "src/hooks/useProvisionError.ts",
       "src/i18n/translations.ts",
       "src/lib/clusterView.ts",
       "src/lib/latestOnly.ts",
@@ -128,18 +129,59 @@
       ]
     },
     {
-      "id": "e13",
+      "id": "e15",
+      "type": "scope_check",
+      "summary": "Re-review of e9ad677: N1-N3. Correction to e8 and e10: L8 was the comment in useProvisionError.ts (when the panel is unmounted), which e9ad677 did not change; the polling comments edited then were not L8. It is fixed now as N2. N3 is left: blanking only the stack fields would show them as Not Ready, which was not observed, and saying they are unread needs a new state."
+    },
+    {
+      "id": "e16",
+      "type": "reproduction",
+      "summary": "An unreachable server was read every 5 s.",
+      "evidence": [
+        "test:the rate test counted 12 reads in 60 s with two views before the fix, 2 expected"
+      ]
+    },
+    {
+      "id": "e17",
+      "type": "bug_fix",
+      "summary": "The unread re-read is every 30 s; the runner and install poll stays at 5 s. Comment in useProvisionError corrected."
+    },
+    {
+      "id": "e18",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "On commit 7490848; only this trace changed afterwards. No Rust file changed, so cargo was not run.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:pnpm test:frontend 327 passed",
+        "test:tsc, design.md lint, pnpm build: exit 0"
+      ]
+    },
+    {
+      "id": "e19",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Setting the interval back to 5 s fails the rate test.",
+      "scope": "Fake timers and a stand-in backend; the running app was not observed",
+      "evidence": [
+        "test:1 mutation made a test fail"
+      ]
+    },
+    {
+      "id": "e20",
       "type": "completion_claim",
       "summary": "Parts A to C and the review findings hold in tests. Not verified by this session: the running app, a real hung cluster, a real cold import of lm_eval against the 60 s limit, window visibility in WKWebView.",
       "evidence": [
         "e11",
-        "e12"
+        "e12",
+        "e18",
+        "e19"
       ]
     },
     {
-      "id": "e14",
+      "id": "e21",
       "type": "task_outcome",
-      "summary": "Review findings of PR #418 addressed on fix/unknown-first-read; parts D-E and L9 remain.",
+      "summary": "Re-review items N1 and N2 done, N3 left with its reason; parts D-E and L9 remain.",
       "state": "A"
     }
   ]
