@@ -73,6 +73,8 @@ export interface ClusterStatus {
   status_probe_error: string | null;
   /** #412: 기다리기를 그만둔 뒤 실패한 `colima start`/`stop`. 다음 start/stop이 지운다. */
   vm_change_error: string | null;
+  /** #412: 아직 실행 중인 `colima` 변경(`start_cluster`/`stop_cluster`). 이전 앱 실행 것도 포함한다. */
+  vm_change_running: string | null;
 }
 
 export interface KagentDiagnosticReport {

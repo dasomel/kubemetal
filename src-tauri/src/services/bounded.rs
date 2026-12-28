@@ -315,6 +315,7 @@ pub(crate) async fn run_uncut(
     mut command: Command,
     limit: Duration,
     hold: impl Send + 'static,
+    started: impl FnOnce(u32),
     late: impl FnOnce(std::io::Result<Output>) + Send + 'static,
 ) -> Result<Output, RunError> {
     let (out, err) = (|| Ok((output_file()?, output_file()?)))().map_err(RunError::Io)?;
@@ -325,6 +326,9 @@ pub(crate) async fn run_uncut(
         .process_group(0)
         .spawn()
         .map_err(RunError::Io)?;
+    if let Some(pid) = child.id() {
+        started(pid);
+    }
     let mut ran = tokio::spawn(async move {
         let status = child.wait().await;
         let output = (|| {

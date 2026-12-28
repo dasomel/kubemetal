@@ -133,3 +133,11 @@ test('a cut helm run says what each release state needs', () => {
     assert.ok(errorText(cut('helm'), t(language)).includes('failed'));
   }
 });
+
+// #412 D1: a record of the running change that cannot be read refuses, and says the way out.
+test('an unreadable lifecycle record names the file to delete', () => {
+  for (const [language, word] of [['ko', '삭제'], ['en', 'delete']]) {
+    const text = errorText('colima_record:/h/.kubemetal/run/colima-x.json', t(language));
+    assert.ok(text.includes('/h/.kubemetal/run/colima-x.json') && text.includes(word), text);
+  }
+});

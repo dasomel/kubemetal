@@ -7,6 +7,12 @@ import type { AirgapLatestVersionReport, AirgapStatusReport } from '../../types/
 import { AirgapAssetTable, formatStorageSize } from './AirgapAssetTable';
 import { AirgapVersionPanel } from './AirgapVersionPanel';
 
+const MESSAGE_TONES = {
+  info: 'bg-primary/10 border-primary/20 text-primary',
+  warning: 'bg-warning/10 border-warning/20 text-warning',
+  danger: 'bg-danger/10 border-danger/20 text-danger font-mono',
+} as const;
+
 export const AirgapManagerView: React.FC = () => {
   const { t } = useTranslation();
   const [report, setReport] = useState<AirgapStatusReport | null>(null);
@@ -16,11 +22,12 @@ export const AirgapManagerView: React.FC = () => {
   const [checkingVersions, setCheckingVersions] = useState<boolean>(false);
   const [latestVersions, setLatestVersions] = useState<AirgapLatestVersionReport[] | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [msgIsError, setMsgIsError] = useState<boolean>(false);
+  // #412: `warning` is an outcome that is not known, `danger` a failure.
+  const [msgTone, setMsgTone] = useState<keyof typeof MESSAGE_TONES>('info');
 
-  const report_ = (text: string, isError = false) => {
+  const report_ = (text: string, tone: keyof typeof MESSAGE_TONES = 'info') => {
     setMsg(text);
-    setMsgIsError(isError);
+    setMsgTone(tone);
   };
 
   const fetchAirgapStatus = async () => {
@@ -29,7 +36,7 @@ export const AirgapManagerView: React.FC = () => {
       setReport(await invoke<AirgapStatusReport>('get_airgap_status'));
     } catch (e) {
       setReport(null);
-      report_(t('airgap.statusFailed', { error: String(e) }), true);
+      report_(t('airgap.statusFailed', { error: String(e) }), 'danger');
     } finally {
       setLoading(false);
     }
@@ -49,8 +56,9 @@ export const AirgapManagerView: React.FC = () => {
       await fetchAirgapStatus();
     } catch (e) {
       // #412: a cut run is neither success nor failure.
-      report_(isKubectlTimeout(e) ? errorText(e, t)
-        : t('airgap.downloadFailed', { error: errorText(e, t) }), true);
+      const cut = isKubectlTimeout(e);
+      report_(cut ? errorText(e, t) : t('airgap.downloadFailed', { error: errorText(e, t) }),
+        cut ? 'warning' : 'danger');
     } finally {
       setDownloading(false);
     }
@@ -63,8 +71,9 @@ export const AirgapManagerView: React.FC = () => {
       report_(await invoke<string>('trigger_airgap_install'));
     } catch (e) {
       // #412: a cut run is neither success nor failure.
-      report_(isKubectlTimeout(e) ? errorText(e, t)
-        : t('airgap.installFailed', { error: errorText(e, t) }), true);
+      const cut = isKubectlTimeout(e);
+      report_(cut ? errorText(e, t) : t('airgap.installFailed', { error: errorText(e, t) }),
+        cut ? 'warning' : 'danger');
     } finally {
       setInstalling(false);
     }
@@ -77,7 +86,7 @@ export const AirgapManagerView: React.FC = () => {
       setLatestVersions(await invoke<AirgapLatestVersionReport[]>('check_latest_airgap_versions'));
       report_(t('airgap.versionChecked'));
     } catch (e) {
-      report_(t('airgap.versionCheckFailed', { error: String(e) }), true);
+      report_(t('airgap.versionCheckFailed', { error: String(e) }), 'danger');
     } finally {
       setCheckingVersions(false);
     }
@@ -151,11 +160,7 @@ export const AirgapManagerView: React.FC = () => {
 
       {msg && (
         <div
-          className={`px-4 py-2.5 rounded-xl text-caption break-words shadow-sm ${
-            msgIsError
-              ? 'bg-danger/10 border border-danger/20 text-danger font-mono'
-              : 'bg-primary/10 border border-primary/20 text-primary'
-          }`}
+          className={`px-4 py-2.5 rounded-xl text-caption break-words shadow-sm border ${MESSAGE_TONES[msgTone]}`}
         >
           {msg}
         </div>

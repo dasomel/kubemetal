@@ -1,10 +1,21 @@
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::services::process::process_start_time;
 
 const IDLE: u8 = 0;
 
 /// D36: Colima lifecycle commands cannot overlap because Colima itself is not reentrant.
 /// The atomic token rejects rather than queues a second command; adding a new mutation
 /// requires a new `Operation` variant, with removal by dropping `LifecycleGuard`.
+///
+/// #412: a `colima` command outlives the app that started it, so the change under way is also
+/// on record in a file: a later run of the app, or a second one, refuses while the process
+/// there lives.
 static IN_FLIGHT_OPERATION: AtomicU8 = AtomicU8::new(IDLE);
 
 #[derive(Clone, Copy)]
@@ -34,29 +45,138 @@ impl Operation {
     }
 }
 
-pub struct LifecycleGuard;
+/// The process a change is running in: the app's own from the claim until `colima` is spawned,
+/// then `colima`'s. The start time tells it from a later process with the same pid.
+#[derive(Serialize, Deserialize)]
+struct Record {
+    pid: u32,
+    start_time: u64,
+    operation: String,
+}
+
+/// A code the screen translates (D31): nothing failed, something still runs.
+fn busy(operation: &str) -> String {
+    format!("colima_busy:{operation}")
+}
+
+/// Whether `pid` is a process of this user. One of another user is not a `colima` of ours.
+fn is_ours(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks; 0 and negative pids would address groups.
+    pid > 1 && pid <= i32::MAX as u32 && unsafe { libc::kill(pid as i32, 0) } == 0
+}
+
+/// The record of a process that still runs. No record, or one whose process is gone or started
+/// at another time, is `None`. A record that cannot be read may stand for a running `colima`,
+/// so it is an error, which names the file: deleting it is the way out.
+fn holder(path: &Path) -> Result<Option<Record>, String> {
+    let unreadable = || format!("colima_record:{}", path.display());
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(unreadable()),
+    };
+    let record: Record = serde_json::from_str(&text).map_err(|_| unreadable())?;
+    let lives = is_ours(record.pid)
+        // A live process whose start time is not learned is taken to be the recorded one.
+        && process_start_time(record.pid).is_none_or(|at| at == record.start_time);
+    Ok(lives.then_some(record))
+}
+
+/// Runs `work` while no other app process reads or writes the record. The lock is held only for
+/// that long and, being close-on-exec, is in no child.
+fn locked<T>(path: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(path.with_extension("lock"))
+        .map_err(failed)?;
+    // SAFETY: the descriptor is open; closing it at the end of this function unlocks.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(failed(std::io::Error::last_os_error()));
+    }
+    work()
+}
+
+/// Puts `pid` on record, whole or not at all.
+fn write(path: &Path, operation: Operation, pid: u32) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let start_time = process_start_time(pid)
+        .ok_or_else(|| format!("start time of process {pid} is not known"))?;
+    let record = Record {
+        pid,
+        start_time,
+        operation: operation.name().into(),
+    };
+    let next = path.with_extension("next");
+    let text = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+    std::fs::write(&next, text).map_err(failed)?;
+    std::fs::rename(&next, path).map_err(failed)
+}
+
+pub struct LifecycleGuard {
+    record: PathBuf,
+}
 
 impl Drop for LifecycleGuard {
     fn drop(&mut self) {
+        // The record goes unless it names a `colima` that still runs: the guard can be dropped
+        // with the app's runtime while its command goes on.
+        let path = &self.record;
+        let _ = locked(path, || {
+            let other = holder(path)?.filter(|r| r.pid != std::process::id());
+            if other.is_none() {
+                let _ = std::fs::remove_file(path);
+            }
+            Ok(())
+        });
         IN_FLIGHT_OPERATION.store(IDLE, Ordering::Release);
     }
 }
 
-pub fn acquire(operation: Operation) -> Result<LifecycleGuard, String> {
-    match IN_FLIGHT_OPERATION.compare_exchange(
+/// Takes the guard and claims the record for this process, so that a second app refuses from
+/// here on, before `colima` is spawned.
+pub fn acquire(operation: Operation, record: &Path) -> Result<LifecycleGuard, String> {
+    if let Err(in_flight) = IN_FLIGHT_OPERATION.compare_exchange(
         IDLE,
         operation.as_u8(),
         Ordering::AcqRel,
         Ordering::Acquire,
     ) {
-        Ok(_) => Ok(LifecycleGuard),
-        Err(in_flight) => {
-            let in_flight = Operation::from_u8(in_flight)
-                .expect("lifecycle guard contains a registered operation");
-            // A code the screen translates (D31): nothing failed, something still runs.
-            Err(format!("colima_busy:{}", in_flight.name()))
-        }
+        let in_flight =
+            Operation::from_u8(in_flight).expect("lifecycle guard contains a registered operation");
+        return Err(busy(in_flight.name()));
     }
+    // Releases the token again if the record refuses.
+    let guard = LifecycleGuard {
+        record: record.to_path_buf(),
+    };
+    locked(record, || {
+        match holder(record)? {
+            // Our own claim without the token is one whose removal failed.
+            Some(other) if other.pid != std::process::id() => Err(busy(&other.operation)),
+            _ => write(record, operation, std::process::id()),
+        }
+    })?;
+    Ok(guard)
+}
+
+/// The claim passes to the spawned `colima`, which may outlive the app.
+pub fn record_child(record: &Path, operation: Operation, pid: u32) {
+    // A command that has ended already has nothing to protect.
+    if let Err(e) = locked(record, || write(record, operation, pid)) {
+        eprintln!("[lifecycle] colima (pid {pid}) is not on record: {e}");
+    }
+}
+
+/// The change a recorded `colima` is still making, started by this run of the app or an earlier
+/// one. An unreadable record says nothing here; [`acquire`] reports it.
+pub fn running(record: &Path) -> Option<String> {
+    let held = holder(record).ok().flatten()?;
+    (held.pid != std::process::id()).then_some(held.operation)
 }
 
 /// Tests that take the guard go one at a time.
@@ -67,14 +187,25 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod tests {
     use super::TEST_LOCK;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::path::{Path, PathBuf};
+
+    /// A record of this test run's own, never the user's.
+    fn record() -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::env::temp_dir().join(format!(
+            "km-guard-{}-{n}/colima-test.json",
+            std::process::id()
+        ))
+    }
 
     #[test]
     fn second_acquire_reports_the_in_flight_operation() {
         let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let _first =
-            super::acquire(super::Operation::StartCluster).expect("first acquire succeeds");
+        let _first = super::acquire(super::Operation::StartCluster, &record())
+            .expect("first acquire succeeds");
 
-        let result = super::acquire(super::Operation::StopCluster);
+        let result = super::acquire(super::Operation::StopCluster, &record());
         assert!(matches!(
             result,
             Err(ref error) if error == "colima_busy:start_cluster"
@@ -84,22 +215,145 @@ mod tests {
     #[test]
     fn dropping_the_guard_allows_a_subsequent_acquire() {
         let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let first = super::acquire(super::Operation::StartCluster).expect("first acquire succeeds");
+        let first = super::acquire(super::Operation::StartCluster, &record())
+            .expect("first acquire succeeds");
         drop(first);
 
-        super::acquire(super::Operation::StopCluster).expect("guard is released after drop");
+        super::acquire(super::Operation::StopCluster, &record())
+            .expect("guard is released after drop");
     }
 
     #[test]
     fn unwinding_a_held_scope_releases_the_guard() {
         let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _guard =
-                super::acquire(super::Operation::StartCluster).expect("first acquire succeeds");
+            let _guard = super::acquire(super::Operation::StartCluster, &record())
+                .expect("first acquire succeeds");
             panic!("simulate lifecycle command panic");
         }));
 
         assert!(result.is_err());
-        super::acquire(super::Operation::StopCluster).expect("guard is released while unwinding");
+        super::acquire(super::Operation::StopCluster, &record())
+            .expect("guard is released while unwinding");
+    }
+
+    fn write(record: &Path, pid: u32, start_time: u64) {
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let text =
+            format!(r#"{{"pid":{pid},"start_time":{start_time},"operation":"start_cluster"}}"#);
+        std::fs::write(record, text).unwrap();
+    }
+
+    /// Another process of this user that lives until the guard it returns is dropped.
+    fn other() -> (crate::test_wait::ChildGuard, u32, u64) {
+        let child = crate::test_wait::ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.id();
+        let started = crate::services::process::process_start_time(pid).expect("start time");
+        (child, pid, started)
+    }
+
+    /// #412 D1: a `colima` of an earlier app run, or of a second app, is still a change under
+    /// way; a record whose process is gone, or whose pid is someone else's by now, is not.
+    #[test]
+    fn a_record_of_a_live_process_refuses_and_a_stale_one_does_not() {
+        use super::{acquire, running, Operation};
+        let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let record = record();
+        let (child, pid, started) = other();
+        write(&record, pid, started);
+        for next in [Operation::StartCluster, Operation::StopCluster] {
+            let refused = acquire(next, &record).map(drop);
+            assert_eq!(refused, Err("colima_busy:start_cluster".into()));
+        }
+        assert_eq!(running(&record).as_deref(), Some("start_cluster"));
+        assert!(record.exists(), "a refusal keeps the record");
+
+        // The same pid started at another time is another process.
+        write(&record, pid, started - 100);
+        assert_eq!(running(&record), None);
+        drop(acquire(Operation::StopCluster, &record).expect("reused pid"));
+
+        write(&record, pid, started);
+        drop(child);
+        assert_eq!(running(&record), None);
+        drop(acquire(Operation::StopCluster, &record).expect("ended process"));
+    }
+
+    /// A change that holds the guard is on record from the start, so that a second app sees it
+    /// before `colima` is even spawned; the record goes with the guard, unless the `colima` it
+    /// names still runs.
+    #[test]
+    fn the_record_is_claimed_at_once_and_outlives_the_guard_only_with_its_process() {
+        use super::{acquire, record_child, Operation};
+        let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let record = record();
+        let guard = acquire(Operation::StartCluster, &record).expect("free");
+        let claim = std::fs::read_to_string(&record).expect("claimed");
+        assert!(
+            claim.contains(&format!("\"pid\":{}", std::process::id())),
+            "{claim}"
+        );
+        drop(guard);
+        assert!(!record.exists());
+
+        let guard = acquire(Operation::StartCluster, &record).expect("free");
+        let (child, pid, _) = other();
+        record_child(&record, Operation::StartCluster, pid);
+        drop(guard);
+        assert!(record.exists(), "the process still runs");
+        assert!(acquire(Operation::StopCluster, &record).is_err());
+        drop(child);
+        drop(acquire(Operation::StopCluster, &record).expect("ended"));
+        assert!(!record.exists());
+    }
+
+    /// An unreadable record may stand for a running `colima`, so nothing is started, and the
+    /// refusal names the file, which is the way out.
+    #[test]
+    fn an_unreadable_record_refuses_and_names_the_file() {
+        use super::{acquire, running, Operation};
+        let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let record = record();
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, "half a rec").unwrap();
+        let refused = acquire(Operation::StartCluster, &record).map(drop);
+        assert_eq!(refused, Err(format!("colima_record:{}", record.display())));
+        assert_eq!(running(&record), None);
+        assert!(record.exists());
+    }
+
+    /// Two app instances reading and writing the record do so one at a time.
+    #[test]
+    fn the_record_is_read_and_written_by_one_at_a_time() {
+        let record = record();
+        let (first_in, first_entered) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (second_in, second_entered) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let record = &record;
+            scope.spawn(move || {
+                super::locked(record, || {
+                    first_in.send(()).unwrap();
+                    held.recv().ok();
+                    Ok(())
+                })
+            });
+            first_entered.recv().unwrap();
+            scope.spawn(move || {
+                super::locked(record, || {
+                    second_in.send(()).unwrap();
+                    Ok(())
+                })
+            });
+            let meanwhile = second_entered.recv_timeout(std::time::Duration::from_millis(300));
+            release.send(()).unwrap();
+            assert!(meanwhile.is_err(), "both inside at once");
+            second_entered.recv().unwrap();
+        });
     }
 }

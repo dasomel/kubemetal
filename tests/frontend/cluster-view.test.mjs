@@ -260,3 +260,21 @@ test('a start that failed after the wait is shown on the dashboard', () => {
     assert.ok(!render('app', 'stopped', language).includes('cluster.lateFailure'));
   }
 });
+
+// #412 D2 (seen in the app): the card said "stopped" and offered Start while a start ran.
+test('a start or stop that still runs is shown as such and offers no other', () => {
+  for (const [op, status] of [['start_cluster', down], ['stop_cluster', up]]) {
+    states.changing = { status: { ...status, vm_change_running: op }, failed: false };
+    for (const language of ['ko', 'en']) {
+      const w = (key) => translations[language][key];
+      for (const props of [undefined, { compact: true }]) {
+        const html = render('control', 'changing', language, props);
+        assert.ok(html.includes(w(`cluster.changing.${op}`)), `${language} ${op}: ${html}`);
+        assert.ok(!html.includes(`<span>${w('cluster.stopped')}</span>`));
+        // The compact card of a stopped VM has no button.
+        const buttons = html.match(/<button[^>]*>/g) ?? [];
+        assert.ok(buttons.every((button) => button.includes('disabled=""')), html);
+      }
+    }
+  }
+});

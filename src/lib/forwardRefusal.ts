@@ -5,6 +5,7 @@ const SECRET_PREFIX = 'secret_unread:';
 const TIMEOUT_PREFIX = 'kubectl_timeout:';
 const TARGET_PREFIX = 'invalid_target:';
 const BUSY_PREFIX = 'colima_busy:';
+const RECORD_PREFIX = 'colima_record:';
 const BRIDGE_PREFIX = 'bridge_unverified:';
 
 /** #400: why the S3 credential Secret was not read, and for a backup that nothing was sent. */
@@ -41,6 +42,9 @@ export function errorText(error: unknown, t: Translate): string {
   const invalid = raw.startsWith(TARGET_PREFIX);
   const bridge = raw.startsWith(BRIDGE_PREFIX);
   if (isColimaBusy(raw)) return t(`colima.busy.${raw.slice(BUSY_PREFIX.length)}`);
+  if (raw.startsWith(RECORD_PREFIX)) {
+    return t('colima.record', { path: raw.slice(RECORD_PREFIX.length) });
+  }
   if (!secret && !timeout && !invalid && !bridge && !raw.startsWith(PREFIX)) {
     return raw.replace(LEFT_OUT, (_, count) => t('error.leftOut', { count }));
   }

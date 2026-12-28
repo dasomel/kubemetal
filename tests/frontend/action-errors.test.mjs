@@ -408,6 +408,11 @@ test('a cut air-gap run is shown in the user\'s words, as unknown', async () => 
     render();
     const shown = JSON.stringify(tree);
     assert.ok(shown.includes(`kubectl.timeout.${op}`), shown);
+    // D4: unknown is a warning, as for the cluster and kagent cuts.
+    const report = find(tree, (n) => n.type === 'div'
+      && n.props.children === `kubectl.timeout.${op}`);
+    assert.match(report.props.className, /text-warning/);
+    assert.ok(!report.props.className.includes('text-danger'));
     assert.ok(!shown.includes('kubectl_timeout:') && !shown.includes(`airgap.${op.split('_')[1]}Failed`));
   }
 });
@@ -505,4 +510,20 @@ test('a VM change that failed is an error', async () => {
     assert.deepEqual([text, options.kind], [key, 'error']);
   }
   delete globalThis.dialogs;
+});
+
+test('a failed air-gap run is an error', async () => {
+  const { AirgapManagerView } = await load('components/airgap/AirgapManagerView.js');
+  globalThis.invoke = async () => { throw 'broken'; };
+  for (const name of ['handleInstallAirgap', 'handleDownloadBundle']) {
+    const state = store();
+    let tree;
+    const render = () => run(state, () => (tree = AirgapManagerView({})), false);
+    render();
+    find(tree, (n) => n.props.onClick?.name === name).props.onClick();
+    await tick();
+    render();
+    const report = find(tree, (n) => n.type === 'div' && /^airgap\./.test(n.props.children));
+    assert.match(report.props.className, /text-danger/);
+  }
 });

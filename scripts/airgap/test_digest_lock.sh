@@ -489,7 +489,10 @@ cat > "${SHIM_DIR}/mv" <<'EOF2'
 case "${2:-}" in
   */digests.lock) cut lock 3 ;;
   *.tar.gz)
-    if [ "${TEST_CUT:-}" = record ]; then "$TEST_REAL_MV" "$@"; cut record 2; exit 0; fi ;;
+    case "${TEST_CUT:-}" in
+      record) "$TEST_REAL_MV" "$@"; cut record 2; exit 0 ;;
+      record1) "$TEST_REAL_MV" "$@"; cut record1 1; exit 0 ;;
+    esac ;;
 esac
 exec "$(dirname "$0")/mv.real" "$@"
 EOF2
@@ -540,6 +543,18 @@ cut_download() { # $1 = cut point, $2 = bundle
     exit 1
   fi
 }
+# Whatever has its final name is whole, even right after a cut: nothing later doubts a file
+# that looks complete.
+assert_whole() { # $1 = label, $2 = bundle
+  local file
+  for file in "$2"/charts/*.tgz "$2"/binaries/*; do
+    [ ! -e "$file" ] || [[ "$file" == *.part ]] || cmp -s "$payload" "$file" || { echo "FAIL half a $(basename "$file") after $1" >&2; exit 1; }
+  done
+  for file in "$2"/images/*.tar.gz; do
+    [ ! -e "$file" ] || "$TEST_REAL_GZIP" -t "$file" 2>/dev/null \
+      || { echo "FAIL half an archive $(basename "$file") after $1" >&2; exit 1; }
+  done
+}
 assert_complete() { # $1 = label, $2 = bundle
   if ! run_download "$2" "${TEST_DIR}/rerun.out"; then
     cat "${TEST_DIR}/rerun.out" >&2
@@ -569,6 +584,7 @@ for point in binary chart pull save record lock render sbom; do
   mkdir -p "$fresh"
   rm -f "$TEST_DOCKER_STATE" "$TEST_DOCKER_LOG"
   cut_download "$point" "$fresh"
+  assert_whole "a cut during $point" "$fresh"
   rm -f "$TEST_DOCKER_LOG"
   assert_complete "$point" "$fresh"
   if [ "$point" = pull ]; then
@@ -578,14 +594,46 @@ for point in binary chart pull save record lock render sbom; do
   echo "PASS a run cut during $point is completed by the next one"
 done
 
+# SIGKILL, as at the end of a quit, leaves the SBOM work directory: it is no part of a bundle.
+mkdir -p "${TEST_DIR}/cut-sbom/.sbom.left"
+echo stray > "${TEST_DIR}/cut-sbom/.sbom.left/source.tar"
+assert_complete 'a killed SBOM run' "${TEST_DIR}/cut-sbom"
+echo 'PASS a left SBOM work directory is removed'
+
 # An older run left an uncompressed archive; its conversion is cut.
 fresh="${TEST_DIR}/cut-pull"
 converted="${fresh}/images/$(image_archive_name "$first_image").tar"
 "$TEST_REAL_GZIP" -dc "${converted}.gz" > "$converted"
 rm "${converted}.gz"
 cut_download convert "$fresh"
+assert_whole 'a cut conversion' "$fresh"
 assert_complete 'convert' "$fresh"
 echo 'PASS a run cut during the .tar conversion is completed by the next one'
+
+# What an older downloader's `gzip -f` could leave when it was killed: the whole .tar beside
+# half a .tar.gz.
+"$TEST_REAL_GZIP" -dc "${converted}.gz" > "$converted"
+head -c 1500 "${converted}.gz" > "${converted}.gz.half"
+"$TEST_REAL_MV" "${converted}.gz.half" "${converted}.gz"
+assert_complete 'an old half conversion' "$fresh"
+echo 'PASS half a .tar.gz beside its .tar is converted again'
+
+# The record of the archive that was there must not be left for the new one: the image may
+# have changed meanwhile.
+rm "${converted}.gz"
+: > "$TEST_CUT_COUNT"
+if (set -m; TEST_CUT=record1 TEST_PREEXISTING_ID="$TEST_CHANGED_IMAGE_ID" \
+      run_download "$fresh" "${TEST_DIR}/cut-record1.out" & wait "$!"); then
+  echo 'FAIL the cut after the replaced archive did not end the run' >&2
+  exit 1
+fi
+if grep -q "^${first_image} " "${fresh}/digests.lock"; then
+  echo 'FAIL the new archive is left beside the old record' >&2
+  exit 1
+fi
+TEST_PREEXISTING_ID="$TEST_CHANGED_IMAGE_ID" assert_complete 'a replaced archive' "$fresh"
+grep -qx "${first_image} [^ ]* ${TEST_CHANGED_IMAGE_ID}" "${fresh}/digests.lock"
+echo 'PASS a replaced archive is never left with the old record'
 
 # An archive without a record is never trusted: it is fetched again.
 garbage="${fresh}/images/$(image_archive_name "$first_image").tar.gz"
