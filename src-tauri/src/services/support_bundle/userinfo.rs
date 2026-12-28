@@ -7,6 +7,10 @@
 //! from the start to the last `@` of the line is hidden. Where a readable line and a possible
 //! password cannot be told apart, it is hidden.
 //!
+//! A scheme is read wherever it stands, also inside what an earlier `name:value` took. A run that
+//! holds a letter but does not begin with one (`9http:`, `ESC[32mhttp:`) is a scheme or a user
+//! name, so it is read as both.
+//!
 //! Every exception, and the password that makes it leak:
 //! - (the bytes hidden are the union with every other rule's, all reading the line as written,
 //!   so no rule takes a key or an `@` away from another);
@@ -29,7 +33,14 @@
 //!   - `@` more than [`SPACED_REACH`] bytes from the colon and beyond a space: a longer
 //!     password with a space in it.
 //! - `[REDACTED]@host:port` is not a `name:value`: only text this rule already masked.
-//! - `token@host` (no colon, no scheme) and a raw line break in a password are not seen.
+//! - a percent-encoded URL (`http%3A%2F%2Fu%3Apw%40host`) is seen only with its `%3A%2F%2F`: a
+//!   userinfo encoded without a scheme, or encoded twice, is not;
+//! - not seen at all: `token@host` (no colon, no scheme); a raw line break in a password; the
+//!   `\u002f` and `\u0040` escapes in a JSON fragment that is not a whole JSON line.
+//!
+//! Also passing an exception above: `alice://1#pw@h` (user `alice`, password `//1#pw`, reads as
+//! a URL whose host is `1`), and `7:90 -pw@h` (a numeric user and a password beginning with two
+//! digits and a space, read as a time).
 
 use super::redact::MASK;
 
@@ -54,13 +65,18 @@ fn slashes(rest: &[u8]) -> Option<usize> {
     }
 }
 
-/// Whether the colon at `colon` follows a scheme name.
-fn after_scheme(bytes: &[u8], colon: usize) -> bool {
+/// Whether the colon at `colon` follows a scheme name, and if so whether that begins with a
+/// letter. A digit or a colour code (`ESC[32m`) may be glued in front, so one letter anywhere in
+/// the run is enough; such a run may also be a user name.
+fn after_scheme(bytes: &[u8], colon: usize) -> Option<bool> {
     let mut start = colon;
     while start > 0 && scheme_char(bytes[start - 1]) {
         start -= 1;
     }
-    start < colon && bytes[start].is_ascii_alphabetic()
+    bytes[start..colon]
+        .iter()
+        .any(u8::is_ascii_alphabetic)
+        .then(|| bytes[start].is_ascii_alphabetic())
 }
 
 /// Whether the `@` at `pos` is part of a name that no address without a scheme ends at.
@@ -78,7 +94,7 @@ fn is_name_at(line: &str, pos: usize) -> bool {
     let scope = line[..pos]
         .chars()
         .next_back()
-        .is_some_and(|c| c == '/' || c.is_whitespace())
+        .is_some_and(|c| matches!(c, '/' | ' ' | '\t'))
         && (after.starts_with('/') || after.starts_with(r"\/"))
         && !host.is_empty()
         && host != "localhost"
@@ -91,6 +107,25 @@ fn is_name_at(line: &str, pos: usize) -> bool {
         && host.split('.').count() != 4
         && host.bytes().all(|b| b.is_ascii_digit() || b == b'.');
     digest || scope || version
+}
+
+/// The userinfo of a percent-encoded URL (`http%3A%2F%2Fu%3Apw%40host`), as a query parameter
+/// carries it: from the `//` to the last `%40` before the value ends.
+fn encoded_spans(line: &str, found: &mut Vec<(usize, usize)>) {
+    if !line.contains("%40") {
+        return;
+    }
+    let lower = line.to_ascii_lowercase();
+    for (marker, sign) in lower.match_indices("%3a%2f%2f") {
+        let start = marker + sign.len();
+        let value = &lower[start..];
+        let end = value
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '&' | '#' | '<'))
+            .unwrap_or(value.len());
+        if let Some(at) = value[..end].rfind("%40").filter(|&at| at > 0) {
+            found.push((start, start + at));
+        }
+    }
 }
 
 /// What follows `scheme://`.
@@ -265,11 +300,12 @@ fn is_json_key(line: &str, colon: usize) -> bool {
     key[..open].trim_end().ends_with(['{', ',']) && line[colon + 1..].starts_with('"')
 }
 
-/// The byte ranges of `line` that are a userinfo, in order and apart.
+/// The byte ranges of `line` that are a userinfo. They may overlap; `masked` joins them.
 pub(super) fn spans(line: &str) -> Vec<(usize, usize)> {
     let bytes = line.as_bytes();
     let ats: Vec<usize> = line.match_indices('@').map(|(pos, _)| pos).collect();
     let mut found = Vec::new();
+    encoded_spans(line, &mut found);
     if ats.is_empty() {
         return found;
     }
@@ -283,6 +319,10 @@ pub(super) fn spans(line: &str) -> Vec<(usize, usize)> {
     }
     for i in 0..ats.len() {
         last_plain[i + 1] = if named[i] { last_plain[i] } else { Some(i) };
+    }
+    let mut next_named = vec![ats.len(); ats.len() + 1];
+    for i in (0..ats.len()).rev() {
+        next_named[i] = if named[i] { i } else { next_named[i + 1] };
     }
     let spaces: Vec<usize> = line
         .char_indices()
@@ -308,7 +348,7 @@ pub(super) fn spans(line: &str) -> Vec<(usize, usize)> {
             name = i + c.len_utf8();
             continue;
         }
-        if c != ':' || i < resume {
+        if c != ':' {
             continue;
         }
         // A password is not empty: the first `@` that could end it. Cheap, so before all else.
@@ -318,64 +358,83 @@ pub(super) fn spans(line: &str) -> Vec<(usize, usize)> {
         };
         let space = space_after(i + 1);
         let reach = space.max(i.saturating_add(SPACED_REACH));
-        // `scheme`: after `scheme://`. `bounded`: an `@` beyond a space is followed only so far.
-        let (start, scheme, bounded) = match slashes(&bytes[i + 1..]) {
-            Some(length) if after_scheme(bytes, i) => {
-                let start = i + 1 + length;
-                match authority(&line[start..]) {
-                    Authority::Host(skip) => {
-                        resume = start + skip;
+        // Two readings. As `scheme://`, wherever it stands: its rules are stricter. As
+        // `name:password`, unless what stands before is certainly a scheme or already taken.
+        let scheme_at = slashes(&bytes[i + 1..]).zip(after_scheme(bytes, i));
+        let as_name = i >= resume && !scheme_at.is_some_and(|(_, letter_first)| letter_first);
+        // The scheme reading moves `resume` only where a scheme certainly begins a new address,
+        // so it can add ranges and never stops a later name from being read.
+        let moves = i >= resume && scheme_at.is_some_and(|(_, letter_first)| letter_first);
+        // The name is read first: it sees `resume` as it was.
+        for length in [
+            as_name.then_some(None),
+            scheme_at.map(|(length, _)| Some(length)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            // `scheme`: after `scheme://`. `bounded`: an `@` beyond a space is followed only so far.
+            let (start, scheme, bounded) = match length {
+                Some(length) => {
+                    let start = i + 1 + length;
+                    match authority(&line[start..]) {
+                        Authority::Host(skip) => {
+                            if moves {
+                                resume = resume.max(start + skip);
+                            }
+                            continue;
+                        }
+                        Authority::Unsure => (start, true, true),
+                        Authority::Userinfo => (start, true, false),
+                    }
+                }
+                None => {
+                    let word = &line[name.min(i)..i];
+                    if nearest >= reach
+                        || line[i + 1..].chars().next().is_none_or(char::is_whitespace)
+                        || is_json_key(line, i)
+                        || is_time(line, i)
+                        || is_position(word, &line[i + 1..])
+                        || i > first_mask && after_mask(line, i)
+                    {
                         continue;
                     }
-                    Authority::Unsure => (start, true, true),
-                    Authority::Userinfo => (start, true, false),
+                    (name.max(resume).min(i), false, true)
                 }
+            };
+            let first = if scheme {
+                (from < ats.len()).then_some(from)
+            } else {
+                next_plain[from]
+            };
+            let Some(first) = first else {
+                continue;
+            };
+            if bounded && ats[first] >= reach {
+                continue;
             }
-            _ => {
-                let word = &line[name.min(i)..i];
-                if nearest >= reach
-                    || line[i + 1..].chars().next().is_none_or(char::is_whitespace)
-                    || is_json_key(line, i)
-                    || is_time(line, i)
-                    || is_position(word, &line[i + 1..])
-                    || i > first_mask && after_mask(line, i)
-                {
-                    continue;
-                }
-                (name.max(resume).min(i), false, true)
+            // The last `@` within reach, and every further one with no space before it.
+            let until = ats.partition_point(|&pos| pos < reach);
+            let within = if scheme {
+                until.checked_sub(1)
+            } else {
+                last_plain[until]
+            };
+            let space = space_after(ats[first]);
+            let mut chain = ats.partition_point(|&pos| pos < space);
+            if !scheme {
+                chain = chain.min(next_named[first + 1]);
             }
-        };
-        let first = if scheme {
-            (from < ats.len()).then_some(from)
-        } else {
-            next_plain[from]
-        };
-        let Some(first) = first else {
-            continue;
-        };
-        if bounded && ats[first] >= reach {
-            continue;
+            let last = chain - 1;
+            let end = ats[within.map_or(last, |w| w.max(last))];
+            if end <= start {
+                continue;
+            }
+            found.push((start, end));
+            if !scheme || moves {
+                resume = resume.max(end);
+            }
         }
-        // The last `@` within reach, and every further one with no space before it.
-        let until = ats.partition_point(|&pos| pos < reach);
-        let within = if scheme {
-            until.checked_sub(1)
-        } else {
-            last_plain[until]
-        };
-        let mut last = first;
-        while last + 1 < ats.len()
-            && (scheme || !named[last + 1])
-            && space_after(ats[last]) > ats[last + 1]
-        {
-            last += 1;
-        }
-        let end = ats[within.map_or(last, |w| w.max(last))];
-        if end <= start {
-            continue;
-        }
-        found.push((start, end));
-        resume = end;
     }
     found
 }
@@ -385,7 +444,7 @@ pub(super) fn spans(line: &str) -> Vec<(usize, usize)> {
 pub(super) fn authority_spans(line: &str) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     for (colon, _) in line.match_indices("://") {
-        if !after_scheme(line.as_bytes(), colon) {
+        if after_scheme(line.as_bytes(), colon).is_none() {
             continue;
         }
         let start = colon + 3;

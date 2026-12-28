@@ -327,6 +327,21 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
 
+def masked(line):
+    """The line with the verifier's ranges masked, ranges that touch getting one mask."""
+    joined = []
+    for start, end in sorted(userinfo_leaks.spans(line)):
+        if joined and start <= joined[-1][1]:
+            joined[-1][1] = max(joined[-1][1], end)
+        else:
+            joined.append([start, end])
+    out, copied = [], 0
+    for start, end in joined:
+        out.append(line[copied:start] + userinfo_leaks.MASK)
+        copied = end
+    return "".join(out) + line[copied:]
+
+
 class UserinfoLeakTests(unittest.TestCase):
     """#404: the same cases as the Rust redactor's tests."""
 
@@ -340,11 +355,15 @@ class UserinfoLeakTests(unittest.TestCase):
         for given, want in self.cases["mask"]:
             self.assertEqual(list(userinfo_leaks.leaking_lines(given)), [1], given)
             self.assertEqual(list(userinfo_leaks.leaking_lines(want)), [], want)
+            # The same ranges as the writer's, not only the same verdict. It rewrites JSON.
+            if not given.startswith("{"):
+                self.assertEqual(masked(given), want, given)
 
     def test_text_another_rule_already_masked_is_not_a_leak(self):
         for line in ("token:[REDACTED] [REDACTED]@h refused", "secret:[REDACTED]]@h"):
             self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [], line)
         self.assertEqual(list(userinfo_leaks.leaking_lines("token:[REDACTED] Zq2@h")), [1])
+        self.assertEqual(list(userinfo_leaks.leaking_lines("9http://Zq1 [REDACTED]@h")), [1])
 
     def test_every_shape_of_the_shared_matrix_is_found(self):
         m = self.cases["matrix"]

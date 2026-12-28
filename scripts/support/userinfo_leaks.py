@@ -1,4 +1,4 @@
-"""Passwords left inside addresses (#404, D72): the verifier's own copy of the rule in
+"""Passwords left inside addresses (#404, D71): the verifier's own copy of the rule in
 src-tauri/src/services/support_bundle/userinfo.rs. Both run userinfo_cases.json. Stdlib only."""
 import json
 import re
@@ -17,6 +17,8 @@ TIME_CHARS = "0123456789TZ:.,+-"
 TIME_WORD, HOST_NAME = 48, 260  # as in the writer
 TIME = re.compile(r"(?:.{4}-.{2}-.{2}T)?[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?"
                   r"(?:Z|[+-](?=[0-9:]{4})[0-9]+(?::[0-9]+)*)?")
+ENCODED_SCHEME = re.compile("%3a%2f%2f", re.IGNORECASE | re.ASCII)
+ENCODED_VALUE = re.compile(r"""[^\s"'&#<]*""")
 SOURCES = ("js", "jsx", "mjs", "cjs", "ts", "tsx", "py", "rs", "go")
 WORD_BREAKS = "\"'=([{,;<"
 
@@ -35,7 +37,12 @@ def _scheme_start(line, colon):
     start = colon
     while start > 0 and line[start - 1] in SCHEME_CHARS:
         start -= 1
-    return start if start < colon and line[start].isascii() and line[start].isalpha() else None
+    # A digit or a colour code may be glued in front: one letter anywhere is enough.
+    return start if any(c in string.ascii_letters for c in line[start:colon]) else None
+
+
+def _letter_first(line, start):
+    return start is not None and line[start] in string.ascii_letters
 
 
 def _run(line, start, allowed):
@@ -53,7 +60,7 @@ def _name_at(line, pos):
     """Whether this "@" is part of a name that no address without a scheme ends at."""
     end = _run(line, pos + 1, ".-_")
     host = line[pos + 1:end]
-    scope = (pos > 0 and (line[pos - 1] == "/" or _space(line[pos - 1]))
+    scope = (pos > 0 and line[pos - 1] in "/ \t"
              and (line.startswith("/", end) or line.startswith("\\/", end))
              and host != "localhost" and SCOPE.fullmatch(host) is not None)
     host = host.rstrip(".")
@@ -122,12 +129,17 @@ def _is_time(line, colon):
     return opens and closes and TIME.fullmatch(line[start:end].rstrip(":,.")) is not None
 
 
-def _is_position(name, line, start):
-    file = name.rstrip("0123456789")
-    if file.endswith(":"):
-        name = file[:-1]
+def _is_position(line, name, colon):
+    """Indexes, not slices: a long word would make copies quadratic."""
+    start = colon + 1
     digits = _digits(line, start)
-    if not digits or not name.endswith(tuple("." + kind for kind in SOURCES)):
+    if not digits:
+        return False
+    end = colon
+    while end > name and line[end - 1] in "0123456789":
+        end -= 1
+    stop = end - 1 if end > name and line[end - 1] == ":" else colon
+    if not any(line.endswith("." + kind, name, stop) for kind in SOURCES):
         return False
     end = start + digits
     if line[end:end + 1] == ":":
@@ -154,11 +166,25 @@ def _is_json_key(line, colon):
     return opened >= 0 and line[:opened].rstrip().endswith(("{", ","))
 
 
+def _encoded_spans(line):
+    """The userinfo of a percent-encoded URL, up to the last %40 before the value ends."""
+    if "%40" not in line:
+        return []
+    found = []
+    for marker in ENCODED_SCHEME.finditer(line):
+        value = ENCODED_VALUE.match(line, marker.end()).group()
+        at = value.rfind("%40")
+        if at > 0:
+            found.append((marker.end(), marker.end() + at))
+    return found
+
+
 def spans(line):
-    """(start, end) of every userinfo in the line."""
+    """(start, end) of every userinfo in the line. They may overlap."""
+    encoded = _encoded_spans(line)
     positions = [m.start() for m in re.finditer("@", line)]
     if not positions:
-        return []
+        return encoded
     count = len(positions)
     named = [_name_at(line, p) for p in positions]
     next_plain = [None] * (count + 1)
@@ -167,21 +193,24 @@ def spans(line):
         next_plain[i] = next_plain[i + 1] if named[i] else i
     for i in range(count):
         last_plain[i + 1] = last_plain[i] if named[i] else i
+    next_named = [count] * (count + 1)
+    for i in range(count - 1, -1, -1):
+        next_named[i] = i if named[i] else next_named[i + 1]
     spaces = [i for i, c in enumerate(line) if _space(c)]
+    # The bytes of UTF-8 before every index, as the writer counts its reach.
+    offsets = [0]
+    for c in line:
+        offsets.append(offsets[-1] + len(c.encode("utf-8", "surrogatepass")))
 
     def space_after(pos):
         i = bisect_left(spaces, pos)
         return spaces[i] if i < len(spaces) else len(line) + 1
 
     def reach_from(colon):
-        """The index SPACED_REACH bytes of UTF-8 after the colon, as the writer counts."""
-        far, used = colon, 0
-        while far < len(line) and used < SPACED_REACH:
-            used += len(line[far].encode("utf-8", "surrogatepass"))
-            far += 1
-        return far if used >= SPACED_REACH else len(line) + 1
+        far = bisect_left(offsets, offsets[colon] + SPACED_REACH, colon)
+        return far if far <= len(line) else len(line) + 1
 
-    found = []
+    found = encoded
     name = resume = scanned = 0
     for match in re.finditer(":", line):
         i = match.start()
@@ -189,54 +218,58 @@ def spans(line):
             if _space(line[j]) or line[j] in WORD_BREAKS:
                 name = j + 1
         scanned = i
-        if i < resume:
-            continue
+        # Two readings. As "scheme://", wherever it stands. As "name:password", unless what
+        # stands before is certainly a scheme or already taken.
         length = _slashes(line[i + 1:i + 5])
-        if length is not None and _scheme_start(line, i) is not None:
-            start, scheme = i + 1 + length, True
-            kind, skip = _authority(line, start)
-            if kind == "host":
-                resume = start + skip
+        head = None if length is None else _scheme_start(line, i)
+        if head is None:
+            length = None
+        certain = _letter_first(line, head)
+        as_name = i >= resume and not certain
+        moves = i >= resume and certain
+        # The name is read first: it sees "resume" as it was.
+        for form in ([None] if as_name else []) + ([length] if length is not None else []):
+            if form is not None:
+                start, scheme = i + 1 + form, True
+                kind, skip = _authority(line, start)
+                if kind == "host":
+                    if moves:
+                        resume = max(resume, start + skip)
+                    continue
+                bounded = kind == "unsure"
+            else:
+                nxt = line[i + 1:i + 2]
+                low = bisect_left(positions, i + 2)
+                if (low == count or positions[low] >= max(space_after(i + 1), reach_from(i))
+                        or nxt == "" or _space(nxt) or _is_json_key(line, i) or _is_time(line, i)
+                        or _is_position(line, min(name, i), i) or _after_mask(line, i)):
+                    continue
+                start, scheme, bounded = min(max(name, resume), i), False, True
+            low = bisect_left(positions, i + 2)
+            first = (low if low < count else None) if scheme else next_plain[low]
+            if first is None:
                 continue
-            bounded = kind == "unsure"
-        else:
-            nxt = line[i + 1:i + 2]
-            word = line[min(name, i):i]
-            if (nxt == "" or _space(nxt) or _is_json_key(line, i) or _is_time(line, i)
-                    or _is_position(word, line, i + 1) or _after_mask(line, i)):
+            reach = max(space_after(i + 1), reach_from(i))
+            if bounded and positions[first] >= reach:
                 continue
-            start, scheme, bounded = min(max(name, resume), i), False, True
-        low = bisect_left(positions, i + 2)
-        first = (low if low < count else None) if scheme else next_plain[low]
-        if first is None:
-            continue
-        reach = max(space_after(i + 1), reach_from(i))
-        if bounded and positions[first] >= reach:
-            continue
-        until = bisect_left(positions, reach)
-        within = (until - 1 if until else None) if scheme else last_plain[until]
-        last = first
-        while (last + 1 < count and (scheme or not named[last + 1])
-               and space_after(positions[last]) > positions[last + 1]):
-            last += 1
-        end = positions[last if within is None else max(last, within)]
-        if end <= start:
-            continue
-        found.append((start, end))
-        resume = end
+            until = bisect_left(positions, reach)
+            within = (until - 1 if until else None) if scheme else last_plain[until]
+            last = bisect_left(positions, space_after(positions[first]))
+            if not scheme:
+                last = min(last, next_named[first + 1])
+            last -= 1
+            end = positions[last if within is None else max(last, within)]
+            if end <= start:
+                continue
+            found.append((start, end))
+            if not scheme or moves:
+                resume = max(resume, end)
     return found
 
 
-def mask(line):
-    out, copied = [], 0
-    for start, end in spans(line):
-        out.append(line[copied:start] + MASK)
-        copied = end
-    return "".join(out) + line[copied:]
-
-
-# One name, then only masks and what stands between them: another rule masked the same text.
-MASKED = re.compile(r"""(?:[^\s:=\0]*[:=])?[\s\[\]"';,]*\0[\0\s\[\]"';,]*""")
+# One name, then only masks and what stands between them: another rule masked the same text,
+# or the name is a scheme (`name://[REDACTED]`).
+MASKED = re.compile(r"""(?:[^\s:=\0]*[:=])?[/\\\s\[\]"';,]*\0[\0\s\[\]"';,]*""")
 
 
 def _leaks(line):
@@ -260,7 +293,7 @@ def leaking_lines(text):
     """Numbers of the lines that still hold a userinfo. A JSON line is read value by value, as
     the writer redacts it."""
     for number, line in enumerate(text.split("\n"), 1):
-        if "@" not in line and "\\u0040" not in line:
+        if "@" not in line and "\\u0040" not in line and "%40" not in line:
             continue
         values = [line]
         if line.lstrip().startswith(("{", "[")):

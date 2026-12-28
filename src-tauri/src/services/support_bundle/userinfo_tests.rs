@@ -327,6 +327,8 @@ fn address_cost_is_bounded() {
         // The only `@` can end nothing, so every colon runs every exception.
         ("", "1:1", "/@s/"),
         ("", "a:", "/@s/"),
+        // Every scheme is looked at, also inside what an earlier name already took.
+        ("x:y ", "a://b:c@", "h"),
     ];
     for (head, unit, tail) in long {
         let body = unit.repeat((64 * 1024 - 16) / unit.len());
