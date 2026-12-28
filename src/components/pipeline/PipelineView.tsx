@@ -85,7 +85,7 @@ const bytesToHuman = (bytes: number): string => {
 };
 
 export const PipelineView: React.FC = () => {
-  const { status: cluster, failed: clusterFailed } = useColima();
+  const { status: cluster, failed: clusterFailed, error: clusterError } = useColima();
   const externalTarget = useExternalTarget();
   const { forwards } = useForwards();
   // #387: a link exists only when a forward to the saved target serves it.
@@ -117,13 +117,17 @@ export const PipelineView: React.FC = () => {
       };
     }
     if (view === 'unread' || cluster?.stack_probe_error) {
+      // Why it was not read: the VM, else the call itself, else the stack.
+      const why = view === 'unread'
+        ? (cluster?.status_probe_error ?? clusterError)
+        : cluster?.stack_probe_error;
       return {
         key: 'infra',
         icon: Server,
         title: t('pipeline.infraTitle'),
         dot: 'inkFaint',
         statusText: t('pipeline.infraUnknown'),
-        detail: cluster?.stack_probe_error ? errorText(cluster.stack_probe_error, t) : null,
+        detail: why ? errorText(why, t) : null,
       };
     }
     if (!cluster?.is_running) {

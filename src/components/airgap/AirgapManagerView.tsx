@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Download, FileCheck, HardDrive, Package, RefreshCw, Shield, Sparkles } from 'lucide-react';
 import { useTranslation } from '../../i18n/i18nContext';
+import { errorText, isKubectlTimeout } from '../../lib/forwardRefusal';
 import type { AirgapLatestVersionReport, AirgapStatusReport } from '../../types/ipc';
 import { AirgapAssetTable, formatStorageSize } from './AirgapAssetTable';
 import { AirgapVersionPanel } from './AirgapVersionPanel';
@@ -47,7 +48,9 @@ export const AirgapManagerView: React.FC = () => {
       report_(await invoke<string>('trigger_airgap_download'));
       await fetchAirgapStatus();
     } catch (e) {
-      report_(t('airgap.downloadFailed', { error: String(e) }), true);
+      // #412: a cut run is neither success nor failure.
+      report_(isKubectlTimeout(e) ? errorText(e, t)
+        : t('airgap.downloadFailed', { error: errorText(e, t) }), true);
     } finally {
       setDownloading(false);
     }
@@ -59,7 +62,9 @@ export const AirgapManagerView: React.FC = () => {
     try {
       report_(await invoke<string>('trigger_airgap_install'));
     } catch (e) {
-      report_(t('airgap.installFailed', { error: String(e) }), true);
+      // #412: a cut run is neither success nor failure.
+      report_(isKubectlTimeout(e) ? errorText(e, t)
+        : t('airgap.installFailed', { error: errorText(e, t) }), true);
     } finally {
       setInstalling(false);
     }

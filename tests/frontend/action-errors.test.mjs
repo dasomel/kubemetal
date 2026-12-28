@@ -1,7 +1,7 @@
 // Run: make test-frontend (or pnpm test:frontend). #403: a failed write stays readable where it
 // happened, and no longer than it is about the current attempt and target.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import React from 'react';
@@ -25,15 +25,18 @@ const hookReact = `
     if (!before || !deps || deps.some((d, n) => d !== before[n])) h.effects.push(effect);
   };
   export const useCallback = (fn) => fn;
+  export const useRef = (initial) => useState(() => ({ current: initial }))[0];
   export const useSyncExternalStore = (_, get) => get();
-  export default { useState, useEffect, useCallback };`;
+  export default { useState, useEffect, useCallback, useRef };`;
 const nothing = (...names) => names.map((n) => `export const ${n} = () => null;`).join('');
 const child = (name) => nothing(name);
 const stubs = {
-  'i18n': `export const useTranslation = () => ({ t: (key, params = {}) =>
-    Object.entries(params).reduce((s, [k, v]) => s.replace('{' + k + '}', () => v), key) });`,
-  '../lib/dialog': 'export const message = async () => {};',
-  '../../lib/dialog': 'export const message = async () => {};',
+  'i18n': `export const useTranslation = () => ({ t: (key, params = {}) => {
+    globalThis.told?.push([key, params]);
+    return Object.entries(params).reduce((s, [k, v]) => s.replace('{' + k + '}', () => v), key);
+  } });`,
+  '../lib/dialog': 'export const message = async (...said) => globalThis.dialogs?.push(said);',
+  '../../lib/dialog': 'export const message = async (...said) => globalThis.dialogs?.push(said);',
   '../../lib/confirmDeployOperation': 'export const confirmDeployOperation = async () => globalThis.confirmed;',
   '@tauri-apps/api/core': 'export const invoke = (...args) => globalThis.invoke(...args);',
   '@tauri-apps/plugin-opener': 'export const openUrl = async () => {};',
@@ -85,7 +88,7 @@ const data = (source) => ({ url: `data:text/javascript,${encodeURIComponent(sour
 registerHooks({ resolve(specifier, context, next) {
   const parent = context.parentURL ?? '';
   if (parent.startsWith(output)) {
-    if (specifier === 'react' && /(hooks\/use(Colima|ProvisionError)|lib\/sharedRead|KagentOpsView|ProvisionPanel)\.js$/.test(parent)) {
+    if (specifier === 'react' && /(hooks\/use(Colima|ProvisionError)|lib\/sharedRead|KagentOpsView|ProvisionPanel|AirgapManagerView)\.js$/.test(parent)) {
       return data(hookReact);
     }
     if (specifier.endsWith('i18n/i18nContext')) return data(stubs.i18n);
@@ -221,4 +224,155 @@ test('the refresh button shows that it reads, until the reads answer', async () 
   answer();
   await tick();
   assert.equal(button().props['aria-busy'], false);
+});
+
+const { translations } = await load('i18n/translations.js');
+/** The parameters a key was translated with, last first. */
+const toldWith = (key) => globalThis.told.findLast(([k]) => k === key)?.[1];
+
+// #412: the failure can arrive after another target was saved, so it names its own.
+test('failed changes name the context and namespace they ran against', async () => {
+  for (const language of ['ko', 'en']) {
+    for (const key of ['cluster.toast.provisionFailed', 'kagent.install.failed',
+      'kagent.actionFailed']) {
+      const text = translations[language][key];
+      assert.ok(text.includes('{context}') && text.includes('{namespace}'), `${language} ${key}`);
+    }
+  }
+  const { useColima } = await load('hooks/useColima.js');
+  globalThis.told = [];
+  globalThis.invoke = async () => { throw new Error('denied'); };
+  await run(store(), () => useColima(() => {}), false)
+    .provisionStack({ context: 'prod', namespace: 'kubemetal' });
+  const said = toldWith('cluster.toast.provisionFailed');
+  assert.deepEqual([said.context, said.namespace], ['prod', 'kubemetal']);
+  delete globalThis.told;
+});
+
+/** The kagent view with diagnostics that are answered by hand. */
+async function kagentView() {
+  const { KagentOpsView } = await load('components/kagent/KagentOpsView.js');
+  const reads = [];
+  const report = (context) => ({ target_context: context, kagent_installed: false,
+    active_agents: [], available_agents: ['a1'], pod_issues_count: 0, stack_namespace: 'ns',
+    recent_diagnosis: `diagnosis of ${context}`, recommended_action: 'x', kagent_ready: false });
+  const state = store();
+  let tree;
+  const render = () => run(state, () => (tree = KagentOpsView({})));
+  const settle = async () => { for (let i = 0; i < 4; i += 1) { render(); await tick(); } };
+  const select = async (value) => {
+    find(tree, (n) => n.type === 'select').props.onChange({ target: { value } });
+    await settle();
+  };
+  const answer = async (context, fail) => {
+    for (const read of reads.filter((r) => r.context === context)) {
+      if (fail) read.reject(fail);
+      else read.resolve(report(context));
+    }
+    await settle();
+  };
+  const text = () => JSON.stringify(tree);
+  return { reads, state, settle, select, answer, text, tree: () => tree };
+}
+
+// #412: diagnostics answer late; by then another context may be selected.
+test('diagnostics of a context no longer selected are dropped', async () => {
+  const view = await kagentView();
+  globalThis.invoke = (command, args) => (command === 'get_kagent_diagnostics'
+    ? new Promise((resolve, reject) => view.reads.push({ context: args.context, resolve, reject }))
+    : Promise.resolve([]));
+  await view.settle();
+  await view.answer('colima-kubemetal');
+  assert.match(view.text(), /diagnosis of colima-kubemetal/);
+
+  await view.select('other');
+  assert.ok(!view.text().includes('diagnosis of'), 'the report of the context left');
+  await view.select('third');
+  await view.answer('other');
+  assert.ok(!view.text().includes('diagnosis of other'), 'a late answer');
+  await view.answer('third');
+  await view.answer('other', 'late failure');
+  assert.match(view.text(), /diagnosis of third/);
+  assert.ok(!view.text().includes('late failure'));
+});
+
+test('a failed install or switch names where it ran', async () => {
+  const view = await kagentView();
+  globalThis.confirmed = { context: 'colima-kubemetal', namespace: 'kagent' };
+  let release;
+  globalThis.invoke = (command, args) => {
+    if (command === 'get_kagent_diagnostics') {
+      return new Promise((resolve) => view.reads.push({ context: args.context, resolve }));
+    }
+    if (command === 'list_kubeconfig_contexts') return Promise.resolve([]);
+    return new Promise((_, reject) => { release = () => reject(new Error('said no')); });
+  };
+  globalThis.told = [];
+  await view.settle();
+  await view.answer('colima-kubemetal');
+  find(view.tree(), (n) => n.type === 'button' && n.props.onClick?.name === 'handleInstallKagent')
+    .props.onClick();
+  await view.settle();
+  await view.select('other');
+  release();
+  await view.settle();
+  let said = toldWith('kagent.install.failed');
+  assert.deepEqual([said.context, said.namespace], ['colima-kubemetal', 'kagent']);
+
+  find(view.tree(), (n) => n.type === 'button' && n.key === 'agents').props.onClick();
+  await view.settle();
+  find(view.tree(), (n) => n.props.onToggle).props.onToggle('a1');
+  await view.settle();
+  await view.select('third');
+  release();
+  await view.settle();
+  said = toldWith('kagent.actionFailed');
+  assert.deepEqual([said.context, said.namespace, said.agent], ['other', 'kagent', 'a1']);
+  delete globalThis.told;
+
+  const backend = readFileSync(
+    new URL('../../src-tauri/src/commands/kagent.rs', import.meta.url), 'utf8');
+  assert.equal(said.namespace, backend.match(/const KAGENT_NAMESPACE: &str = "(.*)";/)[1]);
+});
+
+const cut = (op) => `kubectl_timeout:${JSON.stringify(
+  { op, target: 'colima/x', seconds: 900, check: 'colima status', reported: '' })}`;
+
+// #412: a start or stop without an answer has not failed.
+test('a VM change without an answer is a warning, not a failure', async () => {
+  const { useColima } = await load('hooks/useColima.js');
+  globalThis.invoke = async (command) => {
+    if (command === 'start_cluster') throw cut('colima_start');
+    if (command === 'stop_cluster') throw cut('colima_stop');
+    return {};
+  };
+  for (const [action, op] of [['startCluster', 'colima_start'], ['stopCluster', 'colima_stop']]) {
+    globalThis.dialogs = [];
+    await run(store(), () => useColima(), false)[action](2, 4);
+    const [[text, options]] = globalThis.dialogs;
+    assert.deepEqual([text, options.kind], [`kubectl.timeout.${op}`, 'warning']);
+  }
+  delete globalThis.dialogs;
+});
+
+test('a cut air-gap run is shown in the user\'s words, as unknown', async () => {
+  const { AirgapManagerView } = await load('components/airgap/AirgapManagerView.js');
+  globalThis.invoke = async (command) => {
+    if (command === 'trigger_airgap_install') throw cut('airgap_install');
+    if (command === 'trigger_airgap_download') throw cut('airgap_download');
+    throw new Error('no status');
+  };
+  for (const [name, op] of [['handleInstallAirgap', 'airgap_install'],
+    ['handleDownloadBundle', 'airgap_download']]) {
+    const state = store();
+    let tree;
+    const render = () => run(state, () => (tree = AirgapManagerView({})), false);
+    render();
+    find(tree, (n) => n.props.onClick?.name === name).props.onClick();
+    await tick();
+    render();
+    const shown = JSON.stringify(tree);
+    assert.ok(shown.includes(`kubectl.timeout.${op}`), shown);
+    assert.ok(!shown.includes('kubectl_timeout:') && !shown.includes(`airgap.${op.split('_')[1]}Failed`));
+  }
 });

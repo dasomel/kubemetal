@@ -19,6 +19,7 @@ import { KagentOpsView } from './components/kagent/KagentOpsView';
 import { AirgapManagerView } from './components/airgap/AirgapManagerView';
 import { useColima } from './hooks/useColima';
 import { useProvisionError } from './hooks/useProvisionError';
+import { errorText } from './lib/forwardRefusal';
 import { useMlx } from './hooks/useMlx';
 import { useServiceAccess } from './hooks/useServiceAccess';
 import { useExternalFullStack, useExternalTarget } from './hooks/useDeployTarget';
@@ -229,7 +230,7 @@ export const App: React.FC = () => {
                             ? t('dashboard.bannerStackUnknown')
                             : bannerCopy[journeyStage]}</p>
                       {unreadReason && (
-                        <p className="text-caption text-warning mt-0.5 wrap-anywhere">{unreadReason}</p>
+                        <p className="text-caption text-warning mt-0.5 wrap-anywhere">{errorText(unreadReason, t)}</p>
                       )}
                     </div>
                   </div>

@@ -3,7 +3,9 @@ use std::time::Duration;
 use tauri::Manager;
 
 use crate::services::bounded::{
-    check_command, run, run_error, shown_error, timeout_error, Kubectl, Op, RunError, READ_LIMIT,
+    check_command, full_error, redacted, run, run_error, run_uncut, shell_command, shown_error,
+    timeout_error, Kubectl, Op, RunError, AIRGAP_DOWNLOAD_LIMIT, AIRGAP_INSTALL_LIMIT,
+    COLIMA_START_WAIT, COLIMA_STOP_WAIT, READ_LIMIT,
 };
 use crate::services::lifecycle_guard::{self, Operation};
 use crate::services::process::{
@@ -242,10 +244,11 @@ async fn cluster_status(
         Ok(output) => output,
         Err(RunError::Io(e)) => return Err(format!("colima execution failed: {e}")),
         // #412: not read, which is neither stopped nor running (D22).
-        Err(RunError::TimedOut { limit, .. }) => {
-            return Ok(not_running_status(Some(format!(
-                "colima status did not answer within {} s",
-                limit.as_secs()
+        Err(e @ RunError::TimedOut { .. }) => {
+            return Ok(not_running_status(Some(colima_error(
+                e,
+                Op::ColimaStatus,
+                limit,
             ))));
         }
     };
@@ -301,46 +304,64 @@ fn clamp_vm_resources_with(
 
 #[tauri::command]
 pub async fn start_cluster(cpu: u32, memory: u32) -> Result<String, String> {
-    let _lifecycle_guard = lifecycle_guard::acquire(Operation::StartCluster)?;
+    let guard = lifecycle_guard::acquire(Operation::StartCluster)?;
     let (cpu, memory) = clamp_vm_resources_with(cpu, memory, sysinfo::System::new_all())?;
 
-    let output = colima_command()?
-        .args([
-            "start",
-            "--cpu",
-            &cpu.to_string(),
-            "--memory",
-            &memory.to_string(),
-            "--vm-type=vz",
-            "--mount-type=virtiofs",
-            "--kubernetes",
-            "--k3s-listen-port",
-            &k3s_listen_port().to_string(),
-        ])
-        .output()
-        .await
-        .map_err(|e| format!("colima start execution failed: {e}"))?;
-
-    if output.status.success() {
-        Ok("Colima K8s cluster started.".into())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
-    }
+    let mut colima = colima_command()?;
+    colima.args([
+        "start",
+        "--cpu",
+        &cpu.to_string(),
+        "--memory",
+        &memory.to_string(),
+        "--vm-type=vz",
+        "--mount-type=virtiofs",
+        "--kubernetes",
+        "--k3s-listen-port",
+        &k3s_listen_port().to_string(),
+    ]);
+    change_vm(colima, Op::ColimaStart, COLIMA_START_WAIT, guard).await?;
+    Ok("Colima K8s cluster started.".into())
 }
 
 #[tauri::command]
 pub async fn stop_cluster() -> Result<String, String> {
-    let _lifecycle_guard = lifecycle_guard::acquire(Operation::StopCluster)?;
-    let output = colima_command()?
-        .arg("stop")
-        .output()
-        .await
-        .map_err(|e| format!("colima stop execution failed: {e}"))?;
+    let guard = lifecycle_guard::acquire(Operation::StopCluster)?;
+    let mut colima = colima_command()?;
+    colima.arg("stop");
+    change_vm(colima, Op::ColimaStop, COLIMA_STOP_WAIT, guard).await?;
+    Ok("Colima cluster stopped.".into())
+}
 
+/// A `colima start` or `stop`. `hold` is the lifecycle guard: Colima is not reentrant, so it
+/// is kept for as long as the command runs, answered or not.
+async fn change_vm(
+    colima: tokio::process::Command,
+    op: Op,
+    limit: Duration,
+    hold: impl Send + 'static,
+) -> Result<(), String> {
+    let output = run_uncut(colima, limit, hold)
+        .await
+        .map_err(|e| colima_error(e, op, limit))?;
     if output.status.success() {
-        Ok("Colima cluster stopped.".into())
+        Ok(())
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
+        Err(full_error(&String::from_utf8_lossy(&output.stderr)))
+    }
+}
+
+/// A `colima` run without an answer as the screen's code (D31).
+fn colima_error(error: RunError, op: Op, limit: Duration) -> String {
+    let profile = match colima_profile() {
+        Ok(profile) => profile,
+        Err(e) => return e,
+    };
+    let check = shell_command("colima", &["status", "--profile", profile]);
+    let target = format!("colima/{profile}");
+    match error {
+        RunError::TimedOut { .. } => timeout_error(op, &target, limit, &check, b""),
+        RunError::Io(e) => format!("colima execution failed: {e}"),
     }
 }
 
@@ -654,6 +675,8 @@ async fn run_airgap_script(
     app: &tauri::AppHandle,
     relative: &str,
     label: &str,
+    op: Op,
+    limit: Duration,
 ) -> Result<String, String> {
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
     let script_path = resolve_bundled_resource(&resource_dir, relative);
@@ -664,30 +687,52 @@ async fn run_airgap_script(
         ));
     }
 
-    let output = external_command("bash")?
-        .env("KUBEMETAL_COLIMA_PROFILE", colima_profile()?)
+    let mut bash = external_command("bash")?;
+    bash.env("KUBEMETAL_COLIMA_PROFILE", colima_profile()?)
         .env("DOCKER_CONTEXT", colima_context())
-        .arg(&script_path)
-        .output()
-        .await
-        .map_err(|e| format!("{label} script execution failed: {e}"))?;
+        .arg(&script_path);
+    airgap_script(bash, op, label, limit).await
+}
+
+async fn airgap_script(
+    bash: tokio::process::Command,
+    op: Op,
+    label: &str,
+    limit: Duration,
+) -> Result<String, String> {
+    let output = run(bash, None, limit).await.map_err(|e| {
+        let context = colima_context();
+        // What the script changes: the releases it installs, or only its own files.
+        let check = match op {
+            Op::AirgapInstall => shell_command("helm", &["list", "-A", "--kube-context", context]),
+            _ => String::new(),
+        };
+        run_error(
+            e,
+            &format!("{label} script execution failed"),
+            op,
+            context,
+            &check,
+        )
+    })?;
 
     if !output.status.success() {
         return Err(format!(
             "{label} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            full_error(&String::from_utf8_lossy(&output.stderr))
         ));
     }
 
     // 스크립트가 실제로 출력한 마지막 줄을 그대로 돌려준다(성공 문구를 지어내지 않는다).
     let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(stdout
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("(no output)")
-        .trim()
-        .to_string())
+    Ok(redacted(
+        stdout
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("(no output)")
+            .trim(),
+    ))
 }
 
 #[tauri::command]
@@ -696,6 +741,8 @@ pub async fn trigger_airgap_download(app: tauri::AppHandle) -> Result<String, St
         &app,
         "scripts/airgap/download_airgap_bundle.sh",
         "Air-Gap bundle download",
+        Op::AirgapDownload,
+        AIRGAP_DOWNLOAD_LIMIT,
     )
     .await
 }
@@ -706,6 +753,8 @@ pub async fn trigger_airgap_install(app: tauri::AppHandle) -> Result<String, Str
         &app,
         "scripts/airgap/install_from_airgap.sh",
         "Air-Gap offline install",
+        Op::AirgapInstall,
+        AIRGAP_INSTALL_LIMIT,
     )
     .await
 }
@@ -819,8 +868,14 @@ mod tests {
             .expect("cluster-up recipe");
         assert!(up.contains("--k3s-listen-port $(K3S_LISTEN_PORT)"), "{up}");
         assert!(makefile.contains("cat scripts/colima-k3s-port.txt"));
-        let src = include_str!("colima.rs");
-        assert!(src.contains("\"--k3s-listen-port\",\n            &k3s_listen_port().to_string()"));
+        let src = include_str!("colima.rs")
+            .split_whitespace()
+            .collect::<String>();
+        let start = src
+            .split("asyncfnstart_cluster")
+            .nth(1)
+            .expect("start_cluster");
+        assert!(start.contains("\"--k3s-listen-port\",&k3s_listen_port().to_string()"));
     }
 
     #[test]
@@ -1188,7 +1243,124 @@ mod bounded_tests {
         );
         let status = status.await.expect("never returned").expect("status");
         assert!(!status.is_running);
+        // D31: a code the screen translates, not a sentence.
         let why = status.status_probe_error.expect("not read");
-        assert!(why.contains("did not answer"), "{why}");
+        let body = crate::services::bounded::tests::cut_body(&why);
+        assert_eq!(body["op"], "colima_status");
+        assert!(body["check"]
+            .as_str()
+            .unwrap()
+            .starts_with("colima status --profile "));
+    }
+
+    /// A stand-in `colima` or script: `$DIR` in `script` is the stand-in's directory.
+    fn stand_in(
+        script: &str,
+    ) -> (
+        crate::services::bounded::tests::StandIn,
+        tokio::process::Command,
+    ) {
+        let stand = crate::services::bounded::tests::StandIn::new(script);
+        let command = crate::services::process::external_command_at(&stand.0.join("kubectl"), None);
+        (stand, command)
+    }
+
+    const SECRET_STDERR: &str = "echo \"level=fatal msg=\\\"$HOME/x token=Zq1Zq2\\\"\" >&2\nexit 1";
+
+    fn assert_redacted(error: &str) {
+        assert!(error.contains("level=fatal"), "{error}");
+        assert!(!error.contains("Zq1"), "{error}");
+        assert!(!error.contains(&std::env::var("HOME").unwrap()), "{error}");
+    }
+
+    /// #412: a VM change that does not answer is reported, not ended, and keeps the lifecycle
+    /// guard until it ends. Its output goes to no pipe that quitting the app would break.
+    #[tokio::test]
+    async fn a_vm_change_without_an_answer_runs_on_and_keeps_its_guard() {
+        use crate::test_wait::{eventually, HANG_LIMIT};
+        let (stand, colima) = stand_in(
+            "[ -p /dev/stderr ] && echo > \"$DIR/pipe\"\necho $$ > \"$DIR/pid\"\n\
+             while [ ! -f \"$DIR/go\" ]; do sleep 0.05; done\n\
+             echo late >&2\necho > \"$DIR/finished\"",
+        );
+        let guard = std::sync::Arc::new(());
+        let held = std::sync::Arc::downgrade(&guard);
+        let answered = tokio::time::timeout(
+            HANG_LIMIT,
+            change_vm(colima, Op::ColimaStart, Duration::from_secs(2), guard),
+        );
+        let error = answered.await.expect("never returned").unwrap_err();
+        let body = crate::services::bounded::tests::cut_body(&error);
+        assert_eq!(body["op"], "colima_start");
+        assert_eq!(body["seconds"], 2);
+        let pid = stand.pid("pid").expect("started");
+        assert!(crate::services::process::pid_is_alive(pid), "left running");
+        assert!(
+            held.upgrade().is_some(),
+            "guard released under a live colima"
+        );
+        std::fs::write(stand.0.join("go"), "").unwrap();
+        eventually("colima finishes and the guard is released", || {
+            (stand.0.join("finished").exists() && held.upgrade().is_none()).then_some(())
+        })
+        .await;
+        assert!(!stand.0.join("pipe").exists(), "wrote into a pipe");
+    }
+
+    #[tokio::test]
+    async fn a_vm_change_releases_its_guard_and_redacts_what_colima_said() {
+        let guard = std::sync::Arc::new(());
+        let held = std::sync::Arc::downgrade(&guard);
+        let (_stand, colima) = stand_in(SECRET_STDERR);
+        let error = change_vm(colima, Op::ColimaStop, crate::test_wait::HANG_LIMIT, guard)
+            .await
+            .unwrap_err();
+        assert!(held.upgrade().is_none());
+        assert_redacted(&error);
+        let (_stand, colima) = stand_in("exit 0");
+        assert_eq!(
+            change_vm(colima, Op::ColimaStop, crate::test_wait::HANG_LIMIT, ()).await,
+            Ok(())
+        );
+    }
+
+    /// #412: a script past its limit is ended with everything it started, and what it had got
+    /// to is said.
+    #[tokio::test]
+    async fn an_airgap_script_past_its_limit_is_ended_and_says_how_far_it_got() {
+        use crate::services::bounded::tests::{cut_body, StandIn, HANG};
+        let stand = StandIn::new(&format!("echo '[1/3] load'\necho '[2/3] charts'\n{HANG}"));
+        let error = stand
+            .cut(|limit| {
+                let bash =
+                    crate::services::process::external_command_at(&stand.0.join("kubectl"), None);
+                airgap_script(bash, Op::AirgapInstall, "Install", limit)
+            })
+            .await
+            .unwrap_err();
+        let body = cut_body(&error);
+        assert_eq!(body["op"], "airgap_install");
+        assert_eq!(body["reported"], "[2/3] charts");
+        assert!(
+            body["check"].as_str().unwrap().starts_with("helm list "),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn what_an_airgap_script_says_is_redacted() {
+        let (_stand, bash) = stand_in(SECRET_STDERR);
+        let limit = crate::test_wait::HANG_LIMIT;
+        let error = airgap_script(bash, Op::AirgapDownload, "Download", limit)
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("Download failed: "), "{error}");
+        assert_redacted(&error);
+        let (_stand, bash) = stand_in("echo \"done in $HOME/x token=Zq1Zq2\"");
+        let said = airgap_script(bash, Op::AirgapDownload, "Download", limit)
+            .await
+            .unwrap();
+        assert!(said.starts_with("done in "), "{said}");
+        assert!(!said.contains("Zq1"), "{said}");
     }
 }

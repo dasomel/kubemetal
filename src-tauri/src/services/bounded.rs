@@ -1,11 +1,13 @@
-//! #403 (D72): how the app runs a `kubectl` it waits for. It always ends: the whole run, login
-//! plugin included, has a limit, and at the limit its process group is stopped and reaped.
+//! #403 (D72): how the app runs a command it waits for. [`run`] always ends: the whole run,
+//! login plugin included, has a limit, and at the limit its process group is stopped and reaped.
 //! `--request-timeout` does not do that (measured with kubectl 1.38: a hanging login plugin was
-//! still running at 40 s with 3 s).
+//! still running at 40 s with 3 s). [`run_uncut`] is for a command that must not be stopped.
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -34,6 +36,18 @@ pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(900);
 /// a request is allowed 120 s and `curl` 10 s. A cluster slower than this leaves the address
 /// unknown, which the user can detect again.
 pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(300);
+
+/// #412: `helm upgrade`. Its own `--timeout` (5 min by default) is per wait, so a chart with
+/// hooks before and after can take 10 min and be healthy; the chart pull comes on top.
+pub(crate) const HELM_LIMIT: Duration = Duration::from_secs(900);
+/// #412: the air-gap install loads some GB of images, runs `helm` twice and applies the stack.
+pub(crate) const AIRGAP_INSTALL_LIMIT: Duration = Duration::from_secs(3600);
+/// #412: the air-gap download fetches some GB: 6 h is enough from about 250 KB/s per GB.
+pub(crate) const AIRGAP_DOWNLOAD_LIMIT: Duration = Duration::from_secs(6 * 3600);
+/// #412: how long `colima start` and `stop` are waited for before the screen is told that
+/// there is no answer yet. Nothing is stopped then. A first start downloads a VM image and k3s.
+pub(crate) const COLIMA_START_WAIT: Duration = Duration::from_secs(900);
+pub(crate) const COLIMA_STOP_WAIT: Duration = Duration::from_secs(300);
 
 /// What a process group past its limit gets between SIGTERM and SIGKILL, so that a login plugin
 /// saving a rotated token can finish.
@@ -267,6 +281,69 @@ async fn run_in(
     })
 }
 
+/// A file for a command's output that has no name any more.
+fn output_file() -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("kubemetal-run-{}-{n}", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
+fn whole(mut file: std::fs::File) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(0))?;
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// #412: runs a command that must not be stopped, a `colima start` or `stop`, since a VM left
+/// halfway is worse than a late answer. It is waited for `limit`; then [`RunError::TimedOut`]
+/// means only that it has not answered: it runs on, and `hold` is kept until it ends. It is not
+/// recorded in [`Groups`], so quitting the app leaves it running, and it writes to files, as a
+/// write into a pipe nobody reads any more would end it.
+pub(crate) async fn run_uncut(
+    mut command: Command,
+    limit: Duration,
+    hold: impl Send + 'static,
+) -> Result<Output, RunError> {
+    let (out, err) = (|| Ok((output_file()?, output_file()?)))().map_err(RunError::Io)?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().map_err(RunError::Io)?)
+        .stderr(err.try_clone().map_err(RunError::Io)?)
+        .process_group(0)
+        .spawn()
+        .map_err(RunError::Io)?;
+    let ran = tokio::spawn(async move {
+        let status = child.wait().await;
+        drop(hold);
+        Ok(Output {
+            status: status?,
+            stdout: whole(out)?,
+            stderr: whole(err)?,
+        })
+    });
+    // Dropping the handle leaves the task, and with it the command and `hold`.
+    match tokio::time::timeout(limit, ran).await {
+        Ok(joined) => joined
+            .map_err(std::io::Error::other)
+            .and_then(|output| output)
+            .map_err(RunError::Io),
+        Err(_) => Err(RunError::TimedOut {
+            limit,
+            stdout: Vec::new(),
+        }),
+    }
+}
+
 /// The `kubectl` to run. Its path is private, so that it can only be run through [`run`].
 pub(crate) struct Kubectl(PathBuf);
 
@@ -384,9 +461,9 @@ pub(crate) fn full_error(stderr: &str) -> String {
     format!("{head}\n… [{left_out} characters left out] …\n{tail}")
 }
 
-/// A `kubectl` command for the user to paste into a shell, every argument that needs it in
-/// POSIX single quotes.
-pub(crate) fn check_command(args: &[&str]) -> String {
+/// A command for the user to paste into a shell, every argument that needs it in POSIX single
+/// quotes.
+pub(crate) fn shell_command(program: &str, args: &[&str]) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c);
     let words = args.iter().map(|arg| {
         if !arg.is_empty() && arg.chars().all(plain) {
@@ -395,13 +472,18 @@ pub(crate) fn check_command(args: &[&str]) -> String {
             format!("'{}'", arg.replace('\'', r"'\''"))
         }
     });
-    std::iter::once("kubectl".to_string())
+    std::iter::once(program.to_string())
         .chain(words)
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-/// What a `kubectl` that was cut was doing. It decides the sentence the user reads.
+/// [`shell_command`] of `kubectl`.
+pub(crate) fn check_command(args: &[&str]) -> String {
+    shell_command("kubectl", args)
+}
+
+/// What a command that did not end in time was doing. It decides the sentence the user reads.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Op {
@@ -411,6 +493,14 @@ pub(crate) enum Op {
     Apply,
     Delete,
     Probe,
+    ColimaStatus,
+    /// Not stopped: it has only not answered yet ([`run_uncut`]).
+    ColimaStart,
+    /// As `ColimaStart`.
+    ColimaStop,
+    Helm,
+    AirgapDownload,
+    AirgapInstall,
 }
 
 const TIMEOUT_PREFIX: &str = "kubectl_timeout:";
@@ -421,7 +511,8 @@ pub(crate) fn is_timeout(error: &str) -> bool {
 
 /// The error a screen gets for a run that was cut, as a stable code the frontend translates
 /// (D31). `target` is what was asked, `check` the command that shows how things are now. After
-/// a write the outcome is unknown; `reported` is what kubectl had printed until then.
+/// a write the outcome is unknown; `reported` is what it had printed until then. The code keeps
+/// the name it had when only kubectl ran this way.
 pub(crate) fn timeout_error(
     op: Op,
     target: &str,
@@ -430,12 +521,23 @@ pub(crate) fn timeout_error(
     stdout: &[u8],
 ) -> String {
     let reported = match op {
-        Op::Apply | Op::Delete => {
+        Op::Apply | Op::Delete | Op::Helm => {
             let said = redacted(&String::from_utf8_lossy(stdout));
             let said: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
             said.join("; ").chars().take(600).collect()
         }
-        Op::Read | Op::Contexts | Op::Probe => String::new(),
+        // A script says where it is, so the last line is the one that counts.
+        Op::AirgapDownload | Op::AirgapInstall => {
+            let said = redacted(&String::from_utf8_lossy(stdout));
+            let last = said.lines().rfind(|l| !l.trim().is_empty());
+            last.unwrap_or_default().chars().take(600).collect()
+        }
+        Op::Read
+        | Op::Contexts
+        | Op::Probe
+        | Op::ColimaStatus
+        | Op::ColimaStart
+        | Op::ColimaStop => String::new(),
     };
     let body = serde_json::json!({
         "op": op,

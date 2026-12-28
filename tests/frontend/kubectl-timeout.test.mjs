@@ -19,7 +19,7 @@ const ops = source
   .split('\n')
   .map((line) => line.trim())
   .filter((line) => /^[A-Z]\w*,$/.test(line))
-  .map((line) => line.slice(0, -1).toLowerCase());
+  .map((line) => line.slice(0, -1).replace(/(?<=[a-z])[A-Z]/g, '_$&').toLowerCase());
 
 const t = (language) => (key, params = {}) => {
   assert.ok(translations[language][key], `${language} ${key}`);
@@ -31,10 +31,12 @@ const t = (language) => (key, params = {}) => {
 const cut = (op, reported = '') =>
   `kubectl_timeout:${JSON.stringify({ op, target: 'ctx/ns', seconds: 600, check: 'kubectl get x', reported })}`;
 const unknownOutcome = { ko: '알 수 없습니다', en: 'unknown' };
+const stillRunning = { ko: '중단하지 않았', en: 'was not stopped' };
 const retrySafe = { ko: '다시 실행해도 안전', en: 'Running it again is safe' };
 
 test('the operations are the backend ones', () => {
-  assert.deepEqual(ops, ['read', 'contexts', 'apply', 'delete', 'probe']);
+  assert.deepEqual(ops, ['read', 'contexts', 'apply', 'delete', 'probe', 'colima_status',
+    'colima_start', 'colima_stop', 'helm', 'airgap_download', 'airgap_install']);
 });
 
 for (const language of ['ko', 'en']) {
@@ -43,7 +45,15 @@ for (const language of ['ko', 'en']) {
       const text = errorText(cut(op), t(language));
       assert.ok(!text.includes('kubectl_timeout') && !/\{\w+\}/.test(text), text);
       assert.ok(text.includes('600'), text);
-      assert.ok(op === 'contexts' || text.includes('ctx/ns'), text);
+      // The download changes no cluster.
+      assert.ok(op === 'contexts' || op === 'airgap_download' || text.includes('ctx/ns'), text);
+      // #412: a VM change without an answer was not stopped, and says so.
+      const running = op === 'colima_start' || op === 'colima_stop';
+      assert.equal(text.includes(stillRunning[language]), running, text);
+      // What was cut while changing something claims neither success nor failure.
+      if (op === 'helm' || op === 'airgap_install') {
+        assert.ok(text.includes(unknownOutcome[language]) && text.includes('kubectl get x'), text);
+      }
       const write = op === 'apply' || op === 'delete';
       assert.equal(text.includes(retrySafe[language]), write, text);
       if (write) {
@@ -76,4 +86,17 @@ test('the screens translate it', () => {
     const text = read(path);
     for (const value of values) assert.ok(text.includes(`errorText(${value}, t)`), `${path} ${value}`);
   }
+});
+
+// #412: the note inside a long failure is written by the backend; the screen says it in the
+// user's language.
+test('the note about left out characters is translated', () => {
+  const format = source.match(/format!\("\{head\}\\n(.*?)\\n\{tail\}"\)/)[1];
+  const raw = `helm upgrade kagent failed: a\n${format.replace('{left_out}', '1234')}\nb`;
+  for (const [language, note] of [['ko', '1234자 생략'], ['en', '1234 characters left out']]) {
+    const text = errorText(raw, t(language));
+    assert.ok(text.startsWith('helm upgrade kagent failed: a\n') && text.endsWith('\nb'), text);
+    assert.ok(text.includes(note), text);
+  }
+  assert.ok(!errorText(raw, t('ko')).includes('characters left out'));
 });

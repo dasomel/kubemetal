@@ -15,7 +15,8 @@ function secretText(body: string, t: Translate): string {
   return parts.join(' ');
 }
 
-/** #403: a `kubectl` run that was cut at its limit. After a write the outcome is unknown. */
+/** #403, #412: a command that did not answer within its limit. After a write the outcome is
+ * unknown; a `colima start` or `stop` was not stopped and still runs. */
 function timeoutText(body: string, t: Translate): string {
   const { op, target, seconds, check, reported } = JSON.parse(body);
   const text = t(`kubectl.timeout.${op}`, { target, seconds, check });
@@ -23,6 +24,9 @@ function timeoutText(body: string, t: Translate): string {
 }
 
 export const isKubectlTimeout = (error: unknown) => String(error).startsWith(TIMEOUT_PREFIX);
+
+/** #412: the note the backend puts inside a long failure (`bounded.rs`). */
+const LEFT_OUT = /… \[(\d+) characters left out\] …/g;
 
 /** D70: the backend refuses a cluster operation with a stable code (D31); this is its text in
  * the user's language. Any other error is returned as it came. */
@@ -32,7 +36,9 @@ export function errorText(error: unknown, t: Translate): string {
   const timeout = raw.startsWith(TIMEOUT_PREFIX);
   const invalid = raw.startsWith(TARGET_PREFIX);
   const bridge = raw.startsWith(BRIDGE_PREFIX);
-  if (!secret && !timeout && !invalid && !bridge && !raw.startsWith(PREFIX)) return raw;
+  if (!secret && !timeout && !invalid && !bridge && !raw.startsWith(PREFIX)) {
+    return raw.replace(LEFT_OUT, (_, count) => t('error.leftOut', { count }));
+  }
   try {
     // #413: provisioning refused because no bridge address is verified.
     // The reason and what was said are on the card: their sentences point at text shown there.

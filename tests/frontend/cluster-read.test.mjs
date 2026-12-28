@@ -284,3 +284,31 @@ test('an unread Prefect state is read again every 30 s, however many views show 
   assert.equal(reads - before, 2);
   globalThis.unmounts.splice(0).forEach((end) => end());
 });
+
+// #412: a runner or an install that is under way is followed closely, not at the unread rate.
+test('a running runner is read every 5 s', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  Object.assign(globalThis, { unmounts: [], saved: new Set(), peek: false });
+  let reads = 0;
+  const up = { server_ready: true, server_probe_error: null, runner_running: true,
+    env_installed: true, eval_env_installed: true, recent_runs: [] };
+  globalThis.invoke = async (name) => {
+    if (name !== 'get_prefect_status') return [];
+    reads += 1;
+    return up;
+  };
+  const { usePrefect } = await import(new URL('hooks/usePrefect.js', output));
+  usePrefect(true);
+  await flush();
+  globalThis.unmounts.splice(0).forEach((end) => end());
+  // Rendered again with the runner known, as React would.
+  usePrefect(true);
+  await flush();
+  const before = reads;
+  for (let second = 0; second < 30; second += 1) {
+    t.mock.timers.tick(1000);
+    await flush();
+  }
+  assert.equal(reads - before, 6);
+  globalThis.unmounts.splice(0).forEach((end) => end());
+});

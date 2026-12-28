@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { errorText, isKubectlTimeout } from '../../lib/forwardRefusal';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
@@ -25,6 +25,9 @@ import { KagentAgentToggleList } from './KagentAgentToggleList';
 import { KagentE2ELoopCard } from './KagentE2ELoopCard';
 import { KagentModelArchitectureCards } from './KagentModelArchitectureCards';
 import { KagentModelStatusCard } from './KagentModelStatusCard';
+
+/** The backend's `KAGENT_NAMESPACE`; a test holds the two together. */
+const KAGENT_NAMESPACE = 'kagent';
 
 type SubTab = 'diagnostics' | 'models' | 'agents' | 'e2e';
 
@@ -58,6 +61,19 @@ export const KagentOpsView: React.FC = () => {
   const [installBusy, setInstallBusy] = useState<boolean>(false);
   const [uiBusy, setUiBusy] = useState<boolean>(false);
 
+  // #412: an answer can arrive after another context was selected. Set with the selection, so
+  // that it is current before the next render.
+  const selected = useRef(selectedContext);
+  selected.current = selectedContext;
+  const selectContext = (ctx: string) => {
+    selected.current = ctx;
+    setSelectedContext(ctx);
+    // What was read and said was about the context that is left.
+    setReport(null);
+    setError(null);
+    setFetchedAt(null);
+  };
+
   useEffect(() => {
     if (managedContext) setSelectedContext((previous) => previous || managedContext);
   }, [managedContext]);
@@ -79,20 +95,24 @@ export const KagentOpsView: React.FC = () => {
 
   // 조회 실패는 그대로 노출한다 — "정상"으로 폴백하면 장애를 정상으로 위장하게 된다.
   const fetchDiagnostics = async (ctx: string) => {
-    if (!ctx) return;
+    // A later re-read of a context that is left is not started either.
+    if (!ctx || ctx !== selected.current) return;
     setLoading(true);
     try {
       const res = await invoke<KagentDiagnosticReport>('get_kagent_diagnostics', { context: ctx });
+      if (ctx !== selected.current) return;
       setReport(res);
       setFetchedAt(new Date().toLocaleTimeString());
       setError(null);
       // 탭을 열지 않아도 사이드바 배지가 최신 상태를 알 수 있도록 브로드캐스트한다(Feature C).
       publishKagentDiagnostics(res, new Date().toISOString());
     } catch (e) {
+      if (ctx !== selected.current) return;
       setReport(null);
       setError(String(e));
     } finally {
-      setLoading(false);
+      // The read of the context selected now says when it is done.
+      if (ctx === selected.current) setLoading(false);
     }
   };
 
@@ -129,7 +149,9 @@ export const KagentOpsView: React.FC = () => {
       await message(shown, { title: 'KubeMetal', kind: 'info' });
     } catch (e) {
       const cut = isKubectlTimeout(e);
-      const text = cut ? errorText(e, t) : t('kagent.install.failed', { error: String(e) });
+      const { context, namespace } = confirmed;
+      const text = cut ? errorText(e, t)
+        : t('kagent.install.failed', { context, namespace, error: errorText(e, t) });
       // The dialog is cut to a few lines; the panel keeps all of it.
       setActionMsg({ text, tone: cut ? 'warning' : 'danger' });
       await message(text, { title: 'KubeMetal', kind: cut ? 'warning' : 'error' });
@@ -165,13 +187,14 @@ export const KagentOpsView: React.FC = () => {
 
   const handleToggleAgent = async (agentName: string) => {
     const enable = !activeAgents.has(agentName);
+    const context = selectedContext;
 
     setActionMsg({ text: t('kagent.actionRequesting', { agent: agentName }), tone: 'info' });
     try {
       const said = await invoke<string>('toggle_kagent_agent', {
         agentName,
         enable,
-        context: selectedContext,
+        context,
       });
       setActionMsg({ text: said, tone: 'info' });
       // 파드 기동에는 시간이 걸리므로 즉시/3초/6초 후 실제 상태를 다시 읽는다.
@@ -184,7 +207,9 @@ export const KagentOpsView: React.FC = () => {
         setActionMsg({ text: errorText(e, t), tone: 'warning' });
         fetchDiagnostics(selectedContext);
       } else {
-        setActionMsg({ text: t('kagent.actionFailed', { agent: agentName, error: String(e) }), tone: 'danger' });
+        const text = t('kagent.actionFailed',
+          { agent: agentName, context, namespace: KAGENT_NAMESPACE, error: errorText(e, t) });
+        setActionMsg({ text, tone: 'danger' });
       }
     }
   };
@@ -218,7 +243,7 @@ export const KagentOpsView: React.FC = () => {
             </span>
             <select
               value={selectedContext}
-              onChange={(e) => setSelectedContext(e.target.value)}
+              onChange={(e) => selectContext(e.target.value)}
               className="bg-transparent text-caption text-ink font-bold border-none focus:outline-none cursor-pointer"
             >
               {contextOptions.map((ctx) => (
@@ -314,7 +339,7 @@ export const KagentOpsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setSelectedContext(managedContext);
+                    selectContext(managedContext);
                     fetchDiagnostics(managedContext);
                   }}
                   className="px-3 py-1.5 rounded-lg bg-primaryStrong hover:brightness-110 text-inverse text-caption font-bold flex items-center gap-1.5 transition-all shadow-xs"

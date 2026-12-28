@@ -1,7 +1,9 @@
 //! kagent 진단/설치/에이전트 토글 IPC. `colima.rs`에서 이관됨(D33 작업) — colima 자체의
 //! 수명주기(start/stop/status)와는 무관하고, kagent 배포 대상은 활성 `DeployTarget`(D26)이다.
 
-use crate::services::bounded::{check_command, full_error, run_error, Kubectl, Op, WRITE_LIMIT};
+use crate::services::bounded::{
+    check_command, full_error, run, run_error, shell_command, Kubectl, Op, HELM_LIMIT, WRITE_LIMIT,
+};
 use serde::Serialize;
 use std::time::Duration;
 use tauri::{Manager, State};
@@ -540,15 +542,38 @@ async fn helm_upgrade_kagent(
     }
     cmd.args(["--kube-context", context, "--reuse-values"]);
 
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| format!("helm upgrade {chart} execution failed: {e}"))?;
+    helm_output(cmd, context, chart, HELM_LIMIT).await
+}
+
+/// Runs an assembled `helm upgrade` of `chart` and returns what it printed.
+async fn helm_output(
+    cmd: tokio::process::Command,
+    context: &str,
+    chart: &str,
+    limit: Duration,
+) -> Result<String, String> {
+    let output = run(cmd, None, limit).await.map_err(|e| {
+        let args = [
+            "status",
+            chart,
+            "-n",
+            KAGENT_NAMESPACE,
+            "--kube-context",
+            context,
+        ];
+        run_error(
+            e,
+            &format!("helm upgrade {chart} execution failed"),
+            Op::Helm,
+            &format!("{context}/{KAGENT_NAMESPACE}"),
+            &shell_command("helm", &args),
+        )
+    })?;
 
     if !output.status.success() {
         return Err(format!(
             "helm upgrade {chart} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            full_error(&String::from_utf8_lossy(&output.stderr))
         ));
     }
 
@@ -1333,5 +1358,37 @@ mod bounded_tests {
                 .unwrap_err();
             assert_eq!(why, format!("Agent CRD [{agent}] {word} failed: {DENIED}"));
         }
+    }
+
+    /// #412: a `helm upgrade` past its limit is ended, and what it says is redacted.
+    #[tokio::test]
+    async fn a_helm_upgrade_ends_and_is_redacted() {
+        use crate::services::bounded::tests::{cut_body, fails_saying, StandIn, HANG};
+        let helm = |stand: &StandIn| {
+            crate::services::process::external_command_at(&stand.0.join("kubectl"), None)
+        };
+        let stand = StandIn::new(HANG);
+        let error = stand
+            .cut(|limit| helm_output(helm(&stand), "prod eu", "kagent", limit))
+            .await
+            .unwrap_err();
+        let body = cut_body(&error);
+        assert_eq!(body["op"], "helm");
+        assert_eq!(body["target"], "prod eu/kagent");
+        assert_eq!(
+            body["check"],
+            "helm status kagent -n kagent --kube-context 'prod eu'"
+        );
+
+        let stand = StandIn::new(&fails_saying("Error: first\ntoken=Zq1Zq2"));
+        let limit = crate::test_wait::HANG_LIMIT;
+        let error = helm_output(helm(&stand), "c", "kagent", limit)
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("helm upgrade kagent failed: Error: first\n"),
+            "{error}"
+        );
+        assert!(!error.contains("Zq1"), "{error}");
     }
 }
