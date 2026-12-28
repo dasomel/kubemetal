@@ -2,15 +2,22 @@
 src-tauri/src/services/support_bundle/userinfo.rs. Both run userinfo_cases.json. Stdlib only."""
 import json
 import re
+import string
 from bisect import bisect_left
 
 MASK = "[REDACTED]"
 SPACED_REACH = 128  # bytes, as in the writer
 NOT_SPACE = "\x1c\x1d\x1e\x1f"  # str.isspace() accepts these, Rust does not
-SCHEME = re.compile(r"[A-Za-z0-9+.\-]*\Z")
+SCHEME_CHARS = frozenset(string.ascii_letters + string.digits + "+.-")
 DIGITS = re.compile(r"[0-9]*")
-DIGEST = re.compile(r"sha(256|512):([\[.]|[0-9a-fA-F]{32})")
-FIELD_BORDER = re.compile(r'"(?=,"|:")')
+DIGEST = re.compile(r"sha(256|512):[0-9a-fA-F]{32}")
+SCOPE = re.compile(r"[a-z0-9_\-]+")
+IPV4_PART = re.compile(r"\+?[0-9]+")
+TIME_CHARS = "0123456789TZ:.,+-"
+TIME_WORD, HOST_NAME = 48, 260  # as in the writer
+TIME = re.compile(r"(?:.{4}-.{2}-.{2}T)?[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?"
+                  r"(?:Z|[+-](?=[0-9:]{4})[0-9]+(?::[0-9]+)*)?")
+SOURCES = ("js", "jsx", "mjs", "cjs", "ts", "tsx", "py", "rs", "go")
 WORD_BREAKS = "\"'=([{,;<"
 
 
@@ -25,8 +32,9 @@ def _slashes(rest):
 
 
 def _scheme_start(line, colon):
-    low = max(0, colon - 64)
-    start = low + SCHEME.search(line[low:colon]).start()
+    start = colon
+    while start > 0 and line[start - 1] in SCHEME_CHARS:
+        start -= 1
     return start if start < colon and line[start].isascii() and line[start].isalpha() else None
 
 
@@ -41,18 +49,16 @@ def _digits(line, start):
     return DIGITS.match(line, start).end() - start
 
 
-def _at(line, pos):
-    """(never an end of an address, reads as an e-mail address after a space)."""
+def _name_at(line, pos):
+    """Whether this "@" is part of a name that no address without a scheme ends at."""
     end = _run(line, pos + 1, ".-_")
-    host = line[pos + 1:end].rstrip(".")
-    port = line[end:end + 1] == ":" and _digits(line, end + 1) > 0
-    path = line.startswith("/", end) or line.startswith("\\/", end)
-    opens = pos == 0 or line[pos - 1] in "/\"'(= \t" or line[max(0, pos - 4):pos] == "npm:"
-    scope = opens and path and host != "" and "." not in host and host != "localhost"
+    host = line[pos + 1:end]
+    scope = (pos > 0 and (line[pos - 1] == "/" or _space(line[pos - 1]))
+             and (line.startswith("/", end) or line.startswith("\\/", end))
+             and host != "localhost" and SCOPE.fullmatch(host) is not None)
+    host = host.rstrip(".")
     version = "." in host and len(host.split(".")) != 4 and all(c in "0123456789." for c in host)
-    never = bool(DIGEST.match(line, pos + 1)) or scope or version
-    email = "." in host and any(c.isalpha() for c in host) and not port and not path
-    return never, email
+    return bool(DIGEST.match(line, pos + 1)) or scope or version
 
 
 def _host_port(line, start):
@@ -62,46 +68,90 @@ def _host_port(line, start):
     return end + 1 + _digits(line, end + 1) - start
 
 
+def _ends_authority(c):
+    return _space(c) or c in "/?#\"'"
+
+
 def _authority(line, start):
-    """'host' (nothing to hide), 'unsure' (name:123) or 'userinfo'."""
+    """("host", length) with nothing to hide, ("unsure", 0) for dotted.name:123, else
+    ("userinfo", 0)."""
+    # A comma separates only when no "@" is left before the address ends.
+    mark = start  # the first "@" or end after the comma last looked at
+
+    def next_at(i):
+        nonlocal mark
+        if mark < i:
+            mark = i
+            while mark < len(line) and line[mark] != "@" and not _ends_authority(line[mark]):
+                mark += 1
+        return line[mark:mark + 1] == "@"
+
     end = start
-    while end < len(line) and not (_space(line[end]) or line[end] in "/\\?#\"',"):
+    while end < len(line):
+        c = line[end]
+        if (_ends_authority(c) or line.startswith("\\/", end)
+                or (c == "," and not next_at(end + 1))):
+            break
         end += 1
     text = line[start:end]
     if "@" in text:
-        return "userinfo"
+        return "userinfo", 0
     host, colon, port = text.rpartition(":")
-    if not colon or "]" in port:
-        return "host"
-    if port and all(c in "0123456789" for c in port):
-        return "host" if "." in host or host == "localhost" or host.startswith("[") else "unsure"
-    return "userinfo"
+    if not colon or (host.startswith("[") and "]" not in host):
+        return "host", _host_port(line, start)
+    if not port or any(c not in "0123456789" for c in port):
+        return "userinfo", 0
+    parts = host.split(".")
+    ipv4 = len(parts) == 4 and all(IPV4_PART.fullmatch(n) and int(n) < 256 for n in parts)
+    if ipv4 or host == "localhost" or host.startswith("["):
+        return "host", _host_port(line, start)
+    return ("unsure" if "." in host else "userinfo"), 0
 
 
-POSIX_CLASS = re.compile(r"[a-z]+:\]")
-POSIX_OPEN = re.compile(r"\[:[a-z]*\Z")
+def _is_time(line, colon):
+    start = colon
+    while start > max(0, colon - TIME_WORD) and line[start - 1] in TIME_CHARS:
+        start -= 1
+    end = colon
+    while end < min(len(line), colon + TIME_WORD) and line[end] in TIME_CHARS:
+        end += 1
+    if colon - start == TIME_WORD or end - colon == TIME_WORD:
+        return False
+    opens = start == 0 or _space(line[start - 1]) or line[start - 1] in "\"'=[("
+    closes = end == len(line) or _space(line[end]) or line[end] in "\"'])"
+    return opens and closes and TIME.fullmatch(line[start:end].rstrip(":,.")) is not None
 
 
-def _time_or_position(line, colon):
-    before = 0
-    while before < colon and line[colon - before - 1] in "0123456789":
-        before += 1
-    after = _digits(line, colon + 1)
-    nxt = line[colon + 1 + after:colon + 2 + after]
-    time = (1 <= before <= 2 and (colon == before or line[colon - before - 1] in "T \":+-")
-            and after == 2 and (not (nxt.isascii() and nxt.isalnum()) or nxt == "Z"))
-    position = after > 0 and (nxt in (")", "]")
-                              or (nxt == ":" and _digits(line, colon + after + 2) > 0))
-    return time or position
-
-
-def _is_port(name, line, start):
+def _is_position(name, line, start):
+    file = name.rstrip("0123456789")
+    if file.endswith(":"):
+        name = file[:-1]
     digits = _digits(line, start)
-    nxt = line[start + digits:start + digits + 1]
-    if "@" in name:
-        return digits > 0 and nxt != "@"
-    host = "." in name or name == "localhost" or (name != "" and all(c in "0123456789" for c in name))
-    return digits > 0 and (nxt == "" or _space(nxt) or nxt == ",") and host
+    if not digits or not name.endswith(tuple("." + kind for kind in SOURCES)):
+        return False
+    end = start + digits
+    if line[end:end + 1] == ":":
+        end += 1 + _digits(line, end + 1)
+    nxt = line[end:end + 1]
+    return nxt in ("", ")", ":") or _space(nxt)
+
+
+def _after_mask(line, colon):
+    """The host:port that follows a mask the writer's rule left."""
+    end = colon
+    while end > max(0, colon - HOST_NAME) and line[end - 1].isascii() and (line[end - 1].isalnum() or line[end - 1] in ".-_[:]"):
+        end -= 1
+    digits = _digits(line, colon + 1)
+    nxt = line[colon + 1 + digits:colon + 2 + digits]
+    return (end > 0 and line[end - 1] == "@" and line.endswith(MASK, 0, end - 1)
+            and digits > 0 and not (nxt.isalnum() or nxt == "@"))
+
+
+def _is_json_key(line, colon):
+    if not line.endswith('"', 0, colon) or line[colon + 1:colon + 2] != '"':
+        return False
+    opened = line.rfind('"', 0, colon - 1)
+    return opened >= 0 and line[:opened].rstrip().endswith(("{", ","))
 
 
 def spans(line):
@@ -109,36 +159,32 @@ def spans(line):
     positions = [m.start() for m in re.finditer("@", line)]
     if not positions:
         return []
-    ats = [_at(line, p) for p in positions]
-    count = len(ats)
-    ends = [None] * (count + 1)
-    next_end = [None] * (count + 1)
-    next_any = [None] * (count + 1)
-    for i, (never, email) in enumerate(ats):
-        ends[i + 1] = ends[i] if never or email else i
+    count = len(positions)
+    named = [_name_at(line, p) for p in positions]
+    next_plain = [None] * (count + 1)
+    last_plain = [None] * (count + 1)
     for i in range(count - 1, -1, -1):
-        never, email = ats[i]
-        next_any[i] = next_any[i + 1] if never else i
-        next_end[i] = next_end[i + 1] if never or email else i
+        next_plain[i] = next_plain[i + 1] if named[i] else i
+    for i in range(count):
+        last_plain[i + 1] = last_plain[i] if named[i] else i
     spaces = [i for i, c in enumerate(line) if _space(c)]
-    colons = [m.start() for m in re.finditer(":", line)]
-    others = []
-    for colon in colons:
-        if _slashes(line[colon + 1:colon + 5]) is None:
-            continue
-        start = _scheme_start(line, colon)
-        if start and (_space(line[start - 1]) or line[start - 1] in ",;|"):
-            others.append(start)
-    obj = line.find('{"')
-    borders = [] if obj < 0 else [m.start() for m in FIELD_BORDER.finditer(line, obj)]
 
-    def first_after(values, pos):
-        i = bisect_left(values, pos)
-        return values[i] if i < len(values) else len(line) + 1
+    def space_after(pos):
+        i = bisect_left(spaces, pos)
+        return spaces[i] if i < len(spaces) else len(line) + 1
+
+    def reach_from(colon):
+        """The index SPACED_REACH bytes of UTF-8 after the colon, as the writer counts."""
+        far, used = colon, 0
+        while far < len(line) and used < SPACED_REACH:
+            used += len(line[far].encode("utf-8", "surrogatepass"))
+            far += 1
+        return far if used >= SPACED_REACH else len(line) + 1
 
     found = []
     name = resume = scanned = 0
-    for i in colons:
+    for match in re.finditer(":", line):
+        i = match.start()
         for j in range(scanned, i):
             if _space(line[j]) or line[j] in WORD_BREAKS:
                 name = j + 1
@@ -146,53 +192,38 @@ def spans(line):
         if i < resume:
             continue
         length = _slashes(line[i + 1:i + 5])
-        if length is not None and _scheme_start(line, i) is None:
-            length = None
-        if length is not None:
-            start = i + 1 + length
-            kind = _authority(line, start)
+        if length is not None and _scheme_start(line, i) is not None:
+            start, scheme = i + 1 + length, True
+            kind, skip = _authority(line, start)
             if kind == "host":
-                resume = start + _host_port(line, start)
+                resume = start + skip
                 continue
-            strict = kind == "userinfo"
+            bounded = kind == "unsure"
         else:
             nxt = line[i + 1:i + 2]
-            quoted_key = i > 0 and line[i - 1] in "\"'" and nxt in ('"', "'")
             word = line[min(name, i):i]
-            posix_class = ((i > 0 and line[i - 1] == "[" and POSIX_CLASS.match(line, i + 1))
-                           or (nxt == "]" and POSIX_OPEN.search(line[max(0, i - 16):i])))
-            if (nxt == "" or _space(nxt) or quoted_key or posix_class or _time_or_position(line, i)
-                    or _is_port(word, line, i + 1) or word in ("mailto", "sip", "xmpp")):
+            if (nxt == "" or _space(nxt) or _is_json_key(line, i) or _is_time(line, i)
+                    or _is_position(word, line, i + 1) or _after_mask(line, i)):
                 continue
-            start, strict = min(max(name, resume), i), False
+            start, scheme, bounded = min(max(name, resume), i), False, True
         low = bisect_left(positions, i + 2)
-        border = first_after(borders, i + 1)
-        space = first_after(spaces, i + 1)
-        reach = border
-        if not strict:
-            far, used = i, 0
-            while far < len(line) and used <= SPACED_REACH:
-                used += len(line[far].encode("utf-8", "surrogatepass"))
-                far += 1
-            reach = min(border, max(space, far - 1 if used > SPACED_REACH else len(line) + 1))
-        first = next_any[low]
-        if first is None or not (strict or not ats[first][1] or positions[first] < space):
-            first = next_end[low]
-        if first is None or positions[first] >= reach:
+        first = (low if low < count else None) if scheme else next_plain[low]
+        if first is None:
             continue
-        limit = min(reach, first_after(others, positions[first]))
-        until = bisect_left(positions, limit)
+        reach = max(space_after(i + 1), reach_from(i))
+        if bounded and positions[first] >= reach:
+            continue
+        until = bisect_left(positions, reach)
+        within = (until - 1 if until else None) if scheme else last_plain[until]
         last = first
-        while (last + 1 < until and not ats[last + 1][0]
-               and first_after(spaces, positions[last]) > positions[last + 1]):
+        while (last + 1 < count and (scheme or not named[last + 1])
+               and space_after(positions[last]) > positions[last + 1]):
             last += 1
-        if ends[until] is not None:
-            last = max(last, ends[until])
-        at = positions[last]
-        if at <= start:
+        end = positions[last if within is None else max(last, within)]
+        if end <= start:
             continue
-        found.append((start, at))
-        resume = at
+        found.append((start, end))
+        resume = end
     return found
 
 

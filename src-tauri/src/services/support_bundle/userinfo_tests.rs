@@ -112,6 +112,18 @@ fn other_host_forms_leak_nothing() {
 struct Cases {
     keep: Vec<String>,
     mask: Vec<(String, String)>,
+    matrix: Matrix,
+}
+
+#[derive(serde::Deserialize)]
+struct Matrix {
+    passwords: Vec<String>,
+    schemes: Vec<String>,
+    users: Vec<String>,
+    hosts: Vec<String>,
+    ports: Vec<String>,
+    glued_keys: Vec<String>,
+    glued_values: Vec<String>,
 }
 
 fn cases() -> Cases {
@@ -123,23 +135,95 @@ fn cases() -> Cases {
 
 #[test]
 fn what_is_not_a_password_stays_readable() {
+    let mut changed = Vec::new();
     for line in cases().keep {
         let out = redact_text(&line, None);
         // A JSON line is written back by serde, which may reorder its keys.
-        match serde_json::from_str::<serde_json::Value>(&line) {
-            Ok(value) => assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&out).unwrap(),
-                value
-            ),
-            Err(_) => assert_eq!(out, line),
+        let same = match serde_json::from_str::<serde_json::Value>(&line) {
+            Ok(value) => serde_json::from_str::<serde_json::Value>(&out).unwrap() == value,
+            Err(_) => out == line,
+        };
+        if !same {
+            changed.push(format!("{line}  =>  {out}"));
         }
     }
+    assert!(changed.is_empty(), "{changed:#?}");
 }
 
 #[test]
 fn only_the_userinfo_is_masked() {
     for (input, want) in cases().mask {
         assert_eq!(redact_text(&input, None), want, "{input}");
+    }
+}
+
+/// Every user name shape with every host shape and password, in a log line and a JSON value.
+#[test]
+fn users_and_hosts_leak_nothing() {
+    let matrix = cases().matrix;
+    let mut leaks = Vec::new();
+    let mut cells = 0;
+    for password in &matrix.passwords {
+        for scheme in &matrix.schemes {
+            for user in &matrix.users {
+                for host in &matrix.hosts {
+                    for port in &matrix.ports {
+                        let address = format!("{scheme}{user}:{password}@{host}{port}");
+                        for line in [
+                            format!("connect {address} refused"),
+                            format!("{{\"proxy\":{}}}", json_string(&address)),
+                        ] {
+                            cells += 1;
+                            let out = redact_text(&line, None);
+                            if out.contains("Zq1") || out.contains("Zq2") {
+                                leaks.push(format!("{line} -> {out}"));
+                            } else if line.starts_with('{') {
+                                serde_json::from_str::<serde_json::Value>(&out).expect(&line);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "{} of {cells} cells leak, e.g. {:#?}",
+        leaks.len(),
+        &leaks[..leaks.len().min(8)]
+    );
+}
+
+/// A secret key glued to its value: the address rule must not take the key from the key rule.
+#[test]
+fn glued_keys_leak_nothing() {
+    let matrix = cases().matrix;
+    for key in &matrix.glued_keys {
+        for separator in [":", "="] {
+            for value in &matrix.glued_values {
+                let line = format!("{key}{separator}{value}");
+                let out = redact_text(&line, None);
+                assert!(
+                    !out.contains("Zq1") && !out.contains("Zq2"),
+                    "{line} -> {out}"
+                );
+            }
+        }
+    }
+}
+
+/// `main_hidden.json` is what the redactor of 753c7e8 (before #404) hid in generated lines:
+/// the markers `Q<n>q` that were gone from its output. None of them may show again.
+#[test]
+fn what_was_hidden_before_stays_hidden() {
+    let rows: Vec<(String, Vec<String>)> =
+        serde_json::from_str(include_str!("main_hidden.json")).unwrap();
+    assert!(rows.len() > 500, "{}", rows.len());
+    for (input, hidden) in rows {
+        let out = redact_text(&input, None);
+        for marker in hidden {
+            assert!(!out.contains(&marker), "{marker}: {input:?} -> {out:?}");
+        }
     }
 }
 
@@ -222,6 +306,37 @@ fn random_mixes_neither_panic_nor_leak_nor_break_json() {
 
 #[test]
 fn address_cost_is_bounded() {
+    // `head` + `unit` repeated + `tail`, each on lines of 64 KiB.
+    let long = [
+        ("a://u:", ",", "@h"),
+        ("", "1:", "@h"),
+        ("", "1:1", "@h"),
+        ("", "a:1", "@h"),
+        ("x@", "a:1", "@h"),
+        // No `@` after the colons: every one of them is looked at.
+        ("@ ", "1:", ""),
+        ("@ ", "1:1", ""),
+        ("@ ", "a:1", ""),
+        ("x@y ", "a:", ""),
+        ("@ a://u:", ",", ""),
+        // The only `@` is out of reach: the costliest way to fail.
+        ("", "1:", " x@h"),
+        ("", "1:1", " x@h"),
+        ("", "a:1", " x@h"),
+        ("", "a://u:1,", " x@h"),
+        // The only `@` can end nothing, so every colon runs every exception.
+        ("", "1:1", "/@s/"),
+        ("", "a:", "/@s/"),
+    ];
+    for (head, unit, tail) in long {
+        let body = unit.repeat((64 * 1024 - 16) / unit.len());
+        let text = format!("{head}{body}{tail}\n").repeat(16);
+        let start = std::time::Instant::now();
+        redact_text(&text, None);
+        let spent = start.elapsed();
+        println!("{head}{unit:?}…{tail}: 1 MiB in {spent:?}");
+        assert!(spent.as_secs() < 10, "{head}{unit:?}{tail}: {spent:?}");
+    }
     for unit in [
         "a:b @x.com ",
         "a://",
@@ -240,4 +355,36 @@ fn address_cost_is_bounded() {
         println!("{unit:?}: 1 MiB in {spent:?}");
         assert!(spent.as_secs() < 10, "{unit:?}: {spent:?}");
     }
+}
+
+/// Review of ca0fcba: four ways a password still came out. `Zq` marks what must be hidden.
+#[test]
+fn review_bypasses() {
+    let mut leaks = Vec::new();
+    for line in [
+        // 1: the address rule ran first and took the key away from the key rule.
+        "password:P@Zq1w0rd",
+        "token:a@Zq1",
+        "Cookie:sid=a@b; x=Zq1",
+        "a:b Cookie: sid=1@h; x=Zq1",
+        // 2: exceptions applied inside a URL.
+        "postgres://u:Zq1Zq2==@postgres/db",
+        // 3: a comma ended the authority.
+        "http://first.last:Zq1,Zq2@host",
+        "http://first.last:9021,Zq1@host",
+        // 4: an e-mail user with a digit-first password read as host and port.
+        "me@corp.com:8080Zq1@proxy",
+        // Found by comparing with the redactor before #404.
+        "secret: \\/Bearer |Bearer Zq1",
+        "curl -H 'Authorization: Basic\n  u:Zq1'Zq2@h",
+        "{\"m\":\"http://Zq1\\n@scope/\"}",
+        "http://first.last:/Zq1@host",
+        "http://alice:?Zq1@host",
+    ] {
+        let out = redact_text(line, None);
+        if out.contains("Zq") {
+            leaks.push(format!("{line} -> {out}"));
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:#?}");
 }

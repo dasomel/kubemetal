@@ -4,34 +4,42 @@
 //!
 //! An address starts at `scheme://` or, without a scheme, at `name:password`, and ends at an
 //! `@`. A password may hold anything but a line break, so no space, quote or `/` ends it: all
-//! from the start to the last `@` that can end an address is hidden.
+//! from the start to the last `@` of the line is hidden. Where a readable line and a possible
+//! password cannot be told apart, it is hidden.
 //!
-//! Known limits (not decidable from one line, or rare enough to prefer a readable log):
-//! - a password with a raw line break;
-//! - `token@host` without a scheme or a colon;
-//! - without a scheme, a password with a space before a dotted host that has neither port nor
-//!   path reads as an e-mail address;
-//! - `http://name.dot:123/...@host` and `localhost` read as a host and port;
-//! - without a scheme, a password with a space whose `@` is over 128 bytes from the colon;
-//! - `name: password@host` (space after the colon) reads as `key: value`;
-//! - a password that looks like a line number (`:12)`) or a time;
-//! - on a line with `{"`, a password holding `","` or `":"`;
-//! - a password holding `@` and later ` scheme://` reads as two addresses of a list.
+//! Every exception, and the password that makes it leak:
+//! - (the bytes hidden are the union with every other rule's, all reading the line as written,
+//!   so no rule takes a key or an `@` away from another);
+//! - `scheme://host` without `@` or colon before `/ ? # "`, space or a separating comma:
+//!   none, a password needs a colon.
+//! - `scheme://` followed by an IPv4 address, `localhost` or `[IPv6]` and a numeric port: a
+//!   password beginning with digits and `/ ? #`, space or quote, for a user with such a name.
+//! - The same with a dotted name is not an exception: `http://first.last:12/x@h` is hidden.
+//!   With a dotted name an `@` beyond a space is only followed [`SPACED_REACH`] bytes.
+//! - Without a scheme only (none of these applies after `scheme://`):
+//!   - `@sha256:`/`@sha512:` with 32 hex digits: a password ending before a host `sha256`;
+//!   - `@scope/` after `/` or a space: a password ending in `/` or a space, before a
+//!     lower-case host without a dot that is followed by a path;
+//!   - `@1.2.3`: none, that is not a host (an IPv4 address has four parts);
+//!   - `12:30`, `T12:30:01+09:00` as a whole word: the password `30` of a user `12`, followed
+//!     by a space;
+//!   - `name.js:12:5`: digits followed by `)` or a space, for a user named like a source file;
+//!   - `name: value` (space after the colon): a password beginning with a space;
+//!   - `{"key":"` or `,"key":"`: a password beginning with a quote, in exactly this shape;
+//!   - `@` more than [`SPACED_REACH`] bytes from the colon and beyond a space: a longer
+//!     password with a space in it.
+//! - `[REDACTED]@host:port` is not a `name:value`: only text this rule already masked.
+//! - `token@host` (no colon, no scheme) and a raw line break in a password are not seen.
 
 use super::redact::MASK;
 
 /// Without a scheme, how far a password with a space in it is followed. A `name:value` early in
 /// a long line must not hide everything up to some `@` far behind it.
 const SPACED_REACH: usize = 128;
-
-/// One `@` of the line.
-struct At {
-    pos: usize,
-    /// `@sha256:...` of an image, or an npm `@scope/`: never the end of an address.
-    never: bool,
-    /// Dotted host without port or path: after a space it is an e-mail address, not the end.
-    email: bool,
-}
+/// The longest clock time or host name looked at around a colon, so that no line costs more
+/// than its length.
+const TIME_WORD: usize = 48;
+const HOST_NAME: usize = 260;
 
 fn scheme_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
@@ -47,82 +55,102 @@ fn slashes(rest: &[u8]) -> Option<usize> {
 }
 
 /// Whether the colon at `colon` follows a scheme name.
-fn after_scheme(bytes: &[u8], colon: usize) -> Option<usize> {
+fn after_scheme(bytes: &[u8], colon: usize) -> bool {
     let mut start = colon;
     while start > 0 && scheme_char(bytes[start - 1]) {
         start -= 1;
     }
-    (start < colon && bytes[start].is_ascii_alphabetic()).then_some(start)
+    start < colon && bytes[start].is_ascii_alphabetic()
 }
 
-fn at_sign(line: &str, pos: usize) -> At {
-    let bytes = line.as_bytes();
+/// Whether the `@` at `pos` is part of a name that no address without a scheme ends at.
+fn is_name_at(line: &str, pos: usize) -> bool {
     let rest = &line[pos + 1..];
-    // Also a pattern for one, as admission policies write it (`@sha256:[0-9a-f]{64}`).
     let digest = ["sha256:", "sha512:"].iter().any(|prefix| {
-        rest.strip_prefix(prefix).is_some_and(|hex| {
-            hex.starts_with(['[', '.'])
-                || hex.bytes().take_while(u8::is_ascii_hexdigit).count() >= 32
-        })
+        rest.strip_prefix(prefix)
+            .is_some_and(|hex| hex.bytes().take_while(u8::is_ascii_hexdigit).count() >= 32)
     });
     let host_len = rest
-        .find(|c: char| !(c.is_alphanumeric() || c == '.' || c == '-' || c == '_'))
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_')))
         .unwrap_or(rest.len());
-    let host = rest[..host_len].trim_end_matches('.');
-    let after = &rest.as_bytes()[host_len..];
-    let port = after.first() == Some(&b':') && after.get(1).is_some_and(u8::is_ascii_digit);
-    let path = after.starts_with(b"/") || after.starts_with(br"\/");
-    // `@scope/name`: no dot in the scope, and it starts a word or a path segment.
-    let opens = pos == 0
-        || matches!(
-            bytes[pos - 1],
-            b'/' | b'"' | b'\'' | b'(' | b'=' | b' ' | b'\t'
-        )
-        || line[..pos].ends_with("npm:");
-    let scope = opens && path && !host.is_empty() && !host.contains('.') && host != "localhost";
-    // `@4.17.21`: a version, not a host (an IPv4 address has four parts).
+    let (host, after) = rest.split_at(host_len);
+    // `@scope/name`, at the start of a path segment or a word.
+    let scope = line[..pos]
+        .chars()
+        .next_back()
+        .is_some_and(|c| c == '/' || c.is_whitespace())
+        && (after.starts_with('/') || after.starts_with(r"\/"))
+        && !host.is_empty()
+        && host != "localhost"
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'));
+    // `@4.17.21`: a version, not a host.
+    let host = host.trim_end_matches('.');
     let version = host.contains('.')
         && host.split('.').count() != 4
         && host.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-    At {
-        pos,
-        never: digest || scope || version,
-        email: host.contains('.') && host.chars().any(char::is_alphabetic) && !port && !path,
-    }
+    digest || scope || version
 }
 
-/// Whether `scheme://` here is certainly followed by a host and no userinfo, and if it is not,
-/// whether its userinfo may be read without the e-mail exception.
+/// What follows `scheme://`.
 enum Authority {
-    /// Nothing to hide.
-    Host,
-    /// `name:123`: a host and port, or a password that begins with digits.
+    /// A host, with or without a port: nothing to hide.
+    Host(usize),
+    /// `dotted.name:123`: a host and port, or a password that begins with digits.
     Unsure,
     Userinfo,
 }
 
 fn authority(rest: &str) -> Authority {
-    let end = rest
-        .find(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '"' | '\'' | ','))
-        .unwrap_or(rest.len());
+    let ends = |c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'');
+    // A comma ends one address of a list, not a password: it separates only when no `@` is left
+    // before the address ends (the `//` of a following address ends it).
+    let mut end = rest.len();
+    // The first `@` or end after the comma last looked at: one pass over the authority.
+    let mut mark = None;
+    for (i, c) in rest.char_indices() {
+        let escaped_slash = c == '\\' && rest[i + 1..].starts_with('/');
+        let mut separates = || {
+            if mark.is_none_or(|(at, _)| at <= i) {
+                mark = Some(rest[i + 1..].find(|c: char| c == '@' || ends(c)).map_or(
+                    (rest.len(), false),
+                    |found| {
+                        let at = i + 1 + found;
+                        (at, rest.as_bytes()[at] == b'@')
+                    },
+                ));
+            }
+            !mark.is_some_and(|(_, is_at)| is_at)
+        };
+        if ends(c) || escaped_slash || c == ',' && separates() {
+            end = i;
+            break;
+        }
+    }
     let text = &rest[..end];
     if text.contains('@') {
         return Authority::Userinfo;
     }
-    let (host, port) = match text.rfind(':') {
-        Some(colon) if !text[colon..].contains(']') => (&text[..colon], Some(&text[colon + 1..])),
+    let (host, port) = match text.rsplit_once(':') {
+        // The colon of `[::1]` itself has the closing bracket after it.
+        Some((host, port)) if !(host.starts_with('[') && !host.contains(']')) => (host, Some(port)),
         _ => (text, None),
     };
-    match port {
-        None => Authority::Host,
-        Some(port) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
-            if host.contains('.') || host == "localhost" || host.starts_with('[') {
-                Authority::Host
-            } else {
-                Authority::Unsure
-            }
-        }
-        Some(_) => Authority::Userinfo,
+    let Some(port) = port else {
+        return Authority::Host(host_port(rest));
+    };
+    // Only digits up to the end are a port. Nothing means `name:` before `/`, a password.
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Authority::Userinfo;
+    }
+    let ipv4 = host.split('.').count() == 4 && host.split('.').all(|n| n.parse::<u8>().is_ok());
+    if ipv4 || host == "localhost" || host.starts_with('[') {
+        Authority::Host(host_port(rest))
+    } else if host.contains('.') {
+        Authority::Unsure
+    } else {
+        Authority::Userinfo
     }
 }
 
@@ -140,135 +168,137 @@ fn host_port(rest: &str) -> usize {
     }
 }
 
-/// Either colon of `[:space:]` in a regular expression.
-fn is_posix_class(before: &str, rest: &str) -> bool {
-    let name = |text: &str| text.bytes().take_while(u8::is_ascii_lowercase).count();
-    let opening = before.ends_with('[') && name(rest) > 0 && rest[name(rest)..].starts_with(":]");
-    let closing = rest.starts_with(']')
-        && before
-            .trim_end_matches(|c: char| c.is_ascii_lowercase())
-            .ends_with("[:");
-    opening || closing
-}
-
-/// `12:30`, `T12:30:01` and `a.js:12)`: a time or a position in a file, not a password.
-fn is_time_or_position(bytes: &[u8], colon: usize) -> bool {
-    let digits = |from: usize| {
-        bytes[from..]
-            .iter()
-            .take_while(|b| b.is_ascii_digit())
-            .count()
-    };
-    let before = bytes[..colon]
-        .iter()
-        .rev()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
-    let after = digits(colon + 1);
-    let next = bytes.get(colon + 1 + after);
-    let time = (1..=2).contains(&before)
-        && (colon == before
-            || matches!(
-                bytes[colon - before - 1],
-                b'T' | b' ' | b'"' | b':' | b'+' | b'-'
-            ))
-        && after == 2
-        && next.is_none_or(|b| !b.is_ascii_alphanumeric() || *b == b'Z');
-    let position = after > 0
-        && match next {
-            Some(b')' | b']') => true,
-            Some(b':') => digits(colon + after + 2) > 0,
-            _ => false,
-        };
-    time || position
-}
-
-/// `127.0.0.1:5001 ` and the `5001:5000 ` of a port mapping: no user is named like that. Nor is
-/// the `@host:port` an address leaves behind once it is masked.
-fn is_port(name: &str, rest: &str) -> bool {
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if name.contains('@') {
-        return digits > 0 && !rest[digits..].starts_with('@');
+/// The colon at `colon` belongs to a clock time written as a word of its own.
+fn is_time(line: &str, colon: usize) -> bool {
+    let bytes = line.as_bytes();
+    let part = |b: &u8| b.is_ascii_digit() || b"TZ:.,+-".contains(b);
+    let back = bytes[..colon].iter().rev().take(TIME_WORD);
+    let start = colon - back.take_while(|b| part(b)).count();
+    let forward = bytes[colon..].iter().take(TIME_WORD);
+    let end = colon + forward.take_while(|b| part(b)).count();
+    if colon - start == TIME_WORD || end - colon == TIME_WORD {
+        return false;
     }
-    let ends = rest[digits..]
+    let opens = line[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '[' | '('));
+    let closes = line[end..]
         .chars()
         .next()
-        .is_none_or(|c| c.is_whitespace() || c == ',');
-    let host = name.contains('.')
-        || name == "localhost"
-        || !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
-    digits > 0 && ends && host
+        .is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | ']' | ')'));
+    if !opens || !closes {
+        return false;
+    }
+    // `[date[T]]h:mm[:ss[.fraction]][Z|+hh:mm]`
+    let mut word = line[start..end].trim_end_matches([':', ',', '.']);
+    let date = word.as_bytes();
+    if date.len() > 10 && date[4] == b'-' && date[7] == b'-' && date[10] == b'T' {
+        word = &word[11..];
+    }
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let (clock, zone) = match word.find(['Z', '+', '-']) {
+        Some(i) => word.split_at(i),
+        None => (word, ""),
+    };
+    let zone_ok =
+        zone.is_empty() || zone == "Z" || zone[1..].len() >= 4 && zone[1..].split(':').all(digits);
+    let fields: Vec<&str> = clock.split(':').collect();
+    zone_ok
+        && (2..=3).contains(&fields.len())
+        && (1..=2).contains(&fields[0].len())
+        && digits(fields[0])
+        && fields[1].len() == 2
+        && digits(fields[1])
+        && fields.get(2).is_none_or(|s| {
+            let (seconds, fraction) = s.split_once(['.', ',']).unwrap_or((s, "0"));
+            seconds.len() == 2 && digits(seconds) && digits(fraction)
+        })
 }
 
-/// The line with every userinfo replaced by the mask.
-pub(super) fn mask(line: &str) -> String {
+/// `name.js:12:5` and `name.py:12)`: a position in a source file.
+fn is_position(name: &str, rest: &str) -> bool {
+    const SOURCES: [&str; 9] = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "py", "rs", "go"];
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    // At the column colon, the name still ends in the line number.
+    let file = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let name = file.strip_suffix(':').unwrap_or(name);
+    let source = |kind: &&str| {
+        name.strip_suffix(kind)
+            .is_some_and(|stem| stem.ends_with('.'))
+    };
+    let line = digits(rest);
+    if line == 0 || !SOURCES.iter().any(source) {
+        return false;
+    }
+    let mut after = &rest[line..];
+    if let Some(column) = after.strip_prefix(':') {
+        after = &column[digits(column)..];
+    }
+    after
+        .chars()
+        .next()
+        .is_none_or(|c| c == ')' || c == ':' || c.is_whitespace())
+}
+
+/// The `host:port` that follows a mask this rule wrote, up to the colon at `colon`.
+fn after_mask(line: &str, colon: usize) -> bool {
+    let part = |b: &u8| b.is_ascii_alphanumeric() || b".-_[:]".contains(b);
+    let back = line.as_bytes()[..colon].iter().rev().take(HOST_NAME);
+    let host = &line[..colon - back.take_while(|b| part(b)).count()];
+    let port = &line[colon + 1..];
+    let digits = port.bytes().take_while(u8::is_ascii_digit).count();
+    host.ends_with('@')
+        && host[..host.len() - 1].ends_with(MASK)
+        && digits > 0
+        && !port[digits..].starts_with(|c: char| c.is_alphanumeric() || c == '@')
+}
+
+/// `{"key":"` or `,"key":"` at the colon: a JSON field, not `name:password`.
+fn is_json_key(line: &str, colon: usize) -> bool {
+    let Some(key) = line[..colon].strip_suffix('"') else {
+        return false;
+    };
+    let Some(open) = key.rfind('"') else {
+        return false;
+    };
+    key[..open].trim_end().ends_with(['{', ',']) && line[colon + 1..].starts_with('"')
+}
+
+/// The byte ranges of `line` that are a userinfo, in order and apart.
+pub(super) fn spans(line: &str) -> Vec<(usize, usize)> {
     let bytes = line.as_bytes();
-    let ats: Vec<At> = line
-        .match_indices('@')
-        .map(|(pos, _)| at_sign(line, pos))
-        .collect();
+    let ats: Vec<usize> = line.match_indices('@').map(|(pos, _)| pos).collect();
+    let mut found = Vec::new();
     if ats.is_empty() {
-        return line.into();
+        return found;
     }
-    // `ends[i]`: the index of the last usable `@` before index `i`, e-mails left out.
-    let mut ends = vec![None; ats.len() + 1];
-    for (i, at) in ats.iter().enumerate() {
-        ends[i + 1] = if at.never || at.email {
-            ends[i]
-        } else {
-            Some(i)
-        };
+    let named: Vec<bool> = ats.iter().map(|&pos| is_name_at(line, pos)).collect();
+    // The first `@` from index `i`, and the last before it, that end an address without a
+    // scheme. The tables keep the cost of a long line linear.
+    let mut next_plain = vec![None; ats.len() + 1];
+    let mut last_plain = vec![None; ats.len() + 1];
+    for i in (0..ats.len()).rev() {
+        next_plain[i] = if named[i] { next_plain[i + 1] } else { Some(i) };
     }
-    // The first `@` from index `i` that can end an address, with and without e-mails. Both
-    // tables keep the cost of a long line linear.
-    let mut next_end = vec![None; ats.len() + 1];
-    let mut next_any = vec![None; ats.len() + 1];
-    for (i, at) in ats.iter().enumerate().rev() {
-        next_any[i] = if at.never { next_any[i + 1] } else { Some(i) };
-        next_end[i] = if at.never || at.email {
-            next_end[i + 1]
-        } else {
-            Some(i)
-        };
+    for i in 0..ats.len() {
+        last_plain[i + 1] = if named[i] { last_plain[i] } else { Some(i) };
     }
     let spaces: Vec<usize> = line
         .char_indices()
         .filter(|(_, c)| c.is_whitespace())
         .map(|(i, _)| i)
         .collect();
-    // A further address in a list, and the field borders of JSON embedded in a log line.
-    let mut others = Vec::new();
-    let mut borders = Vec::new();
-    for (colon, _) in line.match_indices(':') {
-        if slashes(&bytes[colon + 1..]).is_some() {
-            if let Some(start) = after_scheme(bytes, colon) {
-                if line[..start]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_whitespace() || matches!(c, ',' | ';' | '|'))
-                {
-                    others.push(start);
-                }
-            }
-        }
-    }
-    if let Some(object) = line.find("{\"") {
-        for (i, _) in line[object..].match_indices('"') {
-            let i = object + i;
-            let next = &bytes[i + 1..];
-            if next.starts_with(b",\"") || next.starts_with(b":\"") {
-                borders.push(i);
-            }
-        }
-    }
-    let first_after = |list: &[usize], pos: usize| {
-        list.get(list.partition_point(|&p| p < pos))
+    let space_after = |pos: usize| {
+        spaces
+            .get(spaces.partition_point(|&p| p < pos))
             .copied()
             .unwrap_or(usize::MAX)
     };
 
-    let mut out = String::with_capacity(line.len());
-    let mut copied = 0;
+    // Only text after a mask can hold what `after_mask` looks for.
+    let first_mask = line.find(MASK).unwrap_or(usize::MAX);
+
     // Where the name before a colon begins: after the last character that separates words.
     let mut name = 0;
     // Nothing before this starts an address: it was masked, or is a host and port.
@@ -281,74 +311,137 @@ pub(super) fn mask(line: &str) -> String {
         if c != ':' || i < resume {
             continue;
         }
-        let scheme = slashes(&bytes[i + 1..]).filter(|_| after_scheme(bytes, i).is_some());
-        let (start, strict) = match scheme {
-            Some(length) => {
+        // A password is not empty: the first `@` that could end it. Cheap, so before all else.
+        let from = ats.partition_point(|&pos| pos <= i + 1);
+        let Some(&nearest) = ats.get(from) else {
+            break;
+        };
+        let space = space_after(i + 1);
+        let reach = space.max(i.saturating_add(SPACED_REACH));
+        // `scheme`: after `scheme://`. `bounded`: an `@` beyond a space is followed only so far.
+        let (start, scheme, bounded) = match slashes(&bytes[i + 1..]) {
+            Some(length) if after_scheme(bytes, i) => {
                 let start = i + 1 + length;
                 match authority(&line[start..]) {
-                    Authority::Host => {
-                        resume = start + host_port(&line[start..]);
+                    Authority::Host(skip) => {
+                        resume = start + skip;
                         continue;
                     }
-                    Authority::Unsure => (start, false),
-                    Authority::Userinfo => (start, true),
+                    Authority::Unsure => (start, true, true),
+                    Authority::Userinfo => (start, true, false),
                 }
             }
-            None => {
-                let next = line[i + 1..].chars().next();
-                let quoted_key = i > 0
-                    && matches!(bytes[i - 1], b'"' | b'\'')
-                    && matches!(next, Some('"' | '\''));
-                if next.is_none_or(char::is_whitespace)
-                    || quoted_key
-                    || is_posix_class(&line[..i], &line[i + 1..])
-                    || is_time_or_position(bytes, i)
-                    || is_port(&line[name.min(i)..i], &line[i + 1..])
-                    || matches!(&line[name.min(i)..i], "mailto" | "sip" | "xmpp")
+            _ => {
+                let word = &line[name.min(i)..i];
+                if nearest >= reach
+                    || line[i + 1..].chars().next().is_none_or(char::is_whitespace)
+                    || is_json_key(line, i)
+                    || is_time(line, i)
+                    || is_position(word, &line[i + 1..])
+                    || i > first_mask && after_mask(line, i)
                 {
                     continue;
                 }
-                (name.max(resume).min(i), false)
+                (name.max(resume).min(i), false, true)
             }
         };
-        // A password is not empty.
-        let from = ats.partition_point(|at| at.pos <= i + 1);
-        let border = first_after(&borders, i + 1);
-        let space = first_after(&spaces, i + 1);
-        let reach = if strict {
-            border
+        let first = if scheme {
+            (from < ats.len()).then_some(from)
         } else {
-            border.min(space.max(i.saturating_add(SPACED_REACH)))
+            next_plain[from]
         };
-        let first = next_any[from]
-            .filter(|&any: &usize| strict || !ats[any].email || ats[any].pos < space)
-            .or(next_end[from]);
-        let Some(first) = first.filter(|&first| ats[first].pos < reach) else {
+        let Some(first) = first else {
             continue;
         };
-        let limit = reach.min(first_after(&others, ats[first].pos));
-        let until = ats.partition_point(|at| at.pos < limit);
-        // The password goes on through every `@` without a space since the accepted one, and
-        // to the last `@` of the address that is not an e-mail.
+        if bounded && ats[first] >= reach {
+            continue;
+        }
+        // The last `@` within reach, and every further one with no space before it.
+        let until = ats.partition_point(|&pos| pos < reach);
+        let within = if scheme {
+            until.checked_sub(1)
+        } else {
+            last_plain[until]
+        };
         let mut last = first;
-        while last + 1 < until
-            && !ats[last + 1].never
-            && first_after(&spaces, ats[last].pos) > ats[last + 1].pos
+        while last + 1 < ats.len()
+            && (scheme || !named[last + 1])
+            && space_after(ats[last]) > ats[last + 1]
         {
             last += 1;
         }
-        if let Some(end) = ends[until] {
-            last = last.max(end);
-        }
-        let at = ats[last].pos;
-        if at <= start {
+        let end = ats[within.map_or(last, |w| w.max(last))];
+        if end <= start {
             continue;
         }
-        out.push_str(&line[copied..start]);
-        out.push_str(MASK);
-        copied = at;
-        resume = at;
+        found.push((start, end));
+        resume = end;
     }
-    out.push_str(&line[copied..]);
-    out
+    found
+}
+
+/// The userinfo of every URL authority as written. In a serialized JSON line an escape such as
+/// `\n` is two ordinary characters of the authority, which reading the decoded string misses.
+pub(super) fn authority_spans(line: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    for (colon, _) in line.match_indices("://") {
+        if !after_scheme(line.as_bytes(), colon) {
+            continue;
+        }
+        let start = colon + 3;
+        let rest = &line[start..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
+            .unwrap_or(rest.len());
+        if let Some(at) = rest[..end].rfind('@').filter(|&at| at > 0) {
+            found.push((start, start + at));
+        }
+    }
+    found
+}
+
+/// `spans` for the string literals of one serialized JSON line, so that no mask crosses the
+/// structure. The rule reads each string as written text, escapes undone.
+pub(super) fn json_spans(json: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut chars = json.char_indices();
+    while let Some((_, quote)) = chars.next() {
+        if quote != '"' {
+            continue;
+        }
+        let mut text = String::new();
+        // For every byte of `text`, where in `json` its character was written.
+        let mut written = Vec::new();
+        while let Some((at, c)) = chars.next() {
+            let c = match c {
+                '"' => {
+                    written.push(at);
+                    break;
+                }
+                '\\' => match chars.next() {
+                    Some((_, 'n')) => '\n',
+                    Some((_, 't')) => '\t',
+                    Some((_, 'r')) => '\r',
+                    Some((_, 'b')) => '\u{8}',
+                    Some((_, 'f')) => '\u{c}',
+                    Some((_, 'u')) => {
+                        let hex: String = chars.by_ref().take(4).map(|(_, c)| c).collect();
+                        u32::from_str_radix(&hex, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .unwrap_or('\u{fffd}')
+                    }
+                    Some((_, other)) => other,
+                    None => break,
+                },
+                c => c,
+            };
+            text.push(c);
+            written.resize(text.len(), at);
+        }
+        for (start, end) in spans(&text) {
+            found.push((written[start], written[end]));
+        }
+    }
+    found
 }

@@ -13,22 +13,14 @@ const AUTH_SCHEMES: [&str; 6] = ["bearer", "basic", "token", "digest", "negotiat
 fn redact_json(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(fields) => {
-            for (key, value) in fields.iter_mut() {
+            for (key, value) in fields {
                 if sensitive_key(key) {
                     *value = serde_json::Value::String(MASK.into());
                 } else {
                     redact_json(value);
                 }
             }
-            // A proxy map may use addresses as keys.
-            let keys: Vec<String> = fields.keys().filter(|k| k.contains('@')).cloned().collect();
-            for key in keys {
-                if let Some(value) = fields.remove(&key) {
-                    fields.insert(userinfo::mask(&key), value);
-                }
-            }
         }
-        serde_json::Value::String(text) => *text = userinfo::mask(text),
         serde_json::Value::Array(items) => {
             let mut mask_next = false;
             for item in items {
@@ -154,13 +146,16 @@ fn unclosed_value_end(bytes: &[u8], start: usize) -> usize {
 // - An unclosed quote ends its value at the first `,` `}` `]` `"`, so a secret containing a
 //   bare `,` is masked only up to it. Cost: partial leak of such a secret after the comma.
 
-/// Returns the redacted line, whether a block continuation follows, and the quote char of a
+/// Every line rule only says which bytes to hide, reading the line as it was written. The mask is
+/// put on their union, so no rule can take away what another one needs to see (D71).
+type Spans = Vec<(usize, usize)>;
+
+/// Returns what to hide, whether a block continuation follows, and the quote char of a
 /// shell-quoted value that is still open at end of line (D-style: the next line is masked up to
 /// that quote instead of wholesale, so text after the closing quote survives).
-fn replace_sensitive_values(line: &str) -> (String, bool, Option<u8>) {
+fn sensitive_values(line: &str) -> (Spans, bool, Option<u8>) {
     let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
-    let mut cursor = 0;
+    let mut spans = Spans::new();
     let mut i = 0;
     let mut continuation = false;
     let mut open_quote = None;
@@ -242,9 +237,7 @@ fn replace_sensitive_values(line: &str) -> (String, bool, Option<u8>) {
                     open_quote = Some(quote);
                 }
                 if close > sep && &line[sep..close] != MASK {
-                    out.push_str(&line[cursor..sep]);
-                    out.push_str(MASK);
-                    cursor = close;
+                    spans.push((sep, close));
                 } else if close == sep {
                     // Split forms `-H "Authorization:" "Basic S"` / `-H 'Authorization:'"Basic S"`:
                     // the quote closes right after the key, so the credential is the next quoted
@@ -258,9 +251,7 @@ fn replace_sensitive_values(line: &str) -> (String, bool, Option<u8>) {
                         let value_end =
                             quoted_end(bytes, value, bytes[next]).unwrap_or(bytes.len());
                         if value_end > value && &line[value..value_end] != MASK {
-                            out.push_str(&line[cursor..value]);
-                            out.push_str(MASK);
-                            cursor = value_end;
+                            spans.push((value, value_end));
                         }
                         i = value_end.max(i + 1);
                         continue;
@@ -278,9 +269,7 @@ fn replace_sensitive_values(line: &str) -> (String, bool, Option<u8>) {
             {
                 continuation = true;
             }
-            out.push_str(&line[cursor..sep]);
-            out.push_str(MASK);
-            cursor = bytes.len();
+            spans.push((sep, bytes.len()));
             break;
         }
         let (value_start, value_end, next) = if matches!(bytes[sep], b'"' | b'\'') {
@@ -322,22 +311,18 @@ fn replace_sensitive_values(line: &str) -> (String, bool, Option<u8>) {
             (sep, end, end)
         };
         if value_end > value_start && &line[value_start..value_end] != MASK {
-            out.push_str(&line[cursor..value_start]);
-            out.push_str(MASK);
-            cursor = value_end;
+            spans.push((value_start, value_end));
         }
         i = next.max(i + 1);
     }
-    out.push_str(&line[cursor..]);
-    (out, continuation, open_quote)
+    (spans, continuation, open_quote)
 }
 
-fn replace_bearer(line: &str) -> (String, bool) {
+fn bearer_values(line: &str) -> (Spans, bool) {
     let lower = line.to_ascii_lowercase();
     let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
+    let mut spans = Spans::new();
     let mut cursor = 0;
-    let mut copied = 0;
     let mut continuation = false;
     while cursor < line.len() {
         let Some(offset) = lower[cursor..].find("bearer") else {
@@ -368,14 +353,12 @@ fn replace_bearer(line: &str) -> (String, bool) {
             stop += 1;
         }
         if &line[value..stop] != MASK {
-            out.push_str(&line[copied..value]);
-            out.push_str(MASK);
-            copied = stop;
+            spans.push((value, stop));
         }
-        cursor = stop.max(end);
+        // Every `bearer` counts, also one that reads as the credential of the one before it.
+        cursor = end;
     }
-    out.push_str(&line[copied..]);
-    (out, continuation)
+    (spans, continuation)
 }
 
 fn standalone_token(token: &str) -> bool {
@@ -419,10 +402,9 @@ fn standalone_token(token: &str) -> bool {
         })
 }
 
-fn replace_standalone_tokens(line: &str) -> String {
+fn standalone_tokens(line: &str) -> Spans {
     let bytes = line.as_bytes();
-    let mut out = String::new();
-    let mut cursor = 0;
+    let mut spans = Spans::new();
     let mut i = 0;
     while i < bytes.len() {
         if !is_word_char(bytes[i]) || i > 0 && is_word_char(bytes[i - 1]) {
@@ -434,12 +416,27 @@ fn replace_standalone_tokens(line: &str) -> String {
             i += 1;
         }
         if standalone_token(&line[start..i]) {
-            out.push_str(&line[cursor..start]);
-            out.push_str(MASK);
-            cursor = i;
+            spans.push((start, i));
         }
     }
-    out.push_str(&line[cursor..]);
+    spans
+}
+
+/// The line with the union of `spans` masked; ranges that touch get one mask.
+fn masked(line: &str, mut spans: Spans) -> String {
+    spans.sort_unstable();
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    let mut spans = spans.into_iter().peekable();
+    while let Some((start, mut end)) = spans.next() {
+        while let Some((_, further)) = spans.next_if(|next| next.0 <= end) {
+            end = end.max(further);
+        }
+        out.push_str(&line[copied..start]);
+        out.push_str(MASK);
+        copied = end;
+    }
+    out.push_str(&line[copied..]);
     out
 }
 
@@ -515,10 +512,13 @@ pub fn redact_text(text: &str, home: Option<&Path>) -> String {
         }
         // A shell-quoted header value left open by the previous line: mask up to the closing
         // quote. Lasts one line only, so a stray apostrophe cannot swallow the rest of the file.
+        let original = bare;
         let carried;
+        let mut carried_to = 0;
         let bare = match carry.filter(|_| !bare.trim().is_empty()) {
             Some(quote) => match quoted_end(bare.as_bytes(), 0, quote) {
                 Some(close) => {
+                    carried_to = close;
                     carried = format!("{MASK}{}", &bare[close..]);
                     carried.as_str()
                 }
@@ -554,20 +554,35 @@ pub fn redact_text(text: &str, home: Option<&Path>) -> String {
         } else {
             None
         };
-        // Addresses first: a later rule may remove the `@` and keep the start of a password.
-        // A JSON line was done value by value above, so no mask can cross its structure.
         let source = json.as_deref().unwrap_or(bare);
-        let masked = match json {
-            Some(_) => source.to_string(),
-            None => userinfo::mask(source),
-        };
-        let (redacted, key_continuation, pending_quote) = replace_sensitive_values(&masked);
+        let (mut spans, key_continuation, pending_quote) = sensitive_values(source);
         open_quote = pending_quote;
-        let (redacted, bearer_continuation) = replace_bearer(&redacted);
+        let (bearer, bearer_continuation) = bearer_values(source);
         if key_continuation || bearer_continuation {
             block_indent = Some(indent);
         }
-        result.push_str(&replace_standalone_tokens(&redacted));
+        spans.extend(bearer);
+        spans.extend(standalone_tokens(source));
+        let out = if json.is_some() {
+            spans.extend(userinfo::json_spans(source));
+            spans.extend(userinfo::authority_spans(source));
+            masked(source, spans)
+        } else if carried_to > 0 {
+            // Addresses are read from the line as it was written, the carried quote included.
+            let shift = |at: usize| at.saturating_sub(MASK.len()) + carried_to;
+            let mut spans: Spans = spans
+                .into_iter()
+                .filter(|&(_, end)| end > MASK.len())
+                .map(|(start, end)| (shift(start), shift(end)))
+                .collect();
+            spans.push((0, carried_to));
+            spans.extend(userinfo::spans(original));
+            masked(original, spans)
+        } else {
+            spans.extend(userinfo::spans(source));
+            masked(source, spans)
+        };
+        result.push_str(&out);
         if line.ends_with('\n') {
             result.push('\n');
         }
@@ -582,6 +597,11 @@ pub fn redact_text(text: &str, home: Option<&Path>) -> String {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn test_ranges_of_several_rules_get_one_mask() {
+        assert_eq!(masked("abcdefg", vec![(3, 5), (1, 3)]), "a[REDACTED]fg");
+    }
 
     #[test]
     fn test_new_secret_shapes() {

@@ -8,6 +8,7 @@ Run: python3 -m unittest discover -s scripts/support -p 'test_*.py'
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -345,17 +346,23 @@ class UserinfoLeakTests(unittest.TestCase):
             self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [], line)
         self.assertEqual(list(userinfo_leaks.leaking_lines("token:[REDACTED] Zq2@h")), [1])
 
-    def test_every_password_shape_is_found(self):
-        shapes = ["Zq1xxZq2", "Zq1 Zq2", 'Zq1"Zq2', 'Zq1\\"Zq2', "Zq1'Zq2", "Zq1@Zq2", "Zq1/Zq2",
-                  "Zq1://Zq2", "Zq1?Zq2", "Zq1#Zq2", "Zq1: Zq2", "Zq1%40Zq2", "Zq1\u00a0\ud55c\u3000Zq2",
-                  "90210/Zq1Zq2"]
-        for password in shapes:
-            for scheme in ("http://", "socks5://", ""):
-                for user in ("alice", ""):
-                    address = f"{scheme}{user}:{password}@proxy.corp:3128"
-                    for line in (f"via {address} failed", json.dumps({"proxy": address}),
-                                 f"  proxy: {address}", f"curl -x '{address}' x"):
-                        self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [1], line)
+    def test_every_shape_of_the_shared_matrix_is_found(self):
+        m = self.cases["matrix"]
+        missed = []
+        for password, scheme, user, host, port in itertools.product(
+                m["passwords"], m["schemes"], m["users"], m["hosts"], m["ports"]):
+            address = f"{scheme}{user}:{password}@{host}{port}"
+            for line in (f"connect {address} refused", json.dumps({"proxy": address})):
+                if list(userinfo_leaks.leaking_lines(line)) != [1]:
+                    missed.append(line)
+        self.assertEqual(missed[:8], [], f"{len(missed)} not found")
+
+    def test_glued_keys_are_found(self):
+        # Addresses only: `key=value` has no `name:password` form for this verifier to see.
+        m = self.cases["matrix"]
+        for key, value in itertools.product(m["glued_keys"], m["glued_values"]):
+            line = f"{key}:{value}"
+            self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [1], line)
 
     def test_a_bundle_with_a_password_fails_without_repeating_it(self):
         with tempfile.TemporaryDirectory() as root:
