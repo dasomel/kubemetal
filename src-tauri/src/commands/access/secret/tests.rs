@@ -246,29 +246,39 @@ async fn the_line_that_says_what_happened_is_classified_and_kept() {
     }
 }
 
-/// Every part of a password is gone, however it is written, and the failure stays readable.
+/// Every part of a password is gone, however it is written and whatever surrounds it, and the
+/// failure stays readable.
 #[test]
 fn no_part_of_a_password_is_shown() {
     let separators = [
-        " ", "\"", "\\\"", "@", "/", "://", "%40", "?", "#", "'", ": ",
+        " ", "\"", "\\\"", "@", "/", "://", "%40", "?", "#", "'", ": ", "\u{a0}", "\u{3000}",
+        "한글",
+    ];
+    // What stands right before and after the URL.
+    let around = [
+        (" ", " "),
+        ("\u{a0}", "\u{a0}refused"),
+        ("\u{3000}", "\u{3000}refused"),
+        (" 프록시\u{3000}", " 거부"),
+        (" 접속\u{a0}\"", "\" 실패"),
     ];
     for separator in separators {
         for scheme in ["http://", ""] {
             for times in [1, 2] {
-                let url = format!("{scheme}alice:Zq1{separator}Zq2@proxy.corp:3128");
-                let urls = vec![url; times].join(" then ");
-                let stderr =
-                    format!("Unable to connect to the server: proxyconnect {urls} refused");
-                let (code, detail) = failure(&stderr);
-                assert_eq!(code, "unreachable", "{stderr}");
-                for part in ["Zq1", "Zq2", "alice"] {
-                    assert!(!detail.contains(part), "{stderr} -> {detail}");
+                for (before, after) in around {
+                    let url = format!("{scheme}alice:Zq1{separator}Zq2@proxy.corp:3128");
+                    let urls = vec![url; times].join(" then ");
+                    let start = format!("Unable to connect to the server: proxyconnect{before}");
+                    let stderr = format!("{start}{urls}{after}.");
+                    let (code, detail) = failure(&stderr);
+                    assert_eq!(code, "unreachable", "{stderr}");
+                    for part in ["Zq1", "Zq2", "alice"] {
+                        assert!(!detail.contains(part), "{stderr} -> {detail}");
+                    }
+                    assert!(detail.starts_with(&start), "{stderr} -> {detail}");
+                    let end = format!("@proxy.corp:3128{after}.");
+                    assert!(detail.ends_with(&end), "{stderr} -> {detail}");
                 }
-                assert!(
-                    detail.starts_with("Unable to connect to the server: proxyconnect "),
-                    "{detail}"
-                );
-                assert!(detail.ends_with("@proxy.corp:3128 refused"), "{detail}");
             }
         }
     }
@@ -283,6 +293,38 @@ fn no_part_of_a_password_is_shown() {
             !detail.contains("Zq1") && !detail.contains("Zq2"),
             "{detail}"
         );
+    }
+}
+
+/// Arbitrary mixes of what the masking looks for and of multi-byte text: it never panics, and
+/// a password between `name:` and `@` never comes out.
+#[test]
+fn mixed_input_neither_panics_nor_leaks() {
+    const PIECES: [&str; 16] = [
+        "\u{a0}", "\u{3000}", ":", "@", "\"", "://", "한", "é", "🙂", " ", "\\", "/", "'", "%",
+        "=", "a",
+    ];
+    // A fixed linear congruential generator: the same inputs on every run.
+    let mut seed: u64 = 400;
+    let mut next = |below: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 33) as usize % below
+    };
+    let mut mix = || {
+        (0..next(9))
+            .map(|_| PIECES[next(PIECES.len())])
+            .collect::<String>()
+    };
+    for round in 0..20_000 {
+        let scheme = if round % 2 == 0 { "http://" } else { "" };
+        let line = format!("error: {}{scheme}alice:Zq1{}Zq2@{}", mix(), mix(), mix());
+        let detail = failure(&line).1;
+        assert!(
+            !detail.contains("Zq1") && !detail.contains("Zq2"),
+            "{line:?} -> {detail:?}"
+        );
+        // Nothing in particular is expected of these but that they come back.
+        failure(&format!("{}{}{}", mix(), mix(), mix()));
     }
 }
 

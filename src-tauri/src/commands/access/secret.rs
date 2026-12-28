@@ -192,9 +192,11 @@ fn without_userinfo(line: &str) -> String {
         first + 3
     } else {
         // Without a scheme the name before the colon goes too.
+        // The matched space may be several bytes (U+00A0, U+3000).
         head[..first]
-            .rfind(|c: char| c.is_whitespace() || c == '"')
-            .map_or(0, |i| i + 1)
+            .char_indices()
+            .rfind(|(_, c)| c.is_whitespace() || *c == '"')
+            .map_or(0, |(i, c)| i + c.len_utf8())
     };
     format!("{}[REDACTED]{}", &line[..start], &line[at..])
 }
