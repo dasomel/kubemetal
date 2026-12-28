@@ -231,6 +231,8 @@ pub fn run() {
                 // #387: port-forwards are the app's own; left running they pass after a
                 // restart as the next target's.
                 app.state::<PortForwardState>().end_all();
+                // #412: the limit of a kubectl the app waits for dies with the app.
+                services::bounded::end_all();
                 app.state::<services::cumetal::setup::CumetalSetupState>()
                     .kill_active_group();
             }
