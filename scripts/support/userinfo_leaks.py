@@ -17,8 +17,8 @@ TIME_CHARS = "0123456789TZ:.,+-"
 TIME_WORD, HOST_NAME = 48, 260  # as in the writer
 TIME = re.compile(r"(?:.{4}-.{2}-.{2}T)?[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?"
                   r"(?:Z|[+-](?=[0-9:]{4})[0-9]+(?::[0-9]+)*)?")
-ENCODED = [(re.compile(sign, re.IGNORECASE | re.ASCII), at_sign)
-           for sign, at_sign in (("%3a%2f%2f", "%40"), ("%253a%252f%252f", "%2540"))]
+# The colon encoded once or twice, each slash raw or encoded at either depth.
+ENCODED_SCHEME = re.compile("%(?:25)?3a(?:/|%(?:25)?2f){2}", re.IGNORECASE | re.ASCII)
 # A value and what ends it. Python's extra spaces (NOT_SPACE) do not end one for the writer.
 ENCODED_VALUE = re.compile(r"""(?:[^\s"&#<]|[\x1c-\x1f])+""")
 SOURCES = ("js", "jsx", "mjs", "cjs", "ts", "tsx", "py", "rs", "go")
@@ -169,18 +169,17 @@ def _is_json_key(line, colon):
 
 
 def _encoded_spans(line):
-    """The userinfo of a percent-encoded URL, encoded once or twice, up to the last "@" before
-    the value ends."""
+    """The userinfo of a percent-encoded URL, from the "//" to the last encoded "@" before the
+    value ends."""
     if "%40" not in line and "%2540" not in line:
         return []
     found = []
     for value in ENCODED_VALUE.finditer(line):
-        for scheme, at_sign in ENCODED:
-            marker = scheme.search(line, value.start(), value.end())
-            if marker:
-                at = line.rfind(at_sign, marker.end(), value.end())
-                if at > marker.end():
-                    found.append((marker.end(), at))
+        marker = ENCODED_SCHEME.search(line, value.start(), value.end())
+        if marker:
+            at = max(line.rfind(sign, marker.end(), value.end()) for sign in ("%40", "%2540"))
+            if at > marker.end():
+                found.append((marker.end(), at))
     return found
 
 

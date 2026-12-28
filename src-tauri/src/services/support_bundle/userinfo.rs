@@ -33,9 +33,11 @@
 //!   - `@` more than [`SPACED_REACH`] bytes from the colon and beyond a space: a longer
 //!     password with a space in it.
 //! - `[REDACTED]@host:port` is not a `name:value`: only text this rule already masked.
-//! - a percent-encoded URL (`http%3A%2F%2Fu%3Apw%40host`, encoded once or twice) is seen only
-//!   with its encoded `://`: a userinfo encoded without a scheme, or three times, is not, nor one
-//!   whose encoder left a space, `"`, `&`, `#` or `<` raw;
+//! - a percent-encoded URL (`http%3A%2F%2Fu%3Apw%40host`, `http%3A//…`, encoded once or twice)
+//!   is seen only with its encoded `:` and two slashes. Not seen: a userinfo encoded without a
+//!   scheme; three or more encodings; a value whose `%40` is encoded further than the `:` and
+//!   slashes allow for; one whose encoder left a space, `"`, `&`, `#` or `<` raw (that ends the
+//!   value); base64 or any other encoding;
 //! - not seen at all: `token@host` (no colon, no scheme); a raw line break in a password; the
 //!   `\u002f` and `\u0040` escapes in a JSON fragment that is not a whole JSON line.
 //!
@@ -110,27 +112,40 @@ fn is_name_at(line: &str, pos: usize) -> bool {
     digest || scope || version
 }
 
+/// Length of an encoded `://` at the start of `rest`: the colon encoded once or twice, each
+/// slash raw (Python's `quote` leaves it) or encoded at either depth.
+fn encoded_marker(rest: &str) -> Option<usize> {
+    let one = |at: usize, forms: &[&str]| {
+        let form = forms.iter().find(|form| rest[at..].starts_with(*form))?;
+        Some(at + form.len())
+    };
+    let slashes = ["/", "%2f", "%252f"];
+    one(one(one(0, &["%3a", "%253a"])?, &slashes)?, &slashes)
+}
+
 /// The userinfo of a percent-encoded URL (`http%3A%2F%2Fu%3Apw%40host`), as a query parameter
-/// carries it, encoded once or twice: from the `//` to the last `@` before the value ends. No
-/// common encoder leaves what ends a value here raw; `encodeURIComponent` does leave `'`.
+/// carries it: from the `//` to the last encoded `@` before the value ends. No common encoder
+/// leaves what ends a value here raw; `encodeURIComponent` does leave `'`.
 fn encoded_spans(line: &str, found: &mut Vec<(usize, usize)>) {
     if !line.contains("%40") && !line.contains("%2540") {
         return;
     }
     let lower = line.to_ascii_lowercase();
     let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '&' | '#' | '<');
-    for (scheme, at_sign) in [("%3a%2f%2f", "%40"), ("%253a%252f%252f", "%2540")] {
-        let mut from = 0;
-        // One span per value: the first marker's covers those of any later one.
-        for value in lower.split_inclusive(ends) {
-            if let Some(marker) = value.find(scheme) {
-                let start = marker + scheme.len();
-                if let Some(at) = value[start..].rfind(at_sign).filter(|&at| at > 0) {
-                    found.push((from + start, from + start + at));
-                }
+    let mut from = 0;
+    // One span per value: the first marker's covers those of any later one.
+    for value in lower.split_inclusive(ends) {
+        let start = value
+            .match_indices('%')
+            .find_map(|(at, _)| Some(at + encoded_marker(&value[at..])?));
+        if let Some(start) = start {
+            let rest = &value[start..];
+            let at = rest.rfind("%40").max(rest.rfind("%2540"));
+            if let Some(at) = at.filter(|&at| at > 0) {
+                found.push((from + start, from + start + at));
             }
-            from += value.len();
         }
+        from += value.len();
     }
 }
 

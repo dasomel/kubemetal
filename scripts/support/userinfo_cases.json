@@ -33,6 +33,9 @@
     "user   123  0.0  python3 -m mlx_lm.server --host 127.0.0.1 --port 8080 git@github.com:org/repo"
   ],
   "mask": [
+    ["to=http%253A%2F%2Fu%253AZq1%2540h", "to=http%253A%2F%2F[REDACTED]%2540h"],
+    ["to=http%253A//u%253AZq1%2540h", "to=http%253A//[REDACTED]%2540h"],
+    ["to=http%3A//u%3AZq1%40h", "to=http%3A//[REDACTED]%40h"],
     ["q=http%253A%252F%252Fu%253AZq1'Zq2%2540h&n=1", "q=http%253A%252F%252F[REDACTED]%2540h&n=1"],
     ["q=http%3A%2F%2Fu%3AZq1+Zq2%40h&n=1", "q=http%3A%2F%2F[REDACTED]%40h&n=1"],
     ["to=http%3a%2f%2fu%3aZq1!*()~-_.Zq2%40h x", "to=http%3a%2f%2f[REDACTED]%40h x"],

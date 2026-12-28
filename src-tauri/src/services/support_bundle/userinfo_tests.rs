@@ -227,6 +227,62 @@ fn what_was_hidden_before_stays_hidden() {
     }
 }
 
+/// What an encoder leaves as written, and whether it writes a space as `+`:
+/// `encodeURIComponent`, Python `quote` (default `safe`), `quote_plus`, Go `QueryEscape`.
+const ENCODERS: [(&str, &str, bool); 4] = [
+    ("encodeURIComponent", "-_.!~*'()", false),
+    ("quote", "-_.~/", false),
+    ("quote_plus", "-_.~", true),
+    ("QueryEscape", "-_.~", true),
+];
+
+fn encode(text: &str, safe: &str, plus: bool) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b' ' if plus => "+".into(),
+            _ if b.is_ascii_alphanumeric() || safe.contains(b as char) => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Addresses as a query parameter carries them, encoded once and twice.
+#[test]
+fn encoded_addresses_leak_nothing() {
+    let matrix = cases().matrix;
+    let mut leaks = Vec::new();
+    let mut cells = 0;
+    for password in &matrix.passwords {
+        for scheme in matrix.schemes.iter().filter(|s| !s.is_empty()) {
+            for user in &matrix.users {
+                for host in &matrix.hosts {
+                    let address = format!("{scheme}{user}:{password}@{host}:3128/x");
+                    for (first, safe, plus) in ENCODERS {
+                        let once = encode(&address, safe, plus);
+                        let mut values = vec![(first.to_string(), once.clone())];
+                        for (second, safe, plus) in ENCODERS {
+                            values.push((format!("{first} {second}"), encode(&once, safe, plus)));
+                        }
+                        for (how, value) in values {
+                            cells += 1;
+                            let out = redact_text(&format!("GET /cb?to={value}&n=1"), None);
+                            if out.contains("Zq1") || out.contains("Zq2") {
+                                leaks.push(format!("{how}: {value} -> {out}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "{} of {cells} cells leak, e.g. {:#?}",
+        leaks.len(),
+        &leaks[..leaks.len().min(6)]
+    );
+}
+
 /// Only a password with a space is bounded: a long token as a password is not.
 #[test]
 fn a_long_password_without_a_space_is_masked() {

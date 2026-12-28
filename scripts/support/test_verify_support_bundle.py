@@ -16,6 +16,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import userinfo_leaks  # noqa: E402
@@ -375,6 +376,23 @@ class UserinfoLeakTests(unittest.TestCase):
                 if list(userinfo_leaks.leaking_lines(line)) != [1]:
                     missed.append(line)
         self.assertEqual(missed[:8], [], f"{len(missed)} not found")
+
+    def test_encoded_addresses_are_found(self):
+        # encodeURIComponent, quote with its default safe, quote_plus (QueryEscape is the same).
+        encoders = [lambda t: urllib.parse.quote(t, safe="!*'()"), urllib.parse.quote,
+                    urllib.parse.quote_plus]
+        m = self.cases["matrix"]
+        missed = []
+        for password, scheme, user, host in itertools.product(
+                m["passwords"], filter(None, m["schemes"]), m["users"], m["hosts"]):
+            address = f"{scheme}{user}:{password}@{host}:3128/x"
+            for first in encoders:
+                once = first(address)
+                for value in [once, *(second(once) for second in encoders)]:
+                    line = f"GET /cb?to={value}&n=1"
+                    if re.search("Zq[12]", masked(line)) or not list(userinfo_leaks.leaking_lines(line)):
+                        missed.append(line)
+        self.assertEqual(missed[:6], [], f"{len(missed)} not found")
 
     def test_glued_keys_are_found(self):
         # Addresses only: `key=value` has no `name:password` form for this verifier to see.
