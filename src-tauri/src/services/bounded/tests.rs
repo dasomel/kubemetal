@@ -185,7 +185,7 @@ fn a_cut_write_reports_what_was_said_without_secrets_and_a_read_does_not() {
         assert!(!reported.contains("Zq1"), "{reported}");
         assert_eq!(
             (&body["target"], &body["seconds"], &body["check"]),
-            (&"c/ns".into(), &600.into(), &"kubectl get x".into())
+            (&"c/ns".into(), &900.into(), &"kubectl get x".into())
         );
     }
     for op in [Op::Read, Op::Contexts, Op::Probe] {
@@ -194,7 +194,7 @@ fn a_cut_write_reports_what_was_said_without_secrets_and_a_read_does_not() {
     }
 }
 
-/// Each limit leaves what kubectl itself bounds the time to report it.
+/// Each limit is above one request as long as kubectl allows it.
 #[test]
 fn the_limits_are_above_the_timeouts_inside_them() {
     let secs = Duration::from_secs;
@@ -204,34 +204,137 @@ fn the_limits_are_above_the_timeouts_inside_them() {
     assert!(PROBE_LIMIT > secs(60 + 120 + 10));
 }
 
-/// The code of a Rust file that is not test code, without comments.
-fn code(path: &std::path::Path) -> String {
-    let text = std::fs::read_to_string(path).unwrap();
-    let end = text
-        .find("#[cfg(test)]\nmod ")
-        .into_iter()
-        .chain(text.find("#[cfg(test)]\npub(crate) mod "))
-        .min()
-        .unwrap_or(text.len());
-    text[..end]
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Pasted into a shell, each argument is the one that was asked about, whatever is in it.
+#[test]
+fn a_check_command_quotes_every_argument_for_a_shell() {
+    let names = [
+        "prod (eu)",
+        "it's",
+        "$(x)",
+        "`y`",
+        "a;b|c&d",
+        "",
+        "$'",
+        "gke_p_eu-1.c@d:e/f",
+    ];
+    let command = check_command(&names);
+    let arguments = command.strip_prefix("kubectl ").unwrap();
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("printf '%s\\n' {arguments}")])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        names.map(|n| format!("{n}\n")).concat(),
+        "{command}"
+    );
+    assert_eq!(
+        check_command(&["--context", "colima-kubemetal", "get", "deploy,svc"]),
+        "kubectl --context colima-kubemetal get deploy,svc"
+    );
 }
 
-fn rust_files(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
+/// The code of a Rust file that is not test code, without comments.
+fn code(text: &str) -> String {
+    let mut kept = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line == "#[cfg(test)]" {
+            if let Some(item) =
+                lines.next_if(|next| next.trim_start_matches("pub(crate) ").starts_with("mod "))
+            {
+                // A module body ends at the first brace in the first column (rustfmt).
+                if item.ends_with('{') {
+                    lines.by_ref().find(|line| *line == "}");
+                }
+                continue;
+            }
+        }
+        if !line.trim_start().starts_with("//") {
+            kept.push(line);
+        }
+    }
+    kept.join("\n")
+}
+
+#[test]
+fn code_after_a_test_module_is_still_read() {
+    let text = "a\n#[cfg(test)]\nmod t {\n    b\n}\nc\n#[cfg(test)]\npub(crate) mod u;\nd";
+    assert_eq!(code(text), "a\nc\nd");
+}
+
+/// The lines of a shell script that run `kubectl`: where a command can start.
+fn kubectl_runs(script: &str) -> Vec<&str> {
+    script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter(|line| {
+            ["|", "&", ";", "$(", "`", "{ ", "("]
+                .iter()
+                .fold(vec![*line], |parts, at| {
+                    parts.iter().flat_map(|part| part.split(at)).collect()
+                })
+                .into_iter()
+                .any(|part| {
+                    let command = part.split_whitespace().find(|word| {
+                        let keyword = ["if", "then", "else", "elif", "!", "while", "do", "exec"];
+                        !keyword.contains(word) && !word.contains('=')
+                    });
+                    command == Some("kubectl")
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn a_kubectl_run_is_found_wherever_a_command_starts() {
+    for run in [
+        "kubectl get x",
+        "if ! kubectl apply -f a; then",
+        "a | kubectl apply -f -",
+        "  | kubectl --context c apply -f -",
+        "a && kubectl get x",
+        "x=\"$(kubectl get x)\"",
+        "k() { kubectl \"$@\"; }",
+        "KUBECONFIG=a kubectl get x",
+    ] {
+        assert_eq!(kubectl_runs(run), [run.trim()]);
+    }
+    for other in ["# kubectl get x", "command -v kubectl", "echo use kubectl"] {
+        assert!(kubectl_runs(other).is_empty(), "{other}");
+    }
+}
+
+fn files(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         if path.is_dir() {
-            if name != "tests" {
-                rust_files(&path, found);
+            if name != "tests" && name != "__pycache__" {
+                files(&path, found);
             }
-        } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+        } else if !name.ends_with("tests.rs") && !name.starts_with("test_") {
             found.push(path);
         }
     }
+}
+
+/// `(file, count)` for every file under `dir` where `count` is not zero.
+fn counted(dir: &std::path::Path, count: impl Fn(&str, &str) -> usize) -> Vec<(String, usize)> {
+    let mut all = Vec::new();
+    files(dir, &mut all);
+    let mut found: Vec<(String, usize)> = all
+        .iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(path).ok()?;
+            let name = path.strip_prefix(dir).unwrap().display().to_string();
+            let times = count(&name, &text);
+            (times > 0).then_some((name, times))
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 /// A new way to reach `kubectl` fails here: use [`Kubectl`], or list it with its reason.
@@ -239,11 +342,6 @@ fn rust_files(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
 fn kubectl_is_named_only_where_listed() {
     // (file, times `"kubectl"` appears, reason)
     const RUST: [(&str, usize, &str); 4] = [
-        (
-            "services/bounded.rs",
-            1,
-            "Kubectl::find: the bounded runner",
-        ),
         (
             "commands/port_forward.rs",
             1,
@@ -259,51 +357,85 @@ fn kubectl_is_named_only_where_listed() {
             1,
             "a process name, not run",
         ),
+        (
+            "services/bounded.rs",
+            2,
+            "Kubectl::find, and the command shown to the user",
+        ),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
-    let mut found: Vec<(String, usize)> = files
-        .iter()
-        .filter_map(|path| {
-            let times = code(path).matches("\"kubectl\"").count();
-            let name = path.strip_prefix(&src).unwrap().display().to_string();
-            (times > 0).then_some((name, times))
-        })
-        .collect();
-    found.sort();
-    let mut listed: Vec<(String, usize)> = RUST
-        .iter()
-        .map(|(file, times, _)| (file.to_string(), *times))
-        .collect();
-    listed.sort();
+    let found = counted(&src, |name, text| {
+        let rust = name.ends_with(".rs");
+        if rust {
+            code(text).matches("\"kubectl\"").count()
+        } else {
+            0
+        }
+    });
+    let listed: Vec<_> = RUST.iter().map(|(f, n, _)| (f.to_string(), *n)).collect();
     assert_eq!(found, listed);
 }
 
-/// The scripts the app runs and waits for: each `kubectl` run in them is listed.
+/// Every script and host program in the repository that runs `kubectl` is listed.
 #[test]
-fn scripts_the_app_waits_for_run_only_the_listed_kubectl() {
-    const RUNS: [(&str, &[&str]); 3] = [
-        // Local files only: no cluster, no kubeconfig login.
-        ("k8s/render.sh", &["kubectl kustomize \"$OVERLAY\""]),
-        // The app's own VM (certificate login); an unanswered request is bounded.
+fn scripts_run_only_the_listed_kubectl() {
+    // (file, lines that run kubectl or name it as a program, reason). The app runs and waits
+    // for render.sh and the air-gap download and install; the download runs none itself.
+    const SCRIPTS: [(&str, usize, &str); 11] = [
         (
             "airgap/install_from_airgap.sh",
-            &["if ! kubectl --context \"$KUBE_CONTEXT\" --request-timeout=120s apply -f \"$STACK_MANIFEST\"; then"],
+            1,
+            "apply to the app's own VM (certificate login), requests bounded",
         ),
-        ("airgap/download_airgap_bundle.sh", &[]),
+        (
+            "airgap/verify_offline_images.sh",
+            2,
+            "make verify-airgap only",
+        ),
+        (
+            "ci/check_manifests.py",
+            2,
+            "CI: a stand-in and local kustomize",
+        ),
+        ("e2e/03_kagent_fault_injection.py", 1, "make test-e2e only"),
+        ("e2e/04_coding_agent_patch.py", 1, "make test-e2e only"),
+        (
+            "k8s/remote-reader/setup-remote-reader.sh",
+            14,
+            "run by hand",
+        ),
+        (
+            "k8s/remote-reader/teardown-remote-reader.sh",
+            9,
+            "run by hand",
+        ),
+        (
+            "k8s/render.sh",
+            1,
+            "kustomize of local files: no cluster, no login",
+        ),
+        ("k8s/repair-k3s-cred-port.sh", 1, "make cluster-repair only"),
+        ("k8s/simulated-gpu.sh", 2, "make only"),
+        ("rag/rag_host.py", 1, "a search keyword, not run"),
     ];
     let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts");
-    for (script, listed) in RUNS {
-        let text = std::fs::read_to_string(scripts.join(script)).unwrap();
-        let found: Vec<&str> = text
-            .lines()
-            .map(str::trim)
-            .filter(|line| {
-                let line = line.strip_prefix("if ! ").unwrap_or(line);
-                line.starts_with("kubectl ") || line.contains("$(kubectl ")
-            })
-            .collect();
-        assert_eq!(found, listed, "{script}");
-    }
+    let found = counted(&scripts, |name, text| {
+        if name.ends_with(".sh") {
+            kubectl_runs(text).len()
+        } else if name.ends_with(".py") {
+            text.matches("\"kubectl\"").count()
+        } else {
+            0
+        }
+    });
+    let listed: Vec<_> = SCRIPTS
+        .iter()
+        .map(|(f, n, _)| (f.to_string(), *n))
+        .collect();
+    assert_eq!(found, listed);
+    // The one that changes a cluster while the app waits bounds its requests.
+    let install = std::fs::read_to_string(scripts.join("airgap/install_from_airgap.sh")).unwrap();
+    assert!(kubectl_runs(&install)
+        .iter()
+        .all(|line| line.contains("--request-timeout=120s")));
 }

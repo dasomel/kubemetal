@@ -23,6 +23,10 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
 
   const isRunning = status?.is_running ?? false;
   const k8sActive = status?.kubernetes_active ?? false;
+  // D63: a status that was not read is not "stopped".
+  const statusUnread = !!status?.status_probe_error;
+  const vmDot = statusUnread ? 'bg-inkFaint' : isRunning ? 'bg-success' : 'bg-danger';
+  const vmText = statusUnread ? t('cluster.unknown') : isRunning ? t('cluster.running') : t('cluster.stopped');
 
   const handleStop = async () => {
     setConfirmingStop(true);
@@ -44,8 +48,8 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
           <Server className="w-4 h-4 text-primary shrink-0" />
           <span className="text-bodyStrong text-ink truncate">{t('cluster.title')}</span>
           <span className="flex items-center gap-1.5 text-caption text-inkMuted shrink-0">
-            <span className={`w-2 h-2 rounded-full ${isRunning ? 'bg-success' : 'bg-danger'}`} />
-            <span>{isRunning ? t('cluster.running') : t('cluster.stopped')}</span>
+            <span className={`w-2 h-2 rounded-full ${vmDot}`} />
+            <span>{vmText}</span>
           </span>
           <span className="flex items-center gap-1.5 text-caption text-inkFaint shrink-0">
             <span className={`w-1.5 h-1.5 rounded-full ${k8sActive ? 'bg-success' : 'bg-inkFaint'}`} />
@@ -76,10 +80,8 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
           </h2>
 
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
-            <span
-              className={`w-2 h-2 rounded-full ${isRunning ? 'bg-success' : 'bg-danger'}`}
-            />
-            <span>{isRunning ? t('cluster.running') : t('cluster.stopped')}</span>
+            <span className={`w-2 h-2 rounded-full ${vmDot}`} />
+            <span>{vmText}</span>
           </div>
         </div>
 

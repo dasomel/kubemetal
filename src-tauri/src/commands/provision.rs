@@ -2,7 +2,9 @@ use std::time::Duration;
 use tauri::Manager;
 
 use crate::commands::deploy_target::get_deploy_target;
-use crate::services::bounded::{run_error, Kubectl, Op, READ_LIMIT, WRITE_LIMIT};
+use crate::services::bounded::{
+    check_command, run_error, shown_error, Kubectl, Op, READ_LIMIT, WRITE_LIMIT,
+};
 use crate::services::deploy_operation::{
     acquire_deploy_guard, ensure_confirmed_target, ConfirmedOperationTarget, DeployAction,
     DeployGuardOutcome,
@@ -97,7 +99,7 @@ async fn ensure_namespace_within(
     context: &str,
     namespace: &str,
 ) -> Result<(), String> {
-    let check = format!("kubectl --context {context} get namespace {namespace}");
+    let check = check_command(&["--context", context, "get", "namespace", namespace]);
     let args = [
         "--context",
         context,
@@ -121,7 +123,7 @@ async fn ensure_namespace_within(
     if !manifest.status.success() {
         return Err(format!(
             "failed to generate namespace manifest: {}",
-            String::from_utf8_lossy(&manifest.stderr).trim()
+            shown_error(&String::from_utf8_lossy(&manifest.stderr))
         ));
     }
     // ambient 메시 라벨은 붙이지 않는다 — Istio ambient에 편입되면 ztunnel HBONE이
@@ -146,7 +148,14 @@ async fn apply_stack(
     manifest: &[u8],
 ) -> Result<String, String> {
     let target = format!("{context}/{namespace}");
-    let check = format!("kubectl --context {context} get deploy,svc,pvc -n {namespace}");
+    let check = check_command(&[
+        "--context",
+        context,
+        "get",
+        "deploy,svc,pvc",
+        "-n",
+        namespace,
+    ]);
     apply_stdin(kubectl, limit, context, manifest, &target, &check).await
 }
 
@@ -176,7 +185,7 @@ async fn apply_stdin(
     if !output.status.success() {
         return Err(format!(
             "kubectl apply failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            shown_error(&String::from_utf8_lossy(&output.stderr))
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())

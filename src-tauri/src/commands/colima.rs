@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tauri::Manager;
 
-use crate::services::bounded::{run_error, timeout_error, Kubectl, Op, RunError, READ_LIMIT};
+use crate::services::bounded::{
+    check_command, run, run_error, shown_error, timeout_error, Kubectl, Op, RunError, READ_LIMIT,
+};
 use crate::services::lifecycle_guard::{self, Operation};
 use crate::services::process::{
     colima_command, colima_context, colima_profile, external_command, k3s_listen_port,
@@ -55,7 +57,7 @@ fn stack_from_kubectl(
     if !success {
         return Err(format!(
             "kubectl get deploy failed: {}",
-            String::from_utf8_lossy(stderr).trim()
+            shown_error(&String::from_utf8_lossy(stderr))
         ));
     }
     let json: serde_json::Value = serde_json::from_slice(stdout)
@@ -189,7 +191,7 @@ async fn probe_stack(
         Err(RunError::Io(e)) => return Err(format!("kubectl get deploy failed: {e}")),
         Err(RunError::TimedOut { limit, .. }) => {
             let target = format!("{context}/{namespace}");
-            let check = format!("kubectl --context {context} get deploy -n {namespace}");
+            let check = check_command(&["--context", context, "get", "deploy", "-n", namespace]);
             let why = timeout_error(Op::Read, &target, limit, &check, b"");
             return Ok((StackDeployments::default(), Some(why)));
         }
@@ -200,6 +202,30 @@ async fn probe_stack(
             Err(e) => (StackDeployments::default(), Some(e)),
         },
     )
+}
+
+/// Whether the app's own VM is known not to be serving: it has no kubeconfig context yet, or
+/// Colima says it is stopped. `false` when neither could be observed.
+pub(crate) async fn app_vm_down(
+    kubectl: &Kubectl,
+    colima: Result<tokio::process::Command, String>,
+    context: &str,
+    limit: Duration,
+) -> bool {
+    if let Ok(contexts) = list_contexts(kubectl, limit).await {
+        if !contexts.iter().any(|known| known == context) {
+            return true;
+        }
+    }
+    let Ok(mut colima) = colima else {
+        return false;
+    };
+    colima.args(["status", "--json"]);
+    let Ok(output) = run(colima, None, limit).await else {
+        return false;
+    };
+    let status = read_colima_status(output.status.success(), &output.stdout, &output.stderr);
+    matches!(status, Err(stopped) if stopped.status_probe_error.is_none())
 }
 
 #[tauri::command]
@@ -321,14 +347,14 @@ async fn list_contexts(kubectl: &Kubectl, limit: Duration) -> Result<Vec<String>
                 "kubectl config get-contexts failed",
                 Op::Contexts,
                 "kubeconfig",
-                "kubectl config get-contexts",
+                &check_command(&["config", "get-contexts"]),
             )
         })?;
 
     if !output.status.success() {
         return Err(format!(
             "kubectl config get-contexts failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            shown_error(&String::from_utf8_lossy(&output.stderr))
         ));
     }
 

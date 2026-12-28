@@ -1,4 +1,5 @@
-use crate::services::bounded::{redacted, run_error, Kubectl, Op, READ_LIMIT};
+use crate::commands::colima::app_vm_down;
+use crate::services::bounded::{check_command, run_error, shown_error, Kubectl, Op, READ_LIMIT};
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -11,7 +12,9 @@ use crate::commands::mlx::{
     venv_pip, venv_python, EnvSetupStatus, MlxRuntime, MlxState, ServingStatus,
 };
 use crate::commands::port_forward::target::{Endpoint, Reading};
-use crate::services::process::{augmented_path, external_command, resolve_bundled_resource};
+use crate::services::process::{
+    augmented_path, colima_command, colima_context, external_command, resolve_bundled_resource,
+};
 
 /// D70: where a runner was started to work. Both forwards led to the saved target then.
 #[derive(Debug, Clone, PartialEq)]
@@ -147,7 +150,15 @@ async fn prefect_server_ready(
             "kubectl get deploy failed",
             Op::Read,
             &format!("{context}/{namespace}"),
-            &format!("kubectl --context {context} get deploy prefect -n {namespace}"),
+            &check_command(&[
+                "--context",
+                context,
+                "get",
+                "deploy",
+                "prefect",
+                "-n",
+                namespace,
+            ]),
         )
     })?;
     if !output.status.success() {
@@ -157,7 +168,7 @@ async fn prefect_server_ready(
         }
         return Err(format!(
             "kubectl get deploy failed: {}",
-            redacted(stderr.trim())
+            shown_error(&stderr)
         ));
     }
     let json = serde_json::from_slice::<serde_json::Value>(&output.stdout)
@@ -165,9 +176,36 @@ async fn prefect_server_ready(
     Ok(json["status"]["availableReplicas"].as_u64().unwrap_or(0) > 0)
 }
 
-async fn check_prefect_server_ready() -> Result<bool, String> {
+/// `(server_ready, server_probe_error)`. The app's own VM that is stopped or not yet created
+/// has no server: that is known, not a failed read, so it is not ready and there is no error.
+async fn prefect_state(
+    kubectl: &Kubectl,
+    colima: Result<tokio::process::Command, String>,
+    limit: Duration,
+    context: &str,
+    namespace: &str,
+) -> (bool, Option<String>) {
+    match prefect_server_ready(kubectl, limit, context, namespace).await {
+        Ok(ready) => (ready, None),
+        Err(_)
+            if context == colima_context()
+                && app_vm_down(kubectl, colima, context, limit).await =>
+        {
+            (false, None)
+        }
+        Err(e) => (false, Some(e)),
+    }
+}
+
+async fn check_prefect_server() -> (bool, Option<String>) {
     let (context, namespace) = crate::services::deploy_target::active_context();
-    prefect_server_ready(&Kubectl::find()?, READ_LIMIT, &context, &namespace).await
+    match Kubectl::find() {
+        Ok(kubectl) => {
+            let colima = colima_command();
+            prefect_state(&kubectl, colima, READ_LIMIT, &context, &namespace).await
+        }
+        Err(e) => (false, Some(e)),
+    }
 }
 
 async fn check_prefect_env_installed() -> bool {
@@ -245,15 +283,11 @@ pub async fn get_prefect_status(
     app: tauri::AppHandle,
     state: State<'_, PrefectState>,
 ) -> Result<PrefectStatus, String> {
-    let (server, env_installed, eval_env_installed) = tokio::join!(
-        check_prefect_server_ready(),
+    let ((server_ready, server_probe_error), env_installed, eval_env_installed) = tokio::join!(
+        check_prefect_server(),
         check_prefect_env_installed(),
         check_eval_env_installed()
     );
-    let (server_ready, server_probe_error) = match server {
-        Ok(ready) => (ready, None),
-        Err(e) => (false, Some(e)),
-    };
 
     let runner_pid = *state.runner_pid.lock().map_err(|e| e.to_string())?;
     // Another cluster's runs are not listed as the saved target's (D70).
@@ -922,5 +956,62 @@ mod bounded_tests {
         let why = ready(refused).await.unwrap_err();
         assert!(why.contains("was refused") && !why.contains("Zq1"), "{why}");
         assert!(ready("echo garbage").await.is_err());
+    }
+
+    /// What kubectl 1.38 prints when nothing listens: retries, then the line that says it.
+    #[tokio::test]
+    async fn an_error_is_the_line_that_states_it() {
+        let retry = "E1228 1 memcache.go:381] \"Unhandled Error\" err=\"refused\"";
+        let said = "The connection to the server 127.0.0.1:36443 was refused - did you specify the right host or port?";
+        let why = ready(&format!(
+            "cat >&2 <<'END'\n{retry}\n{retry}\n{said}\nEND\nexit 1"
+        ))
+        .await
+        .unwrap_err();
+        assert_eq!(why, format!("kubectl get deploy failed: {said}"));
+    }
+
+    /// A probe that fails against the app's own VM: with no context yet, or Colima stopped,
+    /// there is no server to be unsure about. Running, starting or another cluster: the error.
+    #[tokio::test]
+    async fn a_stopped_or_missing_own_vm_is_not_an_unknown_server() {
+        let own = colima_context();
+        let kubectl = |contexts: &str| {
+            StandIn::new(&format!(
+                "case \"$*\" in *get-contexts*) {contexts};; *) echo 'error: refused' >&2; exit 1;; esac"
+            ))
+        };
+        let colima = |said: &str| StandIn::new(said);
+        let known = format!("echo {own}");
+        let stopped =
+            "echo 'level=fatal msg=\"colima [profile=kubemetal] is not running\"' >&2; exit 1";
+        let running = "echo '{\"kubernetes\":true}'";
+        let unsure = "echo 'level=fatal msg=\"cannot read status\"' >&2; exit 1";
+        let failed = (
+            false,
+            Some("kubectl get deploy failed: error: refused".to_string()),
+        );
+        for (contexts, status, context, expected) in [
+            ("echo other", running, own, (false, None)),
+            (&known, stopped, own, (false, None)),
+            (&known, running, own, failed.clone()),
+            (&known, unsure, own, failed.clone()),
+            (&known, "echo garbage", own, failed.clone()),
+            ("exit 1", stopped, own, (false, None)),
+            ("echo other", stopped, "external", failed.clone()),
+        ] {
+            let kubectl = kubectl(contexts);
+            let colima = colima(status);
+            let command =
+                crate::services::process::external_command_at(&colima.0.join("kubectl"), None);
+            let program = kubectl.kubectl();
+            let state = prefect_state(&program, Ok(command), HANG_LIMIT, context, "ns");
+            assert_eq!(state.await, expected, "{contexts} {status} {context}");
+        }
+        // No colima to ask: nothing is known to be stopped.
+        let kubectl = kubectl(&known);
+        let program = kubectl.kubectl();
+        let state = prefect_state(&program, Err("no".into()), HANG_LIMIT, own, "ns");
+        assert_eq!(state.await, failed);
     }
 }

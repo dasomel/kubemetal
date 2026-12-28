@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { ClusterStatus, OperationSummary } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { latestOnly } from '../lib/latestOnly';
 import { forwardsChanged } from './useForwards';
 import { errorText, isKubectlTimeout } from '../lib/forwardRefusal';
 
@@ -10,16 +11,18 @@ export function useColima() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<ClusterStatus | null>(null);
   const [loading, setLoading] = useState(false);
+  const [startRead] = useState(() => latestOnly());
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   const fetchStatus = useCallback(async () => {
+    const isLatest = startRead();
     try {
       const res = await invoke<ClusterStatus>('get_cluster_status');
-      setStatus(res);
+      if (isLatest()) setStatus(res);
     } catch (err) {
       console.error(t('cluster.err.statusLoad'), err);
     }
-  }, [t]);
+  }, [startRead, t]);
 
   const startCluster = useCallback(async (cpu: number, memory: number) => {
     setLoading(true);
@@ -65,7 +68,8 @@ export function useColima() {
       await message(res || t('cluster.toast.provisioned'), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
-      // #403: a cut apply is neither success nor failure.
+      // #403: a cut apply is neither success nor failure; show what is there now.
+      if (isKubectlTimeout(err)) void fetchStatus();
       await (isKubectlTimeout(err)
         ? message(errorText(err, t), { title: 'KubeMetal', kind: 'warning' })
         : message(t('cluster.toast.provisionFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' }));

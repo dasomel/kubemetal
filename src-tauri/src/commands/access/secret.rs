@@ -5,11 +5,12 @@ use base64::Engine;
 use std::time::Duration;
 
 use super::CredentialItem;
-use crate::services::bounded::{redacted, Kubectl, RunError, READ_LIMIT};
+use crate::services::bounded::{error_line, shown_error, Kubectl, RunError, READ_LIMIT};
 
 const SECRET: &str = "seaweedfs-s3-credentials";
 
-/// Lower than the read's limit, so that an unanswered request is reported by kubectl itself.
+/// Lower than the read's limit, so that one unanswered request for the Secret is reported by
+/// kubectl itself. (A server silent from the start is cut by the limit: kubectl retries.)
 const REQUEST_TIMEOUT: &str = "--request-timeout=15s";
 
 /// Why there are no credentials. The frontend translates it (D31): `code` is stable.
@@ -79,27 +80,17 @@ pub(crate) async fn read_with(
     credentials(&output.stdout).map_err(|detail| fail("unreadable", detail))
 }
 
-/// What a failed `kubectl get` said. The code and detail come from the last line that states an
-/// error, since help, HTML and retry lines surround it. `not_found` is the one failure a backup
-/// continues after, so it needs the API server's answer about this very Secret as the last line.
+/// What a failed `kubectl get` said. The code and detail come from [`error_line`]. `not_found`
+/// is the one failure a backup continues after, so it needs the API server's answer about this
+/// very Secret as the last line.
 fn failure(stderr: &str) -> (&'static str, String) {
-    let lines = || {
-        stderr
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-    };
     let not_found = format!("Error from server (NotFound): secrets \"{SECRET}\" not found");
-    let last = lines().next_back().unwrap_or_default();
-    let states_error = [
-        "Unable to connect to the server",
-        "The connection to the server",
-        "Error from server",
-        "error:",
-    ];
-    let said = lines()
-        .rfind(|line| states_error.iter().any(|start| line.starts_with(start)))
-        .unwrap_or(last);
+    let last = stderr
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or_default();
+    let said = error_line(stderr);
     let no_connection = said.starts_with("Unable to connect to the server")
         || said.starts_with("The connection to the server");
     let cut_off =
@@ -126,7 +117,7 @@ fn failure(stderr: &str) -> (&'static str, String) {
     } else {
         "failed"
     };
-    (code, redacted(said).chars().take(300).collect())
+    (code, shown_error(stderr))
 }
 
 /// Both keys, decoded. `kubectl -o json` gives `data` base64-encoded even when the manifest

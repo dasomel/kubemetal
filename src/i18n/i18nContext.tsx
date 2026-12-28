@@ -41,7 +41,8 @@ export const I18nProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     if (params) {
       Object.entries(params).forEach(([paramKey, val]) => {
-        template = template.replace(new RegExp(`\\{${paramKey}\\}`, 'g'), String(val));
+        // A function: `$` in a value (a context name, a command) is not a pattern.
+        template = template.replace(new RegExp(`\\{${paramKey}\\}`, 'g'), () => String(val));
       });
     }
 

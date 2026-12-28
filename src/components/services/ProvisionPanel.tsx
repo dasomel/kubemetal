@@ -94,13 +94,14 @@ export const ProvisionPanel: React.FC = () => {
   const artifactStoreWired = status?.artifact_store_wired ?? false;
   // D63: a stack that was not read is not "not ready".
   const stackError = status?.stack_probe_error ?? null;
+  const stackUnread = !!(stackError || status?.status_probe_error);
 
   // 상태 카드의 MLflow/SeaweedFS는 항상 colima의 것이고 배포 버튼은 저장된 대상에 작동한다(#374).
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
   const showColimaStatusNote = isExternalTarget(target, managedContext);
 
   // 파이프라인 탭이 아닌 대시보드 카드이므로 5초 폴링 없이 마운트(탭 진입) 시 1회만 조회한다.
-  const { status: prefectStatus } = usePrefect(false);
+  const { status: prefectStatus, refresh: refreshPrefect } = usePrefect(false);
   const prefectReady = prefectStatus?.server_ready ?? false;
   const prefectForward = forwards.find((forward) => forward.service === 'prefect');
   const prefectElsewhere = prefectForward && prefectForward.state !== 'saved'
@@ -109,6 +110,12 @@ export const ProvisionPanel: React.FC = () => {
   // A probe of the default port says nothing about the saved target without a forward to it.
   const prefectUp = prefectReady && prefectForward?.state === 'saved';
   const prefectError = prefectStatus?.server_probe_error ?? null;
+
+  // #403: one read at mount would keep an error that the cluster has since left behind.
+  const clusterSeen = status !== null;
+  React.useEffect(() => {
+    if (clusterSeen) void refreshPrefect();
+  }, [clusterSeen, status?.is_running, status?.kubernetes_active, stackUnread, refreshPrefect]);
 
   const handleProvision = async () => {
     setConfirmingProvision(true);
@@ -137,6 +144,7 @@ export const ProvisionPanel: React.FC = () => {
             void refresh();
             void refreshForwards();
             void refreshServices();
+            void refreshPrefect();
           }}
           className="p-1.5 rounded-md bg-surfaceRaised hover:brightness-95 text-inkMuted hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           title={t('provision.refreshTooltip')}
@@ -160,11 +168,11 @@ export const ProvisionPanel: React.FC = () => {
           <div className="flex flex-col items-end gap-1">
             <div className="flex items-center gap-1.5 text-caption text-inkMuted">
               <span className={`w-2 h-2 rounded-full ${mlflowReady ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{stackError ? t('provision.stackUnknown') : mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
+              <span>{stackUnread ? t('provision.stackUnknown') : mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
             </div>
             <div className={`flex items-center gap-1.5 text-caption ${artifactStoreWired ? 'text-success' : 'text-inkFaint'}`}>
               <span className={`w-2 h-2 rounded-full ${artifactStoreWired ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{stackError ? t('provision.stackUnknown') : artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
+              <span>{stackUnread ? t('provision.stackUnknown') : artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
             </div>
           </div>
         </div>
@@ -177,7 +185,7 @@ export const ProvisionPanel: React.FC = () => {
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
             <span className={`w-2 h-2 rounded-full ${seaweedfsReady ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{stackError ? t('provision.stackUnknown') : seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
+            <span>{stackUnread ? t('provision.stackUnknown') : seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
           </div>
         </div>
 

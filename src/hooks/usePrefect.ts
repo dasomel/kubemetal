@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { PrefectStatus, EvalMetric } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { latestOnly } from '../lib/latestOnly';
 import { errorText } from '../lib/forwardRefusal';
 
 /**
@@ -14,6 +15,7 @@ export function usePrefect(active: boolean = false) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<PrefectStatus | null>(null);
   const [loading, setLoading] = useState(false);
+  const [startRead] = useState(() => latestOnly());
   const [settingUpEnv, setSettingUpEnv] = useState(false);
   const [installingLocal, setInstallingLocal] = useState(false);
   const [startingRunner, setStartingRunner] = useState(false);
@@ -27,13 +29,14 @@ export function usePrefect(active: boolean = false) {
   const [loadingEvalResults, setLoadingEvalResults] = useState(false);
 
   const fetchStatus = useCallback(async () => {
+    const isLatest = startRead();
     try {
       const res = await invoke<PrefectStatus>('get_prefect_status');
-      setStatus(res);
+      if (isLatest()) setStatus(res);
     } catch (err) {
       console.error(t('orch.err.statusLoad'), err);
     }
-  }, [t]);
+  }, [startRead, t]);
 
   const setupEnv = useCallback(async () => {
     setSettingUpEnv(true);

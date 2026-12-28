@@ -4,7 +4,8 @@
 //! "아마 될 것"을 상태로 반환하지 않는다(D22–D25).
 
 use crate::services::bounded::{
-    is_timeout, run_error, Kubectl, Op, PROBE_LIMIT, READ_LIMIT, REQUEST_READ_LIMIT,
+    check_command, is_timeout, run_error, shown_error, Kubectl, Op, PROBE_LIMIT, READ_LIMIT,
+    REQUEST_READ_LIMIT,
 };
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -133,7 +134,7 @@ async fn kubectl_json_with(
             "failed to run kubectl",
             Op::Read,
             context,
-            &format!("kubectl --context {context} {}", args.join(" ")),
+            &check_command(&[&["--context", context], args].concat()),
         )
     })?;
 
@@ -141,7 +142,7 @@ async fn kubectl_json_with(
         return Err(format!(
             "kubectl {} failed: {}",
             args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
+            shown_error(&String::from_utf8_lossy(&output.stderr))
         ));
     }
     serde_json::from_slice(&output.stdout)
@@ -499,7 +500,7 @@ async fn probe_candidate(
             "failed to run probe pod",
             Op::Probe,
             candidate,
-            &format!("kubectl --context {context} get pod {pod} -n {namespace}"),
+            &check_command(&["--context", context, "get", "pod", &pod, "-n", namespace]),
         )
     })?;
     if output.status.success() {
@@ -510,7 +511,7 @@ async fn probe_candidate(
     if stderr.contains("ImagePull") || stderr.contains("ErrImagePull") {
         return Err(format!(
             "could not verify: failed to pull probe image ({PROBE_IMAGE}): {}",
-            stderr.trim()
+            shown_error(&stderr)
         ));
     }
     Ok(false)
@@ -660,5 +661,35 @@ mod bounded_tests {
             })
             .await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_shows_the_stating_line_only_and_quotes_the_check() {
+        let failed = StandIn::new(
+            "printf 'E1 memcache.go:381] retry token=Zq1\\nerror: nope password=Zq2\\n' >&2\nexit 1",
+        );
+        let why = kubectl_json_with(&failed.kubectl(), HANG_LIMIT, "c", &["get", "nodes"])
+            .await
+            .unwrap_err();
+        assert!(
+            why.starts_with("kubectl get nodes failed: error: nope"),
+            "{why}"
+        );
+        assert!(!why.contains("memcache") && !why.contains("Zq"), "{why}");
+
+        let stand = StandIn::new(HANG);
+        let cut =
+            stand
+                .cut(|limit| {
+                    let kubectl = stand.kubectl();
+                    async move {
+                        kubectl_json_with(&kubectl, limit, "prod (eu)", &["get", "nodes"]).await
+                    }
+                })
+                .await;
+        assert_eq!(
+            cut_body(&cut.unwrap_err())["check"],
+            "kubectl --context 'prod (eu)' get nodes"
+        );
     }
 }

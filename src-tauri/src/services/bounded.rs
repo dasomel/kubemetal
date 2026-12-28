@@ -1,4 +1,4 @@
-//! #403 (D70): how the app runs a `kubectl` it waits for. It always ends: the whole run, login
+//! #403 (D72): how the app runs a `kubectl` it waits for. It always ends: the whole run, login
 //! plugin included, has a limit, and at the limit its process group is stopped and reaped.
 //! `--request-timeout` does not do that (measured with kubectl 1.38: a hanging login plugin was
 //! still running at 40 s with 3 s).
@@ -12,18 +12,23 @@ use tokio::process::Command;
 use crate::services::process::{external_command_at, process_group_is_empty, resolve_cli_path};
 use crate::services::support_bundle::redact_text;
 
+// kubectl asks for the server's API list first and tries five times before it gives up
+// (measured, kubectl 1.38: 15 s with `--request-timeout=3s`), so an unanswered server is
+// reported by kubectl only after five request timeouts. These limits are on the whole run.
+
 /// A read of one object or list that a screen waits for: short. A token refresh (seconds) and a
 /// few round trips over a slow VPN fit well inside.
 pub(crate) const READ_LIMIT: Duration = Duration::from_secs(20);
-/// A read that carries `--request-timeout=30s`: above it, so that an unanswered request is
-/// reported by kubectl itself and only what that flag does not bound ends here.
+/// A read whose requests carry `--request-timeout=30s`: above one such request, so that a slow
+/// one that is answered is kept. Silence would end in kubectl after about 150 s; this is first.
 pub(crate) const REQUEST_READ_LIMIT: Duration = Duration::from_secs(45);
-/// `apply` and `delete`: many requests in a row, each allowed 120 s (`--request-timeout`), and a
-/// delete that waits for finalizers. Far above a slow provision over a VPN, since cutting a
-/// write leaves its outcome unknown.
-pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(600);
+/// `apply` and `delete`. An apply's requests are allowed 120 s each: five tries for the API list
+/// take up to 600 s when only the last is answered, and the objects follow, so 300 s more. A
+/// delete also waits for finalizers. Cutting a write leaves its outcome unknown.
+pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(900);
 /// The bridge probe: kubectl waits up to 1 min for the pod to run (`--pod-running-timeout`),
-/// its requests are allowed 120 s and `curl` 10 s, then the pod is removed.
+/// a request is allowed 120 s and `curl` 10 s. A cluster slower than this leaves the address
+/// unknown, which the user can detect again.
 pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(300);
 
 /// What a process group past its limit gets between SIGTERM and SIGKILL, so that a login plugin
@@ -200,6 +205,49 @@ pub(crate) fn redacted(text: &str) -> String {
     redact_text(text, home.as_deref())
 }
 
+/// The line of `kubectl`'s stderr that states what happened: the last one that starts like an
+/// error, else the last one. Retry, help and HTML lines surround it.
+pub(crate) fn error_line(stderr: &str) -> &str {
+    let lines = || {
+        stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+    };
+    let states_error = [
+        "Unable to connect to the server",
+        "The connection to the server",
+        "Error from server",
+        "error:",
+    ];
+    lines()
+        .rfind(|line| states_error.iter().any(|start| line.starts_with(start)))
+        .or_else(|| lines().next_back())
+        .unwrap_or_default()
+}
+
+/// [`error_line`] as it may be shown: redacted, then cut.
+pub(crate) fn shown_error(stderr: &str) -> String {
+    redacted(error_line(stderr)).chars().take(300).collect()
+}
+
+/// A `kubectl` command for the user to paste into a shell, every argument that needs it in
+/// POSIX single quotes.
+pub(crate) fn check_command(args: &[&str]) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c);
+    let words = args.iter().map(|arg| {
+        if !arg.is_empty() && arg.chars().all(plain) {
+            arg.to_string()
+        } else {
+            format!("'{}'", arg.replace('\'', r"'\''"))
+        }
+    });
+    std::iter::once("kubectl".to_string())
+        .chain(words)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// What a `kubectl` that was cut was doing. It decides the sentence the user reads.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -216,6 +264,11 @@ const TIMEOUT_PREFIX: &str = "kubectl_timeout:";
 
 pub(crate) fn is_timeout(error: &str) -> bool {
     error.starts_with(TIMEOUT_PREFIX)
+}
+
+/// Whether a cut run's code is anywhere in `text`, which then is not a sentence to show.
+pub(crate) fn holds_timeout(text: &str) -> bool {
+    text.contains(TIMEOUT_PREFIX)
 }
 
 /// The error a screen gets for a run that was cut, as a stable code the frontend translates

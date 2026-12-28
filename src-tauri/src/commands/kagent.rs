@@ -1,7 +1,7 @@
 //! kagent 진단/설치/에이전트 토글 IPC. `colima.rs`에서 이관됨(D33 작업) — colima 자체의
 //! 수명주기(start/stop/status)와는 무관하고, kagent 배포 대상은 활성 `DeployTarget`(D26)이다.
 
-use crate::services::bounded::{run_error, Kubectl, Op, WRITE_LIMIT};
+use crate::services::bounded::{check_command, run_error, shown_error, Kubectl, Op, WRITE_LIMIT};
 use serde::Serialize;
 use std::time::Duration;
 use tauri::{Manager, State};
@@ -425,9 +425,15 @@ async fn toggle_agent(
     enable: bool,
 ) -> Result<String, String> {
     let target = format!("{target_ctx}/{KAGENT_NAMESPACE}");
-    let check = format!(
-        "kubectl --context {target_ctx} get agent.kagent.dev {agent_name} -n {KAGENT_NAMESPACE}"
-    );
+    let check = check_command(&[
+        "--context",
+        target_ctx,
+        "get",
+        "agent.kagent.dev",
+        agent_name,
+        "-n",
+        KAGENT_NAMESPACE,
+    ]);
 
     if enable {
         let manifest = agent_manifest(agent_name).ok_or_else(|| {
@@ -461,7 +467,7 @@ async fn toggle_agent(
         if !output.status.success() {
             return Err(format!(
                 "Agent CRD [{agent_name}] apply failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+                shown_error(&String::from_utf8_lossy(&output.stderr))
             ));
         }
 
@@ -496,7 +502,7 @@ async fn toggle_agent(
         if !output.status.success() {
             return Err(format!(
                 "Agent CRD [{agent_name}] delete failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+                shown_error(&String::from_utf8_lossy(&output.stderr))
             ));
         }
 

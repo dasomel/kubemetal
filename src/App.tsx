@@ -64,10 +64,7 @@ export const App: React.FC = () => {
 
   const bannerCopy: Record<'bootstrap' | 'provision' | 'ready', string> = {
     bootstrap: t('dashboard.bannerBootstrap'),
-    // D63: a stack that was not read is not "not provisioned".
-    provision: status?.stack_probe_error
-      ? t('dashboard.bannerStackUnknown')
-      : t(externalTarget ? 'dashboard.bannerProvisionColima' : 'dashboard.bannerProvision'),
+    provision: t(externalTarget ? 'dashboard.bannerProvisionColima' : 'dashboard.bannerProvision'),
     ready: t(externalTarget ? 'dashboard.bannerReadyColima' : 'dashboard.bannerReady'),
   };
 
@@ -148,7 +145,7 @@ export const App: React.FC = () => {
 
   // Bottom Dock 로그 — 이미 구독 중인 실제 상태에서만 파생한다(가짜 로그 문자열 금지).
   const dockLines: { tone: 'success' | 'warning' | 'danger' | 'muted'; text: string }[] = [];
-  if (status) {
+  if (status && !status.status_probe_error) {
     dockLines.push(
       clusterRunning
         ? {
@@ -213,7 +210,12 @@ export const App: React.FC = () => {
                     </div>
                     <div>
                       <h2 className="text-heading text-ink">{t('dashboard.bannerTitle')}</h2>
-                      <p className="text-caption text-inkMuted mt-0.5">{bannerCopy[journeyStage]}</p>
+                      <p className="text-caption text-inkMuted mt-0.5">{/* D63: an unread VM or stack is not "stopped" or "not provisioned". */}
+                        {status?.status_probe_error
+                          ? t('dashboard.bannerStatusUnknown')
+                          : status?.stack_probe_error
+                            ? t('dashboard.bannerStackUnknown')
+                            : bannerCopy[journeyStage]}</p>
                     </div>
                   </div>
                   <div className="hidden sm:flex items-center gap-2 text-caption text-inkMuted bg-surfaceRaised px-3 py-1.5 rounded-md">
