@@ -8,6 +8,7 @@ Run: python3 -m unittest discover -s scripts/support -p 'test_*.py'
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -15,8 +16,10 @@ import shutil
 import sys
 import tempfile
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import userinfo_leaks  # noqa: E402
 import verify_support_bundle as v  # noqa: E402
 
 
@@ -323,6 +326,88 @@ class VerifyTest(unittest.TestCase):
     def test_real_bundle_from_app(self):
         code, out = run(os.environ["KUBEMETAL_REAL_BUNDLE"])
         self.assertEqual(code, 0, out)
+
+
+def masked(line):
+    """The line with the verifier's ranges masked, ranges that touch getting one mask."""
+    joined = []
+    for start, end in sorted(userinfo_leaks.spans(line)):
+        if joined and start <= joined[-1][1]:
+            joined[-1][1] = max(joined[-1][1], end)
+        else:
+            joined.append([start, end])
+    out, copied = [], 0
+    for start, end in joined:
+        out.append(line[copied:start] + userinfo_leaks.MASK)
+        copied = end
+    return "".join(out) + line[copied:]
+
+
+class UserinfoLeakTests(unittest.TestCase):
+    """#404: the same cases as the Rust redactor's tests."""
+
+    def setUp(self):
+        with open(os.path.join(os.path.dirname(__file__), "userinfo_cases.json"), encoding="utf-8") as f:
+            self.cases = json.load(f)
+
+    def test_cases_match_the_redactor(self):
+        for line in self.cases["keep"]:
+            self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [], line)
+        for given, want in self.cases["mask"]:
+            self.assertEqual(list(userinfo_leaks.leaking_lines(given)), [1], given)
+            self.assertEqual(list(userinfo_leaks.leaking_lines(want)), [], want)
+            # The same ranges as the writer's, not only the same verdict. It rewrites JSON.
+            if not given.startswith("{"):
+                self.assertEqual(masked(given), want, given)
+
+    def test_text_another_rule_already_masked_is_not_a_leak(self):
+        for line in ("token:[REDACTED] [REDACTED]@h refused", "secret:[REDACTED]]@h"):
+            self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [], line)
+        self.assertEqual(list(userinfo_leaks.leaking_lines("token:[REDACTED] Zq2@h")), [1])
+        self.assertEqual(list(userinfo_leaks.leaking_lines("9http://Zq1 [REDACTED]@h")), [1])
+
+    def test_every_shape_of_the_shared_matrix_is_found(self):
+        m = self.cases["matrix"]
+        missed = []
+        for password, scheme, user, host, port in itertools.product(
+                m["passwords"], m["schemes"], m["users"], m["hosts"], m["ports"]):
+            address = f"{scheme}{user}:{password}@{host}{port}"
+            for line in (f"connect {address} refused", json.dumps({"proxy": address})):
+                if list(userinfo_leaks.leaking_lines(line)) != [1]:
+                    missed.append(line)
+        self.assertEqual(missed[:8], [], f"{len(missed)} not found")
+
+    def test_encoded_addresses_are_found(self):
+        # encodeURIComponent, quote with its default safe, quote_plus (QueryEscape is the same).
+        encoders = [lambda t: urllib.parse.quote(t, safe="!*'()"), urllib.parse.quote,
+                    urllib.parse.quote_plus]
+        m = self.cases["matrix"]
+        missed = []
+        for password, scheme, user, host in itertools.product(
+                m["passwords"], filter(None, m["schemes"]), m["users"], m["hosts"]):
+            address = f"{scheme}{user}:{password}@{host}:3128/x"
+            for first in encoders:
+                once = first(address)
+                for value in [once, *(second(once) for second in encoders)]:
+                    line = f"GET /cb?to={value}&n=1"
+                    if re.search("Zq[12]", masked(line)) or not list(userinfo_leaks.leaking_lines(line)):
+                        missed.append(line)
+        self.assertEqual(missed[:6], [], f"{len(missed)} not found")
+
+    def test_glued_keys_are_found(self):
+        # Addresses only: `key=value` has no `name:password` form for this verifier to see.
+        m = self.cases["matrix"]
+        for key, value in itertools.product(m["glued_keys"], m["glued_values"]):
+            line = f"{key}:{value}"
+            self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [1], line)
+
+    def test_a_bundle_with_a_password_fails_without_repeating_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            build_bundle(root, extra_files={"logs/app.log": b"ok\nvia alice:Zq1 Zq2@proxy:3128\n"})
+            code, output = run(root)
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL[url-userinfo] logs/app.log:2:", output)
+        self.assertNotIn("Zq", output)
 
 
 class RulesVersionSyncTest(unittest.TestCase):
