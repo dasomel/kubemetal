@@ -164,6 +164,12 @@ export const AccessConsole: React.FC = () => {
         </div>
       )}
 
+      {!loaded && (
+        <div className="rounded-xl bg-surface p-4 shadow-panel text-caption text-inkMuted">
+          {t('access.loading')}
+        </div>
+      )}
+
       {loaded && !error && services.length === 0 ? (
         <div className="rounded-xl bg-surface p-8 shadow-panel text-center text-inkMuted text-body">
           {t('access.noServices')}

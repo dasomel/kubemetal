@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useManagedColimaContext } from '../../hooks/useDeployTarget';
 import { useColima } from '../../hooks/useColima';
+import { forwardsChanged } from '../../hooks/useForwards';
 import { useTranslation } from '../../i18n/i18nContext';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
 import type { KagentDiagnosticReport } from '../../types/ipc';
@@ -135,7 +136,9 @@ export const KagentOpsView: React.FC = () => {
   const handleOpenKagentUi = async () => {
     setUiBusy(true);
     try {
-      const url = await invoke<string>('open_kagent_ui', { context: selectedContext });
+      // It may have started or ended a forward (#394).
+      const url = await invoke<string>('open_kagent_ui', { context: selectedContext })
+        .finally(forwardsChanged);
       await openUrl(url);
     } catch (e) {
       setActionMsg(String(e));

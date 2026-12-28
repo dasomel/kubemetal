@@ -13,7 +13,7 @@ assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
 const stubs = {
   '../../hooks/useColima': `export const useColima = () => ({ status: { is_running: true,
     kubernetes_active: true, mlflow_ready: true, seaweedfs_ready: true, artifact_store_wired: true },
-    loading: false, portForwardStatus: null });`,
+    loading: false });`,
   // isColima is derived as the real hook derives it.
   '../../hooks/useDeployTarget': `export const useDeployTarget = () => {
     const { target, managedContext } = globalThis.deploy;

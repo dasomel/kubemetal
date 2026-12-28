@@ -5,12 +5,12 @@ import { useDeployTarget } from '../../hooks/useDeployTarget';
 import { useHostPorts } from '../../hooks/useHostPorts';
 import { usePrefect } from '../../hooks/usePrefect';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
-import { forwardsChanged, useForwards } from '../../hooks/useForwards';
+import { useForwards } from '../../hooks/useForwards';
 import { useTranslation } from '../../i18n/i18nContext';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
 import { dashboardEndpoints } from '../../lib/dashboardEndpoints';
 import { isExternalTarget } from '../../lib/deployTargetScope';
-import { canStopForwards } from '../../lib/forwards';
+import { canStopForwards, forwardStateText, forwardSummary, PORT_FORWARD_TOTAL } from '../../lib/forwards';
 import { openEndpoint } from '../../lib/openEndpoint';
 import { ForwardNotice } from '../common/ForwardNotice';
 import type { OperationSummary } from '../../types/ipc';
@@ -19,7 +19,6 @@ export const ProvisionPanel: React.FC = () => {
   const {
     status,
     loading,
-    portForwardStatus,
     provisionStack,
     startPortForward,
     stopPortForward,
@@ -30,7 +29,7 @@ export const ProvisionPanel: React.FC = () => {
 
   // 엔드포인트 목록의 URL 출처. 포워딩을 켜거나 끌 때마다 실제 포트가 바뀔 수 있으므로
   // 그 시점에 다시 읽는다(아래 start/stop 핸들러).
-  const { services, refresh: refreshServices } = useServiceAccess();
+  const { services, error: servicesError, refresh: refreshServices } = useServiceAccess();
   const endpoints = dashboardEndpoints(services);
 
   React.useEffect(() => {
@@ -39,11 +38,34 @@ export const ProvisionPanel: React.FC = () => {
 
   // 카드의 포트도 링크와 같은 시점에 다시 읽는다(#376).
   const { ports, refresh: refreshPorts } = useHostPorts();
-  const { forwards } = useForwards();
-  const refreshEndpoints = async () => {
-    await Promise.all([refreshServices(), refreshPorts()]);
-    forwardsChanged();
+  const {
+    forwards,
+    loaded: forwardsLoaded,
+    failed: forwardsFailed,
+    refresh: refreshForwards,
+  } = useForwards();
+  // #394: the button says what `get_forwards` reports, not what was last clicked. Forwards this
+  // session does not track count when they lead to the saved target: Start replaces them.
+  const forwarding = forwardSummary(forwards, forwardsLoaded && !forwardsFailed);
+  const counts = {
+    active: forwarding.saved,
+    total: PORT_FORWARD_TOTAL,
+    missing: forwarding.missing,
   };
+  const forwardingLabel = forwardsFailed
+    ? t('provision.forwardingUnknown')
+    : forwarding.kind === 'active'
+      ? t('provision.forwardingActive', counts)
+      : forwarding.kind === 'partial'
+        ? t('provision.forwardingPartial', counts)
+        : t('provision.startForwardingBtn');
+  const forwardingWarns = forwardsFailed || (forwards.length > 0 && forwarding.kind !== 'active');
+  // The visible words first, then what a click does and, where they do not say it, the state.
+  const forwardingName = [
+    forwardingLabel,
+    forwards.length > 0 && t('provision.restartForwardingAction'),
+    !forwardsFailed && forwarding.saved === 0 && forwardStateText(t, forwarding),
+  ].filter(Boolean).join(' — ');
   const portLabel = (...keys: string[]) =>
     keys.every((key) => ports[key])
       ? t('provision.port', { port: keys.map((key) => ports[key]).join('/') })
@@ -107,7 +129,11 @@ export const ProvisionPanel: React.FC = () => {
         </h2>
 
         <button
-          onClick={() => refresh()}
+          onClick={() => {
+            void refresh();
+            void refreshForwards();
+            void refreshServices();
+          }}
           className="p-1.5 rounded-md bg-surfaceRaised hover:brightness-95 text-inkMuted hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           title={t('provision.refreshTooltip')}
         >
@@ -193,29 +219,18 @@ export const ProvisionPanel: React.FC = () => {
         </button>
 
         <button
-          onClick={() => void startPortForward().then(refreshEndpoints)}
+          onClick={() => void startPortForward().then(refreshPorts)}
+          aria-label={forwardingName}
           disabled={loading || !clusterUsable}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-ink text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
-          <Radio
-            className={`w-3.5 h-3.5 ${
-              portForwardStatus && portForwardStatus.active < portForwardStatus.total
-                ? 'text-warning'
-                : 'text-primary'
-            }`}
-          />
-          <span>
-            {portForwardStatus
-              ? portForwardStatus.active === portForwardStatus.total
-                ? t('provision.forwardingActive', { active: portForwardStatus.active, total: portForwardStatus.total })
-                : t('provision.forwardingPartial', { active: portForwardStatus.active, total: portForwardStatus.total })
-              : t('provision.startForwardingBtn')}
-          </span>
+          <Radio className={`w-3.5 h-3.5 ${forwardingWarns ? 'text-warning' : 'text-primary'}`} />
+          <span>{forwardingLabel}</span>
         </button>
 
         <button
-          onClick={() => void stopPortForward().then(refreshEndpoints)}
-          disabled={loading || (!clusterUsable && !canStopForwards(forwards))}
+          onClick={() => void stopPortForward().then(refreshPorts)}
+          disabled={loading || (!clusterUsable && !forwardsFailed && !canStopForwards(forwards))}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-inkMuted text-bodyStrong rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
           {t('provision.stopForwardingBtn')}
@@ -244,7 +259,9 @@ export const ProvisionPanel: React.FC = () => {
         <div className="flex flex-wrap gap-2 text-caption">
           {endpoints.length === 0 ? (
             <span className="px-3 py-1.5 rounded-md bg-surfaceRaised text-inkFaint">
-              {t('provision.endpointsUnknown')}
+              {servicesError
+                ? t('access.fetchError', { error: servicesError })
+                : t('provision.endpointsUnknown')}
             </span>
           ) : (
             endpoints.map((svc) =>
