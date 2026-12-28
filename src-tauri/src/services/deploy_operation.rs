@@ -301,6 +301,8 @@ pub fn build_operation_summary(
                     target.context, target.namespace
                 ));
             }
+            // #413: a name no kubectl gets is not offered for confirmation.
+            check_target(&target.context, &target.namespace)?;
             let is_colima = target.is_colima();
             let risk_class = if is_colima {
                 DeployRiskClass::Local

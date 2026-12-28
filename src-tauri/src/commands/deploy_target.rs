@@ -4,8 +4,8 @@
 //! "아마 될 것"을 상태로 반환하지 않는다(D22–D25).
 
 use crate::services::bounded::{
-    check_command, full_error, is_timeout, run_error, shown_error, Kubectl, Op, PROBE_LIMIT,
-    READ_LIMIT, REQUEST_READ_LIMIT,
+    check_command, full_error, is_timeout, run_error, shown_error, Kubectl, Op, RunError,
+    PROBE_LIMIT, READ_LIMIT, REQUEST_READ_LIMIT,
 };
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -30,6 +30,8 @@ const TARGET_FILE: &str = "deploy-target.json";
 /// 별도 항목을 추가하지 않아도 된다.
 const PROBE_IMAGE: &str = "docker.io/curlimages/curl:8.21.0";
 
+/// Runs in the probe pod: `$1` is the URL, `$2` the marker of this run. The marker with `curl`'s
+/// exit code is the only proof that the test ran.
 const PROBE_SCRIPT: &str = r#"curl -sf -m 10 -o /dev/null "$1"; rc=$?; echo "$2:$rc"; exit "$rc""#;
 
 fn target_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -64,14 +66,34 @@ pub(crate) fn load_deploy_target(app: &tauri::AppHandle) -> Result<DeployTarget,
 /// "선택 없음"이 아니라 읽기 실패이므로 에러로 올린다(D22).
 fn read_deploy_target_file(path: &std::path::Path) -> Result<DeployTarget, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| {
-            format!("failed to parse {TARGET_FILE}: {e}. Please re-select the deploy target.")
-        }),
+        Ok(text) => serde_json::from_str(&text)
+            .map(forget_untested_unreachable)
+            .map_err(|e| {
+                format!("failed to parse {TARGET_FILE}: {e}. Please re-select the deploy target.")
+            }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             Ok(DeployTarget::for_context(colima_context()))
         }
         Err(e) => Err(format!("failed to read {TARGET_FILE}: {e}")),
     }
+}
+
+/// #413: versions up to 0.3.9 saved `unreachable_from_cluster` also when the probe pod never ran.
+/// Only a result that shows `curl`'s exit code is from a test that ran; any other is not known.
+fn forget_untested_unreachable(mut target: DeployTarget) -> DeployTarget {
+    if let BridgeState::Unverified {
+        reason_code,
+        detail,
+        ..
+    } = &mut target.bridge
+    {
+        let tested = detail.as_deref().is_some_and(|d| d.contains("curl exit "));
+        if reason_code == "unreachable_from_cluster" && !tested {
+            *reason_code = "not_probed".into();
+            *detail = None;
+        }
+    }
+    target
 }
 
 #[tauri::command]
@@ -90,8 +112,8 @@ fn write_deploy_target(path: &std::path::Path, target: &DeployTarget) -> Result<
     std::fs::write(path, text).map_err(|e| format!("failed to save {TARGET_FILE}: {e}"))
 }
 
-/// 파괴적 액션(`provision_mlops_stack`/`install_kagent`/`start_cluster`/`stop_cluster`)
-/// 실행 직전 프런트가 호출해 확인 요약을 받는다(이슈 #18 축소 스코프). 읽기 전용 —
+/// 파괴적 액션(`provision_mlops_stack`/`install_kagent`/`start_cluster`/`stop_cluster`/
+/// `create_namespace`) 실행 직전 프런트가 호출해 확인 요약을 받는다(이슈 #18 축소 스코프). 읽기 전용 —
 /// kubectl/helm/colima 변경 명령을 실행하지 않는다.
 ///
 /// `context`는 `install_kagent`의 kubeconfig 선택기 값과 같은 축이며, **InstallKagent에만
@@ -446,7 +468,8 @@ async fn detect_with(
     Ok(probe_candidates(kubectl, PROBE_LIMITS, &context, &namespace, candidates).await)
 }
 
-/// The probe pod run's limit, then that of removing a pod it left.
+/// The probe pod run's limit, then that of each short call around it (the namespace read, the
+/// log and status reads, removing the pod).
 const PROBE_LIMITS: (Duration, Duration) = (PROBE_LIMIT, READ_LIMIT);
 
 async fn probe_candidates(
@@ -466,7 +489,7 @@ async fn probe_candidates(
     }
 
     let mut results = Vec::new();
-    let mut all_ran = true;
+    let (mut all_ran, mut answered) = (true, false);
     for candidate in &candidates {
         match probe_candidate(kubectl, limits, context, namespace, candidate).await {
             Ok(Probe::Reached) => {
@@ -475,6 +498,10 @@ async fn probe_candidates(
                 }
             }
             Ok(Probe::Unreachable(code)) => results.push(format!("{candidate}: curl exit {code}")),
+            Ok(Probe::Answered(code)) => {
+                answered = true;
+                results.push(format!("{candidate}: curl exit {code}"));
+            }
             // The next address would fail the same way.
             Ok(Probe::NotRun {
                 reason,
@@ -503,10 +530,10 @@ async fn probe_candidates(
     }
 
     // macOS 방화벽이 수신을 차단했을 가능성이 `unreachable_from_cluster`의 흔한 원인이다.
-    let reason = if all_ran {
-        "unreachable_from_cluster"
-    } else {
-        "probe_not_run"
+    let reason = match (all_ran, answered) {
+        (false, _) => "probe_not_run",
+        (true, true) => "other_answered",
+        (true, false) => "unreachable_from_cluster",
     };
     unverified(candidates, reason, results.join(" / "))
 }
@@ -534,8 +561,10 @@ fn says_namespace_missing(stderr: &str, namespace: &str) -> bool {
 enum Probe {
     /// The pod ran and the connection test succeeded.
     Reached,
-    /// The pod ran and the connection test failed with this `curl` exit code.
+    /// The pod ran and the connection to the address failed with this `curl` exit code.
     Unreachable(i32),
+    /// Something answered at the address, but not this Mac's listener.
+    Answered(i32),
     /// The test is not known to have run: nothing is known about the address.
     NotRun {
         reason: &'static str,
@@ -544,8 +573,6 @@ enum Probe {
     },
 }
 
-/// Runs in the probe pod: `$1` is the URL, `$2` the marker of this run. The marker with
-/// `curl`'s exit code is the only proof that the test ran.
 /// The `curl` exit code after `marker`, on a line of its own. 126 and above come from the shell
 /// (no `curl`, or killed), not from a connection test.
 fn probe_exit_code(stdout: &[u8], marker: &str) -> Option<i32> {
@@ -555,26 +582,67 @@ fn probe_exit_code(stdout: &[u8], marker: &str) -> Option<i32> {
     })
 }
 
+/// What `curl` against this listener (plain HTTP to an IPv4 address, always `200 ok`) proves.
+/// 7 no connection, 28 no answer in time, 52 closed without a reply, 55 and 56 the connection
+/// broke while sending or receiving: the address was tried and did not get through. 8, 18 and
+/// 22 (an unreadable, short or HTTP error reply) are replies this listener does not give.
+/// Anything else, such as 5 (the pod's proxy did not resolve), 6 (no name to resolve here) or
+/// 35 (no TLS in an `http` URL), says the address was not tried.
+fn tested(code: i32) -> Probe {
+    match code {
+        0 => Probe::Reached,
+        7 | 28 | 52 | 55 | 56 => Probe::Unreachable(code),
+        8 | 18 | 22 => Probe::Answered(code),
+        _ => Probe::NotRun {
+            reason: "probe_not_run",
+            detail: format!("curl exit {code}"),
+            every_address: false,
+        },
+    }
+}
+
 /// Why a pod was not made or not allowed, for what is the same for every address.
 fn refusal_reason(stderr: &str, namespace: &str) -> Option<&'static str> {
     let has = |signs: &[&str]| signs.iter().any(|sign| stderr.contains(sign));
     if says_namespace_missing(stderr, namespace) {
         Some("namespace_missing")
+    } else if has(&["because it is being terminated"]) {
+        Some("namespace_terminating")
     } else if has(&[
         "denied the request",
         "denied request",
         "violates PodSecurity",
-        "exceeded quota",
     ]) {
         Some("probe_denied")
+    } else if service_account_is_missing(stderr) {
+        Some("probe_not_run")
     } else if has(&["(Forbidden)"]) {
-        Some("probe_forbidden")
+        // Only RBAC says who cannot do what; quota, LimitRange and other admission plugins
+        // refuse with the same code.
+        if has(&[" cannot "]) && has(&[" resource \""]) {
+            Some("probe_forbidden")
+        } else {
+            Some("probe_denied")
+        }
     } else if has(&["ErrImagePull", "ImagePullBackOff"]) {
         Some("probe_image_pull")
     } else {
         None
     }
 }
+
+/// A new namespace has no `default` service account for a moment.
+fn service_account_is_missing(stderr: &str) -> bool {
+    stderr.contains("error looking up service account") && stderr.contains("not found")
+}
+
+/// Runs of the probe pod while the service account is missing, and the wait between them: 6 s
+/// of waiting in all.
+const SERVICE_ACCOUNT_RUNS: u32 = 4;
+const SERVICE_ACCOUNT_WAIT: Duration = Duration::from_secs(2);
+/// The cluster ends the probe pod after this, also when the app is gone: longer than the 1 min
+/// `kubectl` waits for it to start plus `curl`'s 10 s.
+const PROBE_DEADLINE: &str = r#"{"apiVersion":"v1","spec":{"activeDeadlineSeconds":120}}"#;
 
 /// Whether a pod that did not run could not get its image, and what its status says.
 /// `None` unless the pod is there and still waiting to start.
@@ -604,6 +672,25 @@ fn waiting_pod(json: &[u8]) -> Option<(bool, String)> {
     Some((pull, said.join("\n")))
 }
 
+/// 프로브 파드 한 번의 접속만 받으면 된다. 요청을 다 읽고 답한다 — 읽지 않은 채 닫으면
+/// 연결이 reset되어, 닿은 주소를 `curl`이 끊긴 연결(56)로 본다.
+async fn answer_probe(listener: tokio::net::TcpListener) {
+    if let Ok((mut sock, _)) = listener.accept().await {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut request, mut part) = (Vec::new(), [0; 1024]);
+        while request.len() < 8192 && !request.windows(4).any(|end| end == b"\r\n\r\n") {
+            match sock.read(&mut part).await {
+                Ok(n) if n > 0 => request.extend_from_slice(&part[..n]),
+                _ => break,
+            }
+        }
+        let _ = sock
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await;
+        let _ = sock.flush().await;
+    }
+}
+
 /// 후보 주소에 임시 리스너를 띄우고, 클러스터 안에서 파드로 접속을 시도한다.
 /// 호스트에서만 확인하면 아무 의미가 없다 — 검증의 주체는 **클러스터**여야 한다.
 async fn probe_candidate(
@@ -619,16 +706,7 @@ async fn probe_candidate(
         .map_err(|e| format!("failed to bind listener: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
 
-    let server = tokio::spawn(async move {
-        // 프로브 파드 한 번의 접속만 받으면 된다.
-        if let Ok((mut sock, _)) = listener.accept().await {
-            use tokio::io::AsyncWriteExt;
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                .await;
-            let _ = sock.flush().await;
-        }
-    });
+    let server = tokio::spawn(answer_probe(listener));
 
     let pod = format!("kubemetal-bridge-probe-{port}");
     // Unique per run: a pod left by an earlier run with the same name cannot answer for this one.
@@ -637,6 +715,7 @@ async fn probe_candidate(
         .map_or(0, |since| since.as_nanos());
     let marker = format!("kubemetal-probe-{port}-{run_id}");
     let url = format!("http://{candidate}:{port}/");
+    let overrides = format!("--overrides={PROBE_DEADLINE}");
     // No `--rm`: the pod's log and status are read before it is removed.
     let args = [
         "--context",
@@ -651,6 +730,7 @@ async fn probe_candidate(
         "--restart=Never",
         "--attach",
         "--quiet",
+        &overrides,
         "--command",
         "--",
         "sh",
@@ -660,7 +740,20 @@ async fn probe_candidate(
         &url,
         &marker,
     ];
-    let result = kubectl.run(args, None, limit).await;
+    let mut runs = 1;
+    let result = loop {
+        let result = kubectl.run(args, None, limit).await;
+        // The pod was refused, so nothing is left to remove and nothing has connected.
+        let waits = result.as_ref().is_ok_and(|output| {
+            probe_exit_code(&output.stdout, &marker).is_none()
+                && service_account_is_missing(&String::from_utf8_lossy(&output.stderr))
+        });
+        if !waits || runs == SERVICE_ACCOUNT_RUNS {
+            break result;
+        }
+        runs += 1;
+        tokio::time::sleep(SERVICE_ACCOUNT_WAIT).await;
+    };
     let outcome = match result {
         Ok(output) => Ok(read_probe(
             kubectl,
@@ -672,6 +765,17 @@ async fn probe_candidate(
             output,
         )
         .await),
+        // What a cut run had printed is still what the pod said.
+        Err(RunError::TimedOut { limit, stdout }) => match probe_exit_code(&stdout, &marker) {
+            Some(code) => Ok(tested(code)),
+            None => Err(run_error(
+                RunError::TimedOut { limit, stdout },
+                "failed to run probe pod",
+                Op::Probe,
+                candidate,
+                &check_command(&["--context", context, "get", "pod", &pod, "-n", namespace]),
+            )),
+        },
         Err(e) => Err(run_error(
             e,
             "failed to run probe pod",
@@ -711,10 +815,6 @@ async fn read_probe(
     marker: &str,
     run: std::process::Output,
 ) -> Probe {
-    let tested = |code| match code {
-        0 => Probe::Reached,
-        code => Probe::Unreachable(code),
-    };
     if let Some(code) = probe_exit_code(&run.stdout, marker) {
         return tested(code);
     }
@@ -802,6 +902,40 @@ mod load_tests {
         std::fs::write(&path, "{not json").unwrap();
         let err = read_deploy_target_file(&path).unwrap_err();
         assert!(err.contains("failed to parse"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #413: older versions saved `unreachable_from_cluster` also when the pod never ran. Only a
+    /// saved result that shows `curl`'s exit code proves the test ran.
+    #[test]
+    fn a_saved_unreachable_without_a_test_result_is_not_probed() {
+        let dir = scratch("legacy-unreachable");
+        let path = dir.join(TARGET_FILE);
+        let load = |bridge: BridgeState| {
+            let mut saved = DeployTarget::for_context("narwhal");
+            saved.bridge = bridge;
+            std::fs::write(&path, serde_json::to_string(&saved).unwrap()).unwrap();
+            read_deploy_target_file(&path).unwrap().bridge
+        };
+        let unreachable = |detail: Option<&str>| BridgeState::Unverified {
+            candidates: vec!["10.0.0.1".into()],
+            reason_code: "unreachable_from_cluster".into(),
+            detail: detail.map(str::to_string),
+        };
+        let not_probed = BridgeState::Unverified {
+            candidates: vec!["10.0.0.1".into()],
+            reason_code: "not_probed".into(),
+            detail: None,
+        };
+        for old in [Some("10.0.0.1: unreachable from cluster"), None] {
+            assert_eq!(load(unreachable(old)), not_probed);
+        }
+        let tested = unreachable(Some("10.0.0.1: curl exit 7"));
+        assert_eq!(load(tested.clone()), tested);
+        let verified = BridgeState::Verified {
+            host: "10.0.0.1".into(),
+        };
+        assert_eq!(load(verified.clone()), verified);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1401,5 +1535,195 @@ mod bounded_tests {
         for namespace in ["a", "kubemetal", "team-ml-2", &"a".repeat(63)] {
             assert_eq!(check_target("-A", namespace), Ok(()), "{namespace}");
         }
+    }
+
+    /// What a real `kubectl` prints for refusals that are not missing permissions.
+    const SA_MISSING: &str = "Error from server (Forbidden): pods \"p\" is forbidden: error looking up service account kubemetal/default: serviceaccount \"default\" not found";
+    const TERMINATING: &str = "Error from server (Forbidden): pods \"p\" is forbidden: unable to create new content in namespace kubemetal because it is being terminated";
+    const QUOTA: &str = "Error from server (Forbidden): pods \"p\" is forbidden: failed quota: compute: must specify limits.cpu";
+    const LIMIT_RANGE: &str = "Error from server (Forbidden): pods \"p\" is forbidden: minimum cpu usage per Container is 100m, but request is 50m";
+
+    #[tokio::test]
+    async fn only_a_missing_permission_is_called_one() {
+        for (said, reason) in [
+            (POD_FORBIDDEN, "probe_forbidden"),
+            (QUOTA, "probe_denied"),
+            (LIMIT_RANGE, "probe_denied"),
+            (TERMINATING, "namespace_terminating"),
+        ] {
+            let run = says(said);
+            let stand = Cluster {
+                run: &run,
+                ..Default::default()
+            }
+            .stand();
+            assert_eq!(unverified(probe(&stand, 3).await).0, reason, "{said}");
+            assert_eq!(runs(&stand), 1, "{said}");
+        }
+    }
+
+    /// Right after a namespace is made its service account may not be there yet.
+    #[tokio::test]
+    async fn a_missing_service_account_is_waited_for_a_few_times() {
+        let missing = says(SA_MISSING);
+        let second = format!(
+            "if [ -e \"$DIR/sa\" ]; then echo \"$m:0\"; else : > \"$DIR/sa\"; {missing}; fi"
+        );
+        let stand = Cluster {
+            run: &second,
+            ..Default::default()
+        }
+        .stand();
+        assert_eq!(
+            probe(&stand, 1).await,
+            BridgeState::Verified {
+                host: "127.0.0.1".into()
+            }
+        );
+        assert_eq!(runs(&stand), 2);
+
+        let stand = Cluster {
+            run: &missing,
+            ..Default::default()
+        }
+        .stand();
+        let started = std::time::Instant::now();
+        let (code, detail) = unverified(probe(&stand, 3).await);
+        assert_eq!(code, "probe_not_run");
+        assert!(
+            detail.contains("serviceaccount \"default\" not found"),
+            "{detail}"
+        );
+        assert_eq!(runs(&stand), 4);
+        assert!(started.elapsed() >= Duration::from_secs(6));
+    }
+
+    /// Only a `curl` code of a connection that was tried and failed says "unreachable".
+    #[tokio::test]
+    async fn what_curl_says_decides_the_reason() {
+        for (code, reason) in [
+            (7, "unreachable_from_cluster"),
+            (28, "unreachable_from_cluster"),
+            (52, "unreachable_from_cluster"),
+            (55, "unreachable_from_cluster"),
+            (56, "unreachable_from_cluster"),
+            (8, "other_answered"),
+            (18, "other_answered"),
+            (22, "other_answered"),
+            (2, "probe_not_run"),
+            (5, "probe_not_run"),
+            (6, "probe_not_run"),
+            (23, "probe_not_run"),
+            (35, "probe_not_run"),
+        ] {
+            let run = format!("echo \"$m:{code}\"; exit {code}");
+            let stand = Cluster {
+                run: &run,
+                ..Default::default()
+            }
+            .stand();
+            let (got, detail) = unverified(probe(&stand, 2).await);
+            assert_eq!(got, reason, "{code}");
+            assert!(detail.contains(&format!("curl exit {code}")), "{detail}");
+            assert_eq!(runs(&stand), 2);
+        }
+    }
+
+    /// Closing with the request unread resets the connection, which `curl` would report as a
+    /// network failure (56) on an address that was reached.
+    #[tokio::test]
+    async fn the_listener_reads_the_request_before_it_closes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+        sock.write_all(&[b'x'; 2000]).await.unwrap();
+        sock.write_all(b"\r\n\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let server = tokio::spawn(answer_probe(listener));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut said = String::new();
+        sock.read_to_string(&mut said).await.expect("not reset");
+        assert!(
+            said.starts_with("HTTP/1.1 200 OK") && said.ends_with("ok"),
+            "{said}"
+        );
+        server.await.unwrap();
+    }
+
+    /// The test ran and printed before `kubectl` was cut.
+    #[tokio::test]
+    async fn a_marker_printed_before_the_cut_is_used() {
+        for (code, state) in [(0, "verified"), (7, "unreachable_from_cluster")] {
+            let stand = Cluster {
+                run: &format!("echo \"$m:{code}\"; {HANG}"),
+                ..Default::default()
+            }
+            .stand();
+            let got = stand
+                .cut(|limit| {
+                    let kubectl = stand.kubectl();
+                    async move {
+                        let candidates = vec!["127.0.0.1".into()];
+                        let limits = (limit, HANG_LIMIT);
+                        probe_candidates(&kubectl, limits, "c", "kubemetal", candidates).await
+                    }
+                })
+                .await;
+            let text = serde_json::to_string(&got).unwrap();
+            assert!(text.contains(state), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_probe_pod_has_a_deadline() {
+        let stand = Cluster {
+            run: "echo \"$m:0\"",
+            ..Default::default()
+        }
+        .stand();
+        probe(&stand, 1).await;
+        let calls = stand.file("calls");
+        assert!(
+            calls.contains(
+                r#"--overrides={"apiVersion":"v1","spec":{"activeDeadlineSeconds":120}}"#
+            ),
+            "{calls}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_address_that_could_not_be_tried_leaves_the_result_unknown() {
+        let stand = Cluster {
+            run: "echo \"$m:7\"; exit 7",
+            ..Default::default()
+        }
+        .stand();
+        // 192.0.2.1 (TEST-NET-1) is no address of this Mac: the listener cannot be bound.
+        let candidates = vec!["192.0.2.1".into(), "127.0.0.1".into()];
+        let limits = (HANG_LIMIT, HANG_LIMIT);
+        let state = probe_candidates(&stand.kubectl(), limits, "c", "kubemetal", candidates).await;
+        let (code, detail) = unverified(state);
+        assert_eq!(code, "probe_not_run");
+        assert!(
+            detail.contains("failed to bind") && detail.contains("curl exit 7"),
+            "{detail}"
+        );
+    }
+
+    /// The same confirmed operation asked twice runs once.
+    #[tokio::test]
+    async fn a_finished_creation_is_not_run_again() {
+        let stand = StandIn::new(
+            "echo \"$*\" >> \"$DIR/calls\"\ncase \"$*\" in *create*) echo 'kind: Namespace';; *) cat >/dev/null;; esac",
+        );
+        let mut expected = confirmed("ext-guard", "kubemetal");
+        expected.operation_id = Some("op-create-413".into());
+        for _ in 0..2 {
+            let made =
+                create_namespace_with(&stand.kubectl(), "ext-guard", "kubemetal", &expected).await;
+            assert_eq!(made, Ok(()));
+        }
+        assert_eq!(stand.file("calls").matches(" apply ").count(), 1);
     }
 }

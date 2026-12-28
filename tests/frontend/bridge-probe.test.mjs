@@ -25,11 +25,16 @@ const reasons = [
   'probe_denied',
   'probe_image_pull',
   'probe_not_run',
+  'namespace_terminating',
+  'other_answered',
+  'namespace_create_failed',
+  'namespace_create_unknown',
+  'detect_failed',
 ];
 
 test('every reason the backend gives has a sentence in both languages', () => {
   const given = new Set(
-    backend.match(/"(no_interface_candidates|unreachable_from_cluster|namespace_missing|probe_[a-z_]+)"/g)
+    backend.match(/"(no_interface_candidates|unreachable_from_cluster|namespace_missing|namespace_terminating|other_answered|probe_[a-z_]+)"/g)
       .map((quoted) => quoted.slice(1, -1)),
   );
   for (const reason of given) assert.ok(reasons.includes(reason), reason);

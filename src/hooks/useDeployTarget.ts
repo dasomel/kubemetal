@@ -5,7 +5,7 @@ import type { BridgeState, DeployTarget, PreflightReport } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
 import { confirmDeployOperation } from '../lib/confirmDeployOperation';
 import { createNamespaceThenDetect } from '../lib/createNamespace';
-import { errorText } from '../lib/forwardRefusal';
+import { errorText, isKubectlTimeout } from '../lib/forwardRefusal';
 import { isExternalTarget } from '../lib/deployTargetScope';
 
 export function useManagedColimaContext() {
@@ -149,7 +149,7 @@ export function useDeployTarget() {
     } catch (err) {
       // 탐지 자체가 실패한 경우도 미검증으로 남긴다 — 임의 주소를 채우지 않는다.
       // 실패 상세는 언어중립 detail로 전달한다(D31) — IPC 오류 문자열은 영문 기술 상세다.
-      setBridgeFor(target, { kind: 'unverified', candidates: [], reason_code: 'not_probed', detail: String(err) });
+      setBridgeFor(target, { kind: 'unverified', candidates: [], reason_code: 'detect_failed', detail: String(err) });
     } finally {
       setBusy(null);
     }
@@ -166,7 +166,13 @@ export function useDeployTarget() {
         detect: detectBridge,
       });
       if (error !== null) {
-        setBridgeFor(target, { kind: 'unverified', candidates: [], reason_code: 'namespace_missing', detail: error });
+        setBridgeFor(target, {
+          kind: 'unverified',
+          candidates: target.bridge.kind === 'unverified' ? target.bridge.candidates : [],
+          // A cut write is neither done nor failed (D72).
+          reason_code: isKubectlTimeout(error) ? 'namespace_create_unknown' : 'namespace_create_failed',
+          detail: error,
+        });
       }
     } finally {
       setBusy(null);

@@ -61,10 +61,12 @@ pub enum BridgeState {
     ///
     /// `reason_code`는 프런트가 i18n 테이블로 매핑하는 안정 코드다(D31) — 언어별 문장은
     /// 여기서 만들지 않는다. IP·개수 등 가변 값은 `detail`에 언어중립으로 담는다.
-    /// 알려진 코드: `not_probed`(아직 탐지 전), `no_interface_candidates`(노드 서브넷과
-    /// 겹치는 호스트 인터페이스 없음), `unreachable_from_cluster`(후보는 있으나 클러스터
-    /// 내부에서 도달 실패 — detail에 후보별 실패 사유), `probe_timeout`(프로브가 제한 시간 안에
-    /// 끝나지 않아 알 수 없음 — detail은 `kubectl_timeout:{json}`).
+    /// 알려진 코드: `not_probed`(아직 탐지 전), `detect_failed`(탐지 자체가 오류), `no_interface_candidates`
+    /// (노드 서브넷과 겹치는 호스트 인터페이스 없음), #413: `unreachable_from_cluster`(파드의 접속
+    /// 시험이 돌았고 연결에 실패), `other_answered`(후보 주소에서 다른 것이 응답), `namespace_missing`/
+    /// `namespace_terminating`/`namespace_create_failed`/`namespace_create_unknown`, `probe_forbidden`/
+    /// `probe_denied`/`probe_image_pull`/`probe_not_run`(시험이 돌지 않아 모름), `probe_timeout`(제한
+    /// 시간 안에 끝나지 않아 알 수 없음 — detail은 `kubectl_timeout:{json}`).
     Unverified {
         candidates: Vec<String>,
         reason_code: String,

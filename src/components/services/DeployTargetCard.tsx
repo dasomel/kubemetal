@@ -206,7 +206,7 @@ export const DeployTargetCard: React.FC = () => {
                     {t(`deployTarget.bridgeReason.${bridge.reason_code}`)}
                     {bridge.detail ? ` — ${errorText(bridge.detail, t)}` : ''}
                   </div>
-                  {bridge.reason_code === 'namespace_missing' && (
+                  {['namespace_missing', 'namespace_create_failed', 'namespace_create_unknown'].includes(bridge.reason_code) && (
                     <button
                       type="button"
                       onClick={() => void createNamespace()}

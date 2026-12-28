@@ -74,7 +74,7 @@ export function useColima(report?: (error: string | null) => void) {
       // #403: a cut apply is neither success nor failure; show what is there now.
       if (isKubectlTimeout(err)) void fetchStatus();
       const cut = isKubectlTimeout(err);
-      const text = cut ? errorText(err, t) : t('cluster.toast.provisionFailed', { error: String(err) });
+      const text = cut ? errorText(err, t) : t('cluster.toast.provisionFailed', { error: errorText(err, t) });
       // The dialog is cut to a few lines; the panel keeps all of it.
       report?.(text);
       await message(text, { title: 'KubeMetal', kind: cut ? 'warning' : 'error' });

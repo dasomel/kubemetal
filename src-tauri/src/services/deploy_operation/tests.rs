@@ -437,3 +437,13 @@ fn deploy_guard_binds_action_and_parameters_and_releases_failed_ids() {
     )
     .is_err());
 }
+
+/// #413: a name no `kubectl` should get is refused before the user is asked to confirm it.
+#[test]
+fn provision_summary_refuses_an_invalid_namespace() {
+    let mut target = DeployTarget::for_context("ext");
+    target.integration_level = Some(IntegrationLevel::FullStack);
+    target.namespace = "-A".into();
+    let why = build_operation_summary("provision_mlops_stack", Some(&target)).unwrap_err();
+    assert!(why.starts_with("invalid_target:"), "{why}");
+}
