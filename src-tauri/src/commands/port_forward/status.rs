@@ -4,6 +4,7 @@
 use tauri::State;
 
 use super::{external, owner, PortForwardState, JOBS};
+use crate::services::deploy_target::DeployTarget;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(test, derive(specta::Type))]
@@ -17,6 +18,9 @@ pub struct ForwardStatus {
     pub target: Option<String>,
     /// Started by this app session, so "stop forwarding" ends it.
     pub tracked: bool,
+    /// The context and namespace the forward names, when it says both (backend only).
+    #[serde(skip)]
+    pub to: Option<(String, String)>,
 }
 
 /// Where a forward to `service` leads. `None` for what the forward did not say.
@@ -48,13 +52,17 @@ pub(crate) fn forward_statuses(
     holds: impl Fn(i32, u16) -> bool,
 ) -> Result<Vec<ForwardStatus>, String> {
     let saved = (context, namespace);
-    let status = |service: &str, leads: (&str, Option<String>), port, tracked| ForwardStatus {
-        service: service.into(),
-        state: leads.0.into(),
-        port,
-        target: leads.1,
-        tracked,
-    };
+    let status =
+        |service: &str, leads: (&str, Option<String>), to: Option<(&str, &str)>, port, tracked| {
+            ForwardStatus {
+                to: to.map(|(c, n)| (c.into(), n.into())),
+                service: service.into(),
+                state: leads.0.into(),
+                port,
+                target: leads.1,
+                tracked,
+            }
+        };
     let mut found: Vec<ForwardStatus> = Vec::new();
     let mut pids = Vec::new();
     {
@@ -63,7 +71,8 @@ pub(crate) fn forward_statuses(
             pids.extend(forward.child.id());
             if forward.proven && forward.alive() {
                 let at = leads(key, Some(&forward.context), Some(&forward.namespace), saved);
-                found.push(status(key, at, forward.port, true));
+                let to = Some((&*forward.context, &*forward.namespace));
+                found.push(status(key, at, to, forward.port, true));
             }
         }
     }
@@ -74,7 +83,8 @@ pub(crate) fn forward_statuses(
             // One for another context was asked for by name and is nobody's saved link.
             if forward.context == context && forward.proven && forward.alive() {
                 let at = ("saved", None);
-                found.push(status("kagent-ui", at, forward.port, true));
+                let to = Some((&*forward.context, &*forward.namespace));
+                found.push(status("kagent-ui", at, to, forward.port, true));
             }
         }
     }
@@ -98,7 +108,8 @@ pub(crate) fn forward_statuses(
                 forward.namespace.as_deref(),
                 saved,
             );
-            outside.push((*pid, status(key, at, *port, false)));
+            let to = forward.context.as_deref().zip(forward.namespace.as_deref());
+            outside.push((*pid, status(key, at, to, *port, false)));
         }
     }
     // Two processes naming one port and different places: which one answers is not known.
@@ -143,12 +154,20 @@ pub async fn get_forwards(
     state: State<'_, PortForwardState>,
 ) -> Result<Vec<ForwardStatus>, String> {
     let target = crate::commands::deploy_target::load_deploy_target(&app)?;
+    current(&target, &state).await
+}
+
+/// The forwards as judged against `target`.
+pub(super) async fn current(
+    target: &DeployTarget,
+    state: &PortForwardState,
+) -> Result<Vec<ForwardStatus>, String> {
     let processes = external::processes().await?;
     let tracked = state.tracked_pids()?;
     let me = owner::Me::this();
     let held = owner::verified(&processes, &target.context, &tracked, &me).await;
     forward_statuses(
-        &state,
+        state,
         &processes,
         &target.context,
         &target.namespace,

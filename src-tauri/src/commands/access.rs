@@ -185,27 +185,6 @@ pub(crate) async fn fetch_seaweedfs_credentials(
     }
 }
 
-/// `data_ingest.rs`/`rag.rs`가 DVC S3 원격 자격증명으로 쓸 (access_key, secret_key)를
-/// 리턴한다. `fetch_seaweedfs_credentials`가 시크릿을 읽지 못하면(K8s 미기동/미프로비저닝)
-/// `seaweedfs-s3-credentials.yaml`의 `stringData` 기본값(`kubemetal`/`kubemetal-local`)으로
-/// 대체한다 — SeaweedFS S3 게이트웨이는 IAM 미설정 시 어떤 자격증명이든 수락하므로 이 값으로도
-/// DVC push가 동작한다(D13/D21). CLI 인자 대신 호출부가 env var로 자식 프로세스에 주입한다
-/// (`ps`로 프로세스 인자가 노출되는 경로를 피하기 위함).
-pub(crate) async fn resolve_s3_credentials() -> (String, String) {
-    let (context, namespace) = crate::services::deploy_target::active_context();
-    let (creds, _) = fetch_seaweedfs_credentials(&context, &namespace).await;
-    let mut access_key = "kubemetal".to_string();
-    let mut secret_key = "kubemetal-local".to_string();
-    for c in creds {
-        match c.key.as_str() {
-            "access-key-id" => access_key = c.value,
-            "secret-access-key" => secret_key = c.value,
-            _ => {}
-        }
-    }
-    (access_key, secret_key)
-}
-
 /// #387: what is shown for a forwarded service. `answers` is whether its port gave a healthy
 /// response; without a forward to the saved target behind it that proves nothing, and the
 /// saved target's credentials are not shown beside it.
@@ -340,6 +319,7 @@ mod tests {
             port: 8334,
             target: None,
             tracked: false,
+            to: None,
         };
         let shown = |state: Option<&str>, answers| {
             let forward = state.map(forward);
@@ -371,7 +351,7 @@ mod tests {
     }
 
     /// SeaweedFS S3 플레이스홀더 자격증명은 **네 곳**에 같은 값으로 존재한다:
-    /// 매니페스트(`seaweedfs-s3-credentials.yaml`), Rust 폴백(`resolve_s3_credentials`),
+    /// 매니페스트(`seaweedfs-s3-credentials.yaml`), Rust 폴백(`port_forward::target::s3_remote`),
     /// 그리고 파이썬 두 곳(`ingest_host.py`·`rag_host.py`의 env 기본값).
     ///
     /// 파생시킬 수가 없다 — 파이썬은 앱 없이 단독 실행될 수 있어야 하고, 매니페스트는
@@ -384,7 +364,7 @@ mod tests {
         const INGEST: &str = include_str!("../../../scripts/data/ingest_host.py");
         const RAG: &str = include_str!("../../../scripts/rag/rag_host.py");
 
-        // Rust 폴백이 기준값이다(`resolve_s3_credentials`와 같은 리터럴).
+        // Rust 폴백이 기준값이다(`port_forward::target::s3_remote`와 같은 리터럴).
         let (access, secret) = ("kubemetal", "kubemetal-local");
 
         assert!(

@@ -1,14 +1,16 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
+use crate::commands::port_forward::target::{Endpoint, Reading, Refusal};
+use crate::services::model_download;
 use crate::services::model_download::fetch::{self, RemoteFile};
 use crate::services::model_download::{AttemptIdentity, DownloadFailure};
 use crate::services::process::external_command;
-use crate::services::{model_download, ports};
 
 /// Hugging Face `/api/models?search=...` 실측 스키마(2026-07-21, `Qwen/Qwen3-*` 대상 확인)
 /// 응답에는 `_id`, `tags`, `library_name` 등 다른 필드도 있으나 여기서 쓰는 필드만 매핑한다.
@@ -720,16 +722,46 @@ pub(crate) fn list_local_models_at(root: &Path) -> Result<Vec<LocalModel>, Strin
 }
 
 #[tauri::command]
-pub async fn upload_model_to_storage(repo_id: String) -> Result<String, String> {
+pub async fn upload_model_to_storage(
+    app: tauri::AppHandle,
+    repo_id: String,
+) -> Result<String, String> {
     validate_repo_id(&repo_id)?;
-    let repo_slug = slug(&repo_id);
-    let dir = models_root()?.join(&repo_slug);
+    let dir = models_root()?.join(slug(&repo_id));
     if !dir.is_dir() {
         return Err(format!(
             "Local model directory not found for {repo_id}: {}",
             dir.display()
         ));
     }
+    upload_dir(&dir, &repo_id, || Reading::take(&app)).await
+}
+
+/// The endpoint every request of one operation goes to. `read` is asked again before each
+/// further request: if the forward now leads elsewhere, the operation stops.
+async fn still_at<F: Future<Output = Result<Reading, String>>>(
+    read: &impl Fn() -> F,
+    service: &'static str,
+    first: &Endpoint,
+    sent: usize,
+) -> Result<(), String> {
+    let reading = read().await?;
+    let refusal = match reading.endpoint(service) {
+        Ok(now) if now == *first => return Ok(()),
+        Ok(_) => reading.refusal("moved", service),
+        Err(refusal) => refusal,
+    };
+    Err(Refusal { sent, ..refusal }.into())
+}
+
+/// D70: nothing is sent unless the forward leads to the saved target.
+async fn upload_dir<F: Future<Output = Result<Reading, String>>>(
+    dir: &Path,
+    repo_id: &str,
+    read: impl Fn() -> F,
+) -> Result<String, String> {
+    let repo_slug = slug(repo_id);
+    let s3 = read().await?.endpoint("seaweedfs-s3")?;
 
     let create_bucket = external_command("curl")?
         .args([
@@ -740,7 +772,7 @@ pub async fn upload_model_to_storage(repo_id: String) -> Result<String, String> 
             "%{http_code}",
             "-X",
             "PUT",
-            &format!("{}/models", ports::local_url("seaweedfs-s3")),
+            &format!("{}/models", s3.url),
         ])
         .output()
         .await
@@ -756,25 +788,27 @@ pub async fn upload_model_to_storage(repo_id: String) -> Result<String, String> 
         ));
     }
 
-    let files = list_repo_files(&dir).map_err(|e| format!("Failed to list local files: {e}"))?;
+    let files = list_repo_files(dir).map_err(|e| format!("Failed to list local files: {e}"))?;
     if files.is_empty() {
         return Err(format!("{repo_id}: no local files to upload."));
     }
 
-    for rel in &files {
+    for (sent, rel) in files.iter().enumerate() {
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         // 로컬 디렉터리 스캔이라 위험도는 낮지만, S3 키로 쓰기 전 동일한 safe_rel 규칙으로
         // 정규화/재검증한다(이중 방어 원칙을 업로드 경로에도 동일 적용).
         let safe_rel_path = safe_rel(&rel_str)?;
         let abs = dir.join(&safe_rel_path);
-        if !abs.starts_with(&dir) {
+        if !abs.starts_with(dir) {
             return Err(format!("Path traversal detected: {rel_str}"));
         }
         let url = format!(
             "{}/models/{repo_slug}/{}",
-            ports::local_url("seaweedfs-s3"),
+            s3.url,
             rel_to_url_path(&safe_rel_path)
         );
+        // The bucket request was accepted, and so were the files before this one.
+        still_at(&read, "seaweedfs-s3", &s3, sent + 1).await?;
         let out = external_command("curl")?
             .args(UPLOAD_CURL_ARGS)
             .arg(&abs)
@@ -834,9 +868,20 @@ fn list_repo_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 #[tauri::command]
-pub async fn register_model_mlflow(repo_id: String) -> Result<String, String> {
+pub async fn register_model_mlflow(
+    app: tauri::AppHandle,
+    repo_id: String,
+) -> Result<String, String> {
     validate_repo_id(&repo_id)?;
-    let repo_slug = slug(&repo_id);
+    register_at(&repo_id, || Reading::take(&app)).await
+}
+
+async fn register_at<F: Future<Output = Result<Reading, String>>>(
+    repo_id: &str,
+    read: impl Fn() -> F,
+) -> Result<String, String> {
+    let repo_slug = slug(repo_id);
+    let mlflow = read().await?.endpoint("mlflow")?;
 
     let create_body = serde_json::json!({ "name": repo_slug }).to_string();
     let create_out = external_command("curl")?
@@ -848,10 +893,7 @@ pub async fn register_model_mlflow(repo_id: String) -> Result<String, String> {
             "Content-Type: application/json",
             "-d",
             &create_body,
-            &format!(
-                "{}/api/2.0/mlflow/registered-models/create",
-                ports::local_url("mlflow")
-            ),
+            &format!("{}/api/2.0/mlflow/registered-models/create", mlflow.url),
         ])
         .output()
         .await
@@ -877,6 +919,7 @@ pub async fn register_model_mlflow(repo_id: String) -> Result<String, String> {
 
     let source = format!("s3://models/{repo_slug}");
     let version_body = serde_json::json!({ "name": repo_slug, "source": source }).to_string();
+    still_at(&read, "mlflow", &mlflow, 1).await?;
     let version_out = external_command("curl")?
         .args([
             "-s",
@@ -886,10 +929,7 @@ pub async fn register_model_mlflow(repo_id: String) -> Result<String, String> {
             "Content-Type: application/json",
             "-d",
             &version_body,
-            &format!(
-                "{}/api/2.0/mlflow/model-versions/create",
-                ports::local_url("mlflow")
-            ),
+            &format!("{}/api/2.0/mlflow/model-versions/create", mlflow.url),
         ])
         .output()
         .await
@@ -918,14 +958,17 @@ pub async fn register_model_mlflow(repo_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn list_registered_models() -> Result<Vec<RegisteredModel>, String> {
+pub async fn list_registered_models(app: tauri::AppHandle) -> Result<Vec<RegisteredModel>, String> {
+    list_at(&Reading::take(&app).await?).await
+}
+
+/// Another cluster's registry is not shown as the saved target's (D70).
+async fn list_at(reading: &Reading) -> Result<Vec<RegisteredModel>, String> {
+    let mlflow = reading.endpoint("mlflow")?;
     let output = external_command("curl")?
         .args([
             "-s",
-            &format!(
-                "{}/api/2.0/mlflow/registered-models/search",
-                ports::local_url("mlflow")
-            ),
+            &format!("{}/api/2.0/mlflow/registered-models/search", mlflow.url),
         ])
         .output()
         .await
@@ -1606,3 +1649,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod target_tests;

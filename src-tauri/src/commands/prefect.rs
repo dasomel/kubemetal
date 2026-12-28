@@ -8,14 +8,29 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use crate::commands::mlx::{
     venv_pip, venv_python, EnvSetupStatus, MlxRuntime, MlxState, ServingStatus,
 };
-use crate::services::ports;
+use crate::commands::port_forward::target::{Endpoint, Reading};
 use crate::services::process::{augmented_path, external_command, resolve_bundled_resource};
 
-/// 포트포워딩이 실제로 잡은 호스트 포트 기준의 Prefect REST 베이스 URL. 상수가 아니라
-/// 함수인 이유는 D1 포트(4200)가 점유돼 대체 포트로 밀렸을 수 있기 때문이다(D1 개정).
-/// `host_runner.py`도 이 값을 `PREFECT_API_URL` 환경변수로 그대로 주입받는다.
-fn prefect_api_base() -> String {
-    format!("{}/api", ports::local_url("prefect"))
+/// D70: where a runner was started to work. Both forwards led to the saved target then.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RunnerTarget {
+    prefect: Endpoint,
+    mlflow: Endpoint,
+}
+
+impl RunnerTarget {
+    /// The port is the verified forward's own, which can be a substitute one (D1).
+    fn of(reading: &Reading) -> Result<Self, String> {
+        Ok(Self {
+            prefect: reading.endpoint("prefect")?,
+            mlflow: reading.endpoint("mlflow")?,
+        })
+    }
+
+    /// `host_runner.py` gets this as `PREFECT_API_URL`.
+    fn prefect_api(&self) -> String {
+        format!("{}/api", self.prefect.url)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -36,6 +51,8 @@ pub struct PrefectStatus {
     pub runner_running: bool,
     pub runner_pid: Option<u32>,
     pub recent_runs: Vec<FlowRunInfo>,
+    /// Why the runs were not read (D70), so that "no runs" is not shown in their place.
+    pub recent_runs_refusal: Option<String>,
 }
 
 /// Phase 4b — `docs/05-mlops-research.md` Q2, D20. MLflow REST `runs/search`
@@ -58,6 +75,8 @@ pub struct PrefectState {
     /// 있으므로 별도 Mutex로 분리한다.
     pub eval_env_setup: Mutex<EnvSetupStatus>,
     pub runner_pid: Mutex<Option<u32>>,
+    /// What the running runner was started with.
+    pub(crate) runner_target: Mutex<Option<RunnerTarget>>,
     pub last_runner_error: Mutex<Option<String>>,
 }
 
@@ -165,17 +184,18 @@ async fn check_eval_env_installed() -> bool {
 
 /// `POST /flow_runs/filter`(실기기 실측, 2026-07-23 prefect 3.7.8)로 최근 실행 5건을
 /// 최신순으로 조회한다. 포워딩 미활성 등 어떤 이유로든 실패하면 빈 배열을 반환한다.
-async fn fetch_recent_flow_runs() -> Vec<FlowRunInfo> {
+async fn fetch_recent_flow_runs(reading: &Reading) -> Result<Vec<FlowRunInfo>, String> {
+    let prefect = reading.endpoint("prefect")?;
     let body = serde_json::json!({ "limit": 5, "sort": "START_TIME_DESC" });
-    let Some(value) =
-        curl_post_json(&format!("{}/flow_runs/filter", prefect_api_base()), &body).await
-    else {
-        return Vec::new();
+    let url = format!("{}/api/flow_runs/filter", prefect.url);
+    let Some(value) = curl_post_json(&url, &body).await else {
+        return Ok(Vec::new());
     };
     let Some(arr) = value.as_array() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    arr.iter()
+    let runs = arr
+        .iter()
         .filter_map(|r| {
             Some(FlowRunInfo {
                 id: r.get("id")?.as_str()?.to_string(),
@@ -196,11 +216,15 @@ async fn fetch_recent_flow_runs() -> Vec<FlowRunInfo> {
                     .to_string(),
             })
         })
-        .collect()
+        .collect();
+    Ok(runs)
 }
 
 #[tauri::command]
-pub async fn get_prefect_status(state: State<'_, PrefectState>) -> Result<PrefectStatus, String> {
+pub async fn get_prefect_status(
+    app: tauri::AppHandle,
+    state: State<'_, PrefectState>,
+) -> Result<PrefectStatus, String> {
     let (server_ready, env_installed, eval_env_installed) = tokio::join!(
         check_prefect_server_ready(),
         check_prefect_env_installed(),
@@ -208,10 +232,17 @@ pub async fn get_prefect_status(state: State<'_, PrefectState>) -> Result<Prefec
     );
 
     let runner_pid = *state.runner_pid.lock().map_err(|e| e.to_string())?;
-    let recent_runs = if server_ready {
-        fetch_recent_flow_runs().await
-    } else {
-        Vec::new()
+    // Another cluster's runs are not listed as the saved target's (D70).
+    let runs = match server_ready {
+        true => match Reading::take(&app).await {
+            Ok(reading) => fetch_recent_flow_runs(&reading).await,
+            Err(e) => Err(e),
+        },
+        false => Ok(Vec::new()),
+    };
+    let (recent_runs, recent_runs_refusal) = match runs {
+        Ok(runs) => (runs, None),
+        Err(e) => (Vec::new(), Some(e)),
     };
 
     Ok(PrefectStatus {
@@ -221,6 +252,7 @@ pub async fn get_prefect_status(state: State<'_, PrefectState>) -> Result<Prefec
         runner_running: runner_pid.is_some(),
         runner_pid,
         recent_runs,
+        recent_runs_refusal,
     })
 }
 
@@ -429,6 +461,8 @@ pub async fn start_prefect_runner(
 ) -> Result<String, String> {
     // D60: the venv is being swapped out — do not install into or run from it.
     crate::commands::mlx::refuse_during_env_rebuild(&app, "start the Prefect runner")?;
+    // D70: the runner polls one cluster and records into its MLflow.
+    let target = RunnerTarget::of(&Reading::take(&app).await?)?;
     // "이미 실행 중" 체크와 상태 세팅을 같은 락 스코프 안에서 원자적으로 수행해 TOCTOU를
     // 없앤다(mlx.rs::run_mlx_finetune과 동일 패턴) — 체크 이후 스폰 이전에 락을 놓아버리면
     // 동시에 들어온 두 번째 호출이 같은 체크를 통과해 러너를 중복 기동할 수 있다. sentinel
@@ -468,10 +502,10 @@ pub async fn start_prefect_runner(
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .env("PATH", augmented_path())
-            .env("PREFECT_API_URL", prefect_api_base())
+            .env("PREFECT_API_URL", target.prefect_api())
             // 평가 결과 기록 대상도 같은 이유로 주입한다 — host_runner.py의 폴백은
             // 5001 고정이라 대체 포트가 선택되면 기록이 사라진다(D1 개정).
-            .env("MLFLOW_TRACKING_URI", ports::local_url("mlflow"))
+            .env("MLFLOW_TRACKING_URI", &target.mlflow.url)
             .process_group(0)
             .spawn()
             .map_err(|e| format!("Failed to start Prefect runner: {e}"))?;
@@ -483,6 +517,7 @@ pub async fn start_prefect_runner(
 
     match spawn_result {
         Ok((pid, child)) => {
+            *state.runner_target.lock().map_err(|e| e.to_string())? = Some(target);
             {
                 let mut guard = state.runner_pid.lock().map_err(|e| e.to_string())?;
                 *guard = Some(pid);
@@ -543,12 +578,6 @@ pub async fn stop_prefect_runner(state: State<'_, PrefectState>) -> Result<Strin
     Ok("Stopped Prefect runner.".into())
 }
 
-/// MLflow REST 호출 베이스 — 포워딩이 실제로 잡은 호스트 포트를 따른다
-/// (`modelhub.rs`·`access.rs`와 같은 출처인 `services::ports`).
-fn mlflow_base() -> String {
-    ports::local_url("mlflow")
-}
-
 /// The evaluate deployment this app triggers. Mirrors `host_runner.py`; renamed for D66 so a
 /// runner started by an older build never gets the run and the lookup can say to restart it.
 const EVALUATE_DEPLOYMENT: &str = "served-model";
@@ -599,6 +628,8 @@ fn evaluation_parameters(
 /// `localhost`를 쓰지 않는다(mistakes-log.md 2026-07-21 macOS 항목).
 #[tauri::command]
 pub async fn trigger_evaluate_flow(
+    app: tauri::AppHandle,
+    state: State<'_, PrefectState>,
     mlx_state: State<'_, MlxState>,
     tasks: String,
     limit: u32,
@@ -615,9 +646,36 @@ pub async fn trigger_evaluate_flow(
     let serving = mlx_state.serving.lock().map_err(|e| e.to_string())?.clone();
     let parameters = evaluation_parameters(serving, serving_port, &tasks, limit)?;
 
+    // A runner started outside this app has no record; its deployment is used as before.
+    let running = state
+        .runner_pid
+        .lock()
+        .map_err(|e| e.to_string())?
+        .is_some();
+    let runner = state
+        .runner_target
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let reading = Reading::take(&app).await?;
+    create_flow_run(&reading, runner.filter(|_| running).as_ref(), parameters).await
+}
+
+/// D70: both the flow run and the metrics it records go to the saved target, or nothing is
+/// created.
+async fn create_flow_run(
+    reading: &Reading,
+    runner: Option<&RunnerTarget>,
+    parameters: serde_json::Value,
+) -> Result<String, String> {
+    let target = RunnerTarget::of(reading)?;
+    if runner.is_some_and(|started| *started != target) {
+        return Err(reading.refusal("runner_stale", "prefect").into());
+    }
+    let api = target.prefect_api();
+
     let deployment = curl_get_json(&format!(
-        "{}/deployments/name/evaluate/{EVALUATE_DEPLOYMENT}",
-        prefect_api_base()
+        "{api}/deployments/name/evaluate/{EVALUATE_DEPLOYMENT}"
     ))
     .await
     .ok_or_else(|| {
@@ -636,10 +694,7 @@ pub async fn trigger_evaluate_flow(
     let body = serde_json::json!({ "parameters": parameters });
 
     let run = curl_post_json(
-        &format!(
-            "{}/deployments/{deployment_id}/create_flow_run",
-            prefect_api_base()
-        ),
+        &format!("{api}/deployments/{deployment_id}/create_flow_run"),
         &body,
     )
     .await
@@ -657,10 +712,16 @@ pub async fn trigger_evaluate_flow(
 /// 아직 없거나(평가를 한 번도 실행하지 않음) MLflow에 연결할 수 없으면 빈 배열을 반환한다
 /// (다른 조회 커맨드들과 동일한 "실패 시 빈 값" 규칙).
 #[tauri::command]
-pub async fn get_eval_results() -> Result<Vec<EvalMetric>, String> {
+pub async fn get_eval_results(app: tauri::AppHandle) -> Result<Vec<EvalMetric>, String> {
+    eval_results_at(&Reading::take(&app).await?).await
+}
+
+/// Refused unless MLflow is the saved target's (D70): an empty list would read as "none".
+async fn eval_results_at(reading: &Reading) -> Result<Vec<EvalMetric>, String> {
+    let mlflow = reading.endpoint("mlflow")?;
     let Some(exp) = curl_get_json(&format!(
         "{}/api/2.0/mlflow/experiments/get-by-name?experiment_name=kubemetal-eval",
-        mlflow_base()
+        mlflow.url
     ))
     .await
     else {
@@ -679,11 +740,8 @@ pub async fn get_eval_results() -> Result<Vec<EvalMetric>, String> {
         "max_results": 10,
         "order_by": ["attribute.start_time DESC"],
     });
-    let Some(search) = curl_post_json(
-        &format!("{}/api/2.0/mlflow/runs/search", mlflow_base()),
-        &body,
-    )
-    .await
+    let Some(search) =
+        curl_post_json(&format!("{}/api/2.0/mlflow/runs/search", mlflow.url), &body).await
     else {
         return Ok(Vec::new());
     };
@@ -805,3 +863,6 @@ mod tests {
         assert!(runner.contains(&format!("to_deployment(name=\"{EVALUATE_DEPLOYMENT}\")")));
     }
 }
+
+#[cfg(test)]
+mod target_tests;

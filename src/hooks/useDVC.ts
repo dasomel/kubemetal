@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { DvcStatus } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { errorText } from '../lib/forwardRefusal';
 
 export function useDVC(active: boolean = false) {
   const { t } = useTranslation();
@@ -32,7 +33,7 @@ export function useDVC(active: boolean = false) {
         await message(res || t('dvc.toast.initDone'), { title: 'KubeMetal', kind: 'info' });
         await fetchStatus();
       } catch (err) {
-        await message(t('dvc.toast.initFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+        await message(t('dvc.toast.initFailed', { error: errorText(err, t) }), { title: 'KubeMetal', kind: 'error' });
       } finally {
         setInitializing(false);
       }
@@ -53,7 +54,7 @@ export function useDVC(active: boolean = false) {
         await message(res || t('dvc.toast.tagDone'), { title: 'KubeMetal', kind: 'info' });
         await fetchStatus();
       } catch (err) {
-        await message(t('dvc.toast.tagFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+        await message(t('dvc.toast.tagFailed', { error: errorText(err, t) }), { title: 'KubeMetal', kind: 'error' });
       } finally {
         setCreatingTag(false);
       }

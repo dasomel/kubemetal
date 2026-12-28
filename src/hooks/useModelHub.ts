@@ -5,6 +5,7 @@ import type { HfModel, DownloadStatus, LocalModel, ModelDownloadStaging, Removed
 import { createStagingReader } from '../lib/modelDownloadStaging';
 import type { StagingSnapshot } from '../lib/modelDownloadStaging';
 import { useTranslation } from '../i18n/i18nContext';
+import { errorText } from '../lib/forwardRefusal';
 
 export function useModelHub() {
   const { t } = useTranslation();
@@ -146,7 +147,7 @@ ${t('modelhub.staging.removeConfirmUnproven')}` : '');
       await message(res || t('modelhub.toast.uploadDone', { repoId }), { title: 'KubeMetal', kind: 'info' });
       setUploadedIds((prev) => new Set(prev).add(repoId));
     } catch (err) {
-      await message(t('modelhub.toast.uploadFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+      await message(t('modelhub.toast.uploadFailed', { error: errorText(err, t) }), { title: 'KubeMetal', kind: 'error' });
     } finally {
       setUploadingIds((prev) => {
         const next = new Set(prev);
@@ -163,7 +164,7 @@ ${t('modelhub.staging.removeConfirmUnproven')}` : '');
       await message(res || t('modelhub.toast.registerDone', { repoId }), { title: 'KubeMetal', kind: 'info' });
       setRegisteredIds((prev) => new Set(prev).add(repoId));
     } catch (err) {
-      await message(t('modelhub.toast.registerFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+      await message(t('modelhub.toast.registerFailed', { error: errorText(err, t) }), { title: 'KubeMetal', kind: 'error' });
     } finally {
       setRegisteringIds((prev) => {
         const next = new Set(prev);

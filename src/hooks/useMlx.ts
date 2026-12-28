@@ -15,6 +15,7 @@ import type {
   TrainingDatasetInspection,
 } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { errorText } from '../lib/forwardRefusal';
 
 export type AdapterAttemptState =
   | 'created'
@@ -163,7 +164,7 @@ export function useMlx() {
       await message(t('mlx.toast.finetuneStarted', { pid }), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
-      await message(t('mlx.toast.finetuneStartFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+      await message(t('mlx.toast.finetuneStartFailed', { error: errorText(err, t) }), { title: 'KubeMetal', kind: 'error' });
     } finally {
       setStartingTraining(false);
     }

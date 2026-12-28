@@ -12,7 +12,11 @@ import type {
   BackendDagNodeState,
   IngestedDatasetInfo,
   IngestStatusResponse,
+  ForwardStatus,
 } from '../types/ipc';
+import { errorText } from '../lib/forwardRefusal';
+import { nodeToOpen } from '../lib/ingestNodes';
+import { savedForwardUrl } from '../lib/forwards';
 
 const defaultConfig: DataIngestConfig = {
   source_type: 'web',
@@ -85,21 +89,24 @@ function createInitialNodes(t: (key: string, params?: Record<string, string | nu
 // (백엔드는 python 서브프로세스가 끝날 때까지 블로킹하는 단일 호출이라 중간 단계 스트리밍은 제공하지 않는다.)
 function applyBackendNodes(
   base: Record<DagNodeId, DagNodeMetric>,
-  backendNodes: BackendDagNodeState[]
+  backendNodes: BackendDagNodeState[],
+  t: (key: string, params?: Record<string, string | number>) => string
 ): Record<DagNodeId, DagNodeMetric> {
   const next = { ...base };
   for (const bn of backendNodes) {
     const nodeId = BACKEND_NODE_ID_MAP[bn.node_id];
     if (!nodeId) continue;
     const status = BACKEND_STATUS_MAP[bn.status] || 'idle';
+    // D70: a refused backup carries a code, not a sentence.
+    const details = errorText(bn.details, t);
     next[nodeId] = {
       ...next[nodeId],
       status,
       items_processed: bn.items_processed,
       duration_ms: Math.round(bn.duration_sec * 1000),
-      logs: [`[${ts()}] ${bn.details}`],
-      details: { info: bn.details },
-      error_message: status === 'error' ? bn.details : undefined,
+      logs: [`[${ts()}] ${details}`],
+      details: { info: details },
+      error_message: status === 'error' ? details : undefined,
     };
   }
   return next;
@@ -189,6 +196,15 @@ export function useDataIngest() {
       }
     }, 2000);
 
+    // D70: said before the wait. The backend judges again when the backup starts.
+    if (runConfig.auto_dvc_backup) {
+      const forwards = await invoke<ForwardStatus[]>('get_forwards').catch(() => []);
+      if (!savedForwardUrl(forwards, 'seaweedfs-s3')) {
+        currentNodes.ingest.logs.push(t('dataIngest.log.backupWillBeRefused', { time: ts() }));
+        updateRun('running', 'ingest', currentNodes);
+      }
+    }
+
     try {
       // 백엔드 계약(src-tauri/src/commands/data_ingest.rs::IngestConfig, rename_all = "camelCase"):
       // 커맨드 인자는 단일 config 객체이며 필드는 camelCase — snake_case 개별 인자가 아니다.
@@ -203,7 +219,9 @@ export function useDataIngest() {
         },
       });
 
-      currentNodes = applyBackendNodes(currentNodes, result.dag_nodes);
+      currentNodes = applyBackendNodes(currentNodes, result.dag_nodes, t);
+      const attention = nodeToOpen(result.dag_nodes);
+      if (attention) setActiveNodeId(BACKEND_NODE_ID_MAP[attention]);
       const overallStatus: DagNodeStatus = result.status === 'ok' ? 'success' : 'error';
       updateRun(overallStatus, undefined, currentNodes, new Date().toISOString());
 
@@ -212,7 +230,7 @@ export function useDataIngest() {
       }
     } catch (err: any) {
       // Rust가 실패 시 구조화된 dag_nodes 없이 오류 문자열만 반환하므로, 진행 중이던 노드에 오류를 표기한다.
-      const errMessage = String(err?.message || err);
+      const errMessage = errorText(err?.message || err, t);
       const failedNodeId =
         (Object.keys(currentNodes) as DagNodeId[]).find((id) => currentNodes[id].status === 'running') || 'ingest';
 

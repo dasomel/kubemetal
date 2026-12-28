@@ -1,14 +1,15 @@
+use std::future::Future;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
-use crate::commands::access::resolve_s3_credentials;
+use crate::commands::access::CredentialItem;
 use crate::commands::mlx::{validate_home_subpath, venv_python};
-use crate::commands::rag::default_lancedb_dir;
-use crate::services::ports;
+use crate::commands::port_forward::target::{s3_upload, saved_credentials, Reading, S3Remote};
+use crate::commands::rag::{default_lancedb_dir, run_dvc_commit};
 use crate::services::process::{augmented_path, resolve_bundled_resource};
 
 /// `run_data_ingest`의 IPC 계약(프론트 레인과 합의): 커맨드 인자는 단일 `config` 객체이며,
@@ -24,7 +25,6 @@ pub struct IngestConfig {
     pub chunk_size: Option<u32>,
     pub chunk_overlap: Option<u32>,
     pub enable_dvc_backup: Option<bool>,
-    pub dvc_remote_url: Option<String>,
     pub dvc_bucket: Option<String>,
     #[serde(default)]
     pub overwrite_existing: Option<bool>,
@@ -250,6 +250,67 @@ pub fn list_datasets_in_db() -> Vec<IngestedDatasetInfo> {
     datasets
 }
 
+/// The pipeline runs without `--dvc-backup`, so its backup node says "skipped" until this.
+fn record_backup(result: &mut IngestFlowResult, outcome: Result<String, String>, seconds: f64) {
+    result.total_duration_sec += seconds;
+    result.dvc_backed_up = outcome.is_ok();
+    for node in &mut result.dag_nodes {
+        if node.node_id != "dvc_backup" {
+            continue;
+        }
+        node.duration_sec = seconds;
+        node.items_processed = u32::from(outcome.is_ok());
+        (node.status, node.details) = match &outcome {
+            Ok(done) => ("completed".into(), done.clone()),
+            Err(reason) => ("failed".into(), reason.clone()),
+        };
+    }
+}
+
+/// What is backed up: the collection's table, or the whole store when it has none of its own
+/// (JSON fallback). A table that is a link out of the store is not this collection's data.
+fn backup_source(db_dir: &Path, collection: &str) -> Result<PathBuf, String> {
+    let table = db_dir.join(format!("{collection}.lance"));
+    if !table.exists() {
+        return Ok(db_dir.to_path_buf());
+    }
+    let real = |path: &Path| {
+        std::fs::canonicalize(path).map_err(|e| format!("Cannot resolve {}: {e}", path.display()))
+    };
+    if !real(&table)?.starts_with(real(db_dir)?) {
+        return Err(format!(
+            "{} is a link to outside {}",
+            table.display(),
+            db_dir.display()
+        ));
+    }
+    Ok(table)
+}
+
+/// D70: the backup is its own step after the indexing, which can take many minutes. The
+/// forward and the credentials are read only then, and a refused or failed backup is recorded
+/// on the result instead of discarding it.
+async fn ingest_then_back_up<R, F, P>(
+    ingest: impl Future<Output = Result<IngestFlowResult, String>>,
+    backup: bool,
+    read: impl Fn() -> R,
+    fetch: impl FnOnce(String, String) -> F,
+    push: impl FnOnce(S3Remote) -> P,
+) -> Result<IngestFlowResult, String>
+where
+    R: Future<Output = Result<Reading, String>>,
+    F: Future<Output = Vec<CredentialItem>>,
+    P: Future<Output = Result<String, String>>,
+{
+    let mut result = ingest.await?;
+    if backup {
+        let started = std::time::Instant::now();
+        let outcome = s3_upload(read, fetch, push).await;
+        record_backup(&mut result, outcome, started.elapsed().as_secs_f64());
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn run_data_ingest(
     app: tauri::AppHandle,
@@ -264,7 +325,6 @@ pub async fn run_data_ingest(
         chunk_size,
         chunk_overlap,
         enable_dvc_backup,
-        dvc_remote_url,
         dvc_bucket,
         overwrite_existing,
     } = config;
@@ -331,28 +391,33 @@ pub async fn run_data_ingest(
         cmd.arg("--overwrite-existing");
     }
 
-    if enable_dvc_backup.unwrap_or(false) {
-        cmd.arg("--dvc-backup");
-        // 호출자가 지정하지 않으면 포워딩이 실제로 잡은 S3 포트를 명시로 넘긴다.
-        // 파이썬 쪽 기본값(8333 고정)에 맡기면 대체 포트로 밀렸을 때 조용히 어긋난다.
-        match dvc_remote_url {
-            Some(ref r_url) => {
-                cmd.arg("--remote-url").arg(r_url);
-            }
-            None => {
-                cmd.arg("--remote-url")
-                    .arg(ports::local_url("seaweedfs-s3"));
-            }
-        }
-        if let Some(ref bucket) = dvc_bucket {
-            cmd.arg("--bucket").arg(bucket);
-        }
-        // D13/D21: 크리덴셜은 CLI 인자(ps로 노출됨)가 아니라 env var로 주입한다.
-        let (s3_access_key, s3_secret_key) = resolve_s3_credentials().await;
-        cmd.env("KUBEMETAL_S3_ACCESS_KEY", &s3_access_key)
-            .env("KUBEMETAL_S3_SECRET_KEY", &s3_secret_key);
-    }
+    let backup = enable_dvc_backup.unwrap_or(false);
+    let rag_script = resolve_bundled_resource(&resource_dir, "scripts/rag/rag_host.py");
+    let bucket = dvc_bucket.unwrap_or_else(|| "dvc-repo".to_string());
+    let message = format!("Ingest {collection}");
+    let result = ingest_then_back_up(
+        run_pipeline(cmd, &state),
+        backup,
+        || Reading::take(&app),
+        saved_credentials,
+        |remote| async {
+            let source = backup_source(&db_dir, &collection)?;
+            run_dvc_commit(&py_cmd, &rag_script, &source, remote, &bucket, &message).await
+        },
+    )
+    .await?;
 
+    if let Ok(mut guard) = state.last_result.lock() {
+        *guard = Some(result.clone());
+    }
+    Ok(result)
+}
+
+/// Returns once the ingest process has exited: a backup must not copy data still being written.
+async fn run_pipeline(
+    mut cmd: tokio::process::Command,
+    state: &DataIngestState,
+) -> Result<IngestFlowResult, String> {
     let output = cmd
         .output()
         .await
@@ -367,11 +432,11 @@ pub async fn run_data_ingest(
     let result: IngestFlowResult = serde_json::from_str(&stdout_str)
         .map_err(|e| format!("JSON parsing failed ({e}): {stdout_str}"))?;
 
-    if let Ok(mut guard) = state.last_result.lock() {
-        *guard = Some(result.clone());
-    }
-
     if result.status != "ok" {
+        // A failed run is what the status query shows too.
+        if let Ok(mut guard) = state.last_result.lock() {
+            *guard = Some(result.clone());
+        }
         let err_msg = result
             .error
             .as_deref()
@@ -501,3 +566,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+#[cfg(test)]
+mod backup_tests;
