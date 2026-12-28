@@ -48,8 +48,8 @@ pub fn check_target(context: &str, namespace: &str) -> Result<(), String> {
 /// #415: the image registry from the card or the saved file. It becomes part of an image
 /// reference here and of YAML in `render.sh`, so only `host[:port][/path]` passes. `None`: no
 /// registry. One trailing `/` is dropped, as `render.sh` does. A host has a dot or a port, or is
-/// `localhost`: a single other word is read by the runtime as a Docker Hub name. A host has a dot or a port, or is
-/// `localhost`: a single other word is read by the runtime as a Docker Hub name.
+/// `localhost`: a single other word is read by the runtime as a Docker Hub name. IPv6 addresses are
+/// not supported.
 pub fn image_registry(value: Option<&str>) -> Result<Option<&str>, String> {
     let Some(typed) = value.filter(|typed| !typed.is_empty()) else {
         return Ok(None);
@@ -69,16 +69,22 @@ pub fn image_registry(value: Option<&str>) -> Result<Option<&str>, String> {
         None => (host, None),
     };
     let number = |port: &str| {
-        port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n > 0)
+        !port.starts_with('0')
+            && port.chars().all(|c| c.is_ascii_digit())
+            && port.parse::<u16>().is_ok()
+    };
+    // As the image reference grammar has it: between letters and digits one `.`, `_`, `__` or
+    // any number of dashes.
+    let separated = |path: &str| {
+        path.split(|c: char| c.is_ascii_alphanumeric())
+            .all(|mark| matches!(mark, "." | "_" | "__") || mark.bytes().all(|b| b == b'-'))
     };
     let valid = registry.len() <= 200
         && (host.contains('.') || port.is_some() || host == "localhost")
         && host.split('.').all(|label| part(label, "-"))
         && port.is_none_or(number)
         && parts.all(|path| {
-            part(path, "._-")
-                && !path.contains("..")
-                && !path.contains(|c: char| c.is_ascii_uppercase())
+            part(path, "._-") && separated(path) && !path.contains(|c: char| c.is_ascii_uppercase())
         });
     if valid {
         return Ok(Some(registry));
@@ -623,6 +629,10 @@ en0: flags=8863<UP,BROADCAST>
             ("localhost", "localhost"),
             ("localhost/proxy", "localhost/proxy"),
             (
+                "mirror.local:80/a__b/c--d/e.f_g",
+                "mirror.local:80/a__b/c--d/e.f_g",
+            ),
+            (
                 "harbor.local:5000/proxy/docker-hub_1",
                 "harbor.local:5000/proxy/docker-hub_1",
             ),
@@ -654,6 +664,11 @@ en0: flags=8863<UP,BROADCAST>
             "mirror.local/..",
             "mirror..local",
             "mirror.local/a..b",
+            "mirror.local/a.-b",
+            "mirror.local/a___b",
+            "mirror.a.-b",
+            "mirror.local:00080",
+            "[::1]:5000",
             "mirror.local:0",
             "mirror.-a",
             // One word is read as a Docker Hub name, not as a host.

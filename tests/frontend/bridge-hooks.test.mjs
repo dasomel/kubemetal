@@ -215,3 +215,77 @@ for (const [name, field, typed, was] of [
     assert.equal(hook().preflight, null);
   });
 }
+
+// #415: the newest result asked for some values is theirs, also when the card had moved on.
+const verified = { kind: 'verified', host: '10.0.0.1' };
+const unreachable = { kind: 'unverified', candidates: ['10.0.0.1'], reason_code: 'unreachable_from_cluster', detail: 'x' };
+
+/** The hook whose detections answer when the test says, in the order they were asked. */
+async function detecting() {
+  const answers = [];
+  let stored;
+  const hook = await deployHook({
+    detect_host_bridge: () => new Promise((resolve) => answers.push(resolve)),
+    save_deploy_target: async ({ target }) => (stored = target),
+  });
+  const saved = async () => {
+    await hook().save();
+    return stored.bridge;
+  };
+  return { hook, answers, saved };
+}
+
+test('a result that lands while the card shows other values replaces the older one', async () => {
+  const { hook, answers, saved } = await detecting();
+  const first = hook().detectBridge();
+  answers[0](verified);
+  await first;
+  const again = hook().detectBridge();
+  hook().patchTarget({ namespace: 'team' });
+  answers[1](unreachable);
+  await again;
+  assert.equal(hook().target.bridge.reason_code, 'not_probed');
+  hook().patchTarget({ namespace: 'kubemetal' });
+  assert.deepEqual(hook().target.bridge, unreachable);
+  assert.deepEqual(await saved(), unreachable);
+});
+
+test('a result asked before a context switch is not kept', async () => {
+  const { hook, answers, saved } = await detecting();
+  const asked = hook().detectBridge();
+  hook().selectContext('other');
+  hook().selectContext('ext');
+  answers[0](verified);
+  await asked;
+  assert.equal(hook().target.bridge.reason_code, 'not_probed');
+  hook().patchTarget({ namespace: 'team' });
+  hook().patchTarget({ namespace: 'kubemetal' });
+  assert.equal((await saved()).reason_code, 'not_probed');
+});
+
+for (const away of [false, true]) {
+  test(`two detections out of order leave the newer result${away ? ', also off the card' : ''}`, async () => {
+    const { hook, answers, saved } = await detecting();
+    const older = hook().detectBridge();
+    const newer = hook().detectBridge();
+    if (away) hook().patchTarget({ namespace: 'team' });
+    answers[1](unreachable);
+    await newer;
+    answers[0](verified);
+    await older;
+    if (away) hook().patchTarget({ namespace: 'kubemetal' });
+    assert.deepEqual(await saved(), unreachable);
+  });
+}
+
+test('a preflight asked before a context switch is not shown after it', async () => {
+  let answer;
+  const hook = await deployHook({ preflight_deploy_target: () => new Promise((resolve) => { answer = resolve; }) });
+  const checking = hook().runPreflight();
+  hook().selectContext('other');
+  hook().selectContext('ext');
+  hook().patchTarget({ namespace: 'kubemetal' });
+  answer({ blockers: [] });
+  await checking;
+  assert.equal(hook().preflight, null);
+});

@@ -85,6 +85,9 @@ export function useDeployTarget() {
   const [busy, setBusy] = useState<null | 'preflight' | 'bridge' | 'confirm' | 'namespace' | 'save'>(null);
   // #415: the last bridge result edited away from; it comes back with its values.
   const kept = useRef<DeployTarget | null>(null);
+  // #415: the newest bridge question for each set of values. A context switch replaces the map,
+  // which drops whatever was asked before it.
+  const latest = useRef(new Map<string, symbol>());
   const shown = checked && target && sameValues(checked.of, target) ? checked : null;
   const preflight = shown?.report ?? null;
   const preflightError = shown?.error ?? null;
@@ -108,6 +111,7 @@ export function useDeployTarget() {
   const selectContext = useCallback((context: string) => {
     setChecked(null);
     kept.current = null;
+    latest.current = new Map();
     setTarget({
       context,
       namespace: context === managedContext ? 'default' : 'kubemetal',
@@ -134,50 +138,64 @@ export function useDeployTarget() {
     if (!target) return;
     setBusy('preflight');
     setChecked((prev) => prev && { ...prev, error: null });
+    const since = latest.current;
     try {
       const report = await invoke<PreflightReport>('preflight_deploy_target', {
         context: target.context,
         namespace: target.namespace,
       });
-      setChecked({ of: target, report, error: null });
+      if (since === latest.current) setChecked({ of: target, report, error: null });
     } catch (err) {
-      setChecked({ of: target, report: null, error: String(err) });
+      if (since === latest.current) setChecked({ of: target, report: null, error: String(err) });
     } finally {
       setBusy(null);
     }
   }, [target]);
 
-  /** A result belongs to the context, namespace and registry it was asked for. */
-  const setBridgeFor = useCallback((asked: DeployTarget, bridge: BridgeState) => {
-    setTarget((prev) =>
-      prev && sameValues(prev, asked) ? { ...prev, bridge } : prev,
-    );
+  /** #415: where the answer to a question about these values goes: onto the card if it still
+   * shows them, else kept for them. Only the answer to the newest question counts. */
+  const answerFor = useCallback((asked: DeployTarget) => {
+    const values = JSON.stringify([asked.context, asked.namespace, asked.image_registry]);
+    const question = Symbol();
+    const questions = latest.current;
+    questions.set(values, question);
+    return (bridge: BridgeState) => {
+      if (questions !== latest.current || questions.get(values) !== question) return;
+      setTarget((prev) => {
+        if (!prev) return prev;
+        if (sameValues(prev, asked)) return { ...prev, bridge };
+        kept.current = { ...asked, bridge };
+        return prev;
+      });
+    };
   }, [setTarget]);
 
   const detectBridge = useCallback(async () => {
     if (!target) return;
     setBusy('bridge');
+    const answer = answerFor(target);
     try {
       const bridge = await invoke<BridgeState>('detect_host_bridge', {
         context: target.context,
         namespace: target.namespace,
         imageRegistry: target.image_registry,
       });
-      setBridgeFor(target, bridge);
+      answer(bridge);
     } catch (err) {
       // 탐지 자체가 실패한 경우도 미검증으로 남긴다 — 임의 주소를 채우지 않는다.
       // 실패 상세는 언어중립 detail로 전달한다(D31) — IPC 오류 문자열은 영문 기술 상세다.
-      setBridgeFor(target, { kind: 'unverified', candidates: [], reason_code: 'detect_failed', detail: String(err) });
+      answer({ kind: 'unverified', candidates: [], reason_code: 'detect_failed', detail: String(err) });
     } finally {
       setBusy(null);
     }
-  }, [target, setBridgeFor]);
+  }, [target, answerFor]);
 
   /** #413: the bridge probe needs the namespace. It is created only after a confirmation. */
   const createNamespace = useCallback(async () => {
     if (!target) return;
     // #415: nothing is being made until the user agrees.
     setBusy('confirm');
+    const answer = answerFor(target);
     try {
       const error = await createNamespaceThenDetect(target, {
         confirm: async (context, namespace) => {
@@ -189,7 +207,7 @@ export function useDeployTarget() {
         detect: detectBridge,
       });
       if (error !== null) {
-        setBridgeFor(target, {
+        answer({
           kind: 'unverified',
           candidates: target.bridge.kind === 'unverified' ? target.bridge.candidates : [],
           // A cut write is neither done nor failed (D72).
@@ -200,7 +218,7 @@ export function useDeployTarget() {
     } finally {
       setBusy(null);
     }
-  }, [target, t, detectBridge, setBridgeFor]);
+  }, [target, t, detectBridge, answerFor]);
 
   const save = useCallback(async () => {
     if (!target) return;
