@@ -4,21 +4,11 @@ import { message } from '../lib/dialog';
 import type { ClusterStatus, OperationSummary } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
 
-// src-tauri/src/commands/port_forward.rs 의 JOBS 배열 길이와 일치해야 한다 —
-// 어긋나면 부분 실패 카운트(active/total)가 실제 포워드 수와 다르게 보인다.
-const PORT_FORWARD_TOTAL = 5;
-
-export interface PortForwardStatus {
-  active: number;
-  total: number;
-}
-
 export function useColima() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<ClusterStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
-  const [portForwardStatus, setPortForwardStatus] = useState<PortForwardStatus | null>(null);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -83,17 +73,9 @@ export function useColima() {
   const startPortForward = useCallback(async () => {
     try {
       const res = await invoke<string>('start_port_forward');
-      setPortForwardStatus({ active: PORT_FORWARD_TOTAL, total: PORT_FORWARD_TOTAL });
       await message(res || t('cluster.toast.forwardStarted'), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
-      // 백엔드가 부분 실패 시 "name(:port) not responding"을 포트별로 나열한다(D31로 영문화) —
-      // 실패 개수를 세어 활성 포트 수를 추정한다(전면 실패면 0/3).
-      // NOTE(i18n): 백엔드 port_forward.rs가 실제로 보내는 문자열과 매칭하는 리터럴이라 번역 키가 아니다.
-      const errText = String(err);
-      const failedCount = (errText.match(/not responding/g) || []).length;
-      const active = failedCount > 0 ? Math.max(PORT_FORWARD_TOTAL - failedCount, 0) : 0;
-      setPortForwardStatus({ active, total: PORT_FORWARD_TOTAL });
       await message(t('cluster.toast.forwardStartFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
     }
   }, [fetchStatus, t]);
@@ -101,7 +83,6 @@ export function useColima() {
   const stopPortForward = useCallback(async () => {
     try {
       const res = await invoke<string>('stop_port_forward');
-      setPortForwardStatus(null);
       await message(res || t('cluster.toast.forwardStopped'), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
@@ -119,7 +100,6 @@ export function useColima() {
     status,
     loading,
     actionMessage,
-    portForwardStatus,
     startCluster,
     stopCluster,
     provisionStack,

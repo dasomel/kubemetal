@@ -22,6 +22,7 @@ import { useMlx } from './hooks/useMlx';
 import { useServiceAccess } from './hooks/useServiceAccess';
 import { useExternalTarget } from './hooks/useDeployTarget';
 import { useForwards } from './hooks/useForwards';
+import { forwardSummary, PORT_FORWARD_TOTAL } from './lib/forwards';
 import { useKagentDiagnosticsSnapshot } from './state/kagentDiagnosticsStore';
 import { useTranslation } from './i18n/i18nContext';
 import { Shield, Sparkles, Terminal } from 'lucide-react';
@@ -43,7 +44,12 @@ export const App: React.FC = () => {
   const access = useServiceAccess();
   const kagentSnapshot = useKagentDiagnosticsSnapshot();
   const externalTarget = useExternalTarget();
-  const { forwards, refresh: refreshForwards } = useForwards();
+  const {
+    forwards,
+    loaded: forwardsLoaded,
+    failed: forwardsFailed,
+    refresh: refreshForwards,
+  } = useForwards();
 
   const clusterRunning = status?.is_running ?? false;
   const k8sActive = status?.kubernetes_active ?? false;
@@ -62,28 +68,31 @@ export const App: React.FC = () => {
     ready: t(externalTarget ? 'dashboard.bannerReadyColima' : 'dashboard.bannerReady'),
   };
 
-  useEffect(() => {
-    access.refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (journeyStage === 'ready') access.refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [journeyStage]);
-
+  // Forwards can die by themselves: entering a tab and a journey step read them again (#394).
   useEffect(() => {
     void refreshForwards();
-  }, [journeyStage, refreshForwards]);
+    void access.refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [journeyStage, activeTab]);
 
   const forwardingServices = access.services.filter((s) => FORWARDING_SERVICE_NAMES.has(s.service));
   const forwardingActive =
-    access.loaded && forwardingServices.length > 0 && forwardingServices.every((s) => s.health === 'ok');
+    access.loaded && !access.error && forwardingServices.length > 0
+    && forwardingServices.every((s) => s.health === 'ok');
+
+  const forwarding = forwardSummary(forwards, forwardsLoaded && !forwardsFailed);
+  const forwardingText = {
+    active: t('dock.forwardingOn'),
+    partial: t('dock.forwardingPartial', { active: forwarding.saved, total: PORT_FORWARD_TOTAL }),
+    elsewhere: t('dock.forwardingElsewhere'),
+    none: t('dock.forwardingNone'),
+    unknown: t('dock.forwardingOff'),
+  }[forwarding.kind];
 
   // 탭 배지 — 탭을 열지 않아도 학습/서빙/도달 불가 상태가 보이도록 사이드바로 넘긴다.
   const trainingActive = isTrainingActive(mlxStatus?.training?.status);
   const servingActive = !!mlxStatus?.serving;
-  const unreachableCount = access.loaded ? access.services.filter((s) => s.health === 'unreachable').length : 0;
+  const unreachableCount = access.loaded && !access.error ? access.services.filter((s) => s.health === 'unreachable').length : 0;
 
   const tabBadges: SidebarBadges = {};
   if (trainingActive) {
@@ -207,7 +216,7 @@ export const App: React.FC = () => {
                       <ClusterControl />
                     </div>
                     {/* #387: forwards must stay stoppable while Colima is stopped. */}
-                    {forwards.length > 0 ? (
+                    {forwards.length > 0 || forwardsFailed ? (
                       <ProvisionPanel />
                     ) : (
                       <LockedPreview caption={t('dashboard.lockedBootstrap')}>
@@ -277,7 +286,7 @@ export const App: React.FC = () => {
               </span>
             </button>
             <div className="text-label text-inkFaint">
-              {forwardingActive ? t('dock.forwardingOn') : t('dock.forwardingOff')}
+              {forwardingText}
             </div>
           </div>
 

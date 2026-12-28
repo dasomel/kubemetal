@@ -15,12 +15,13 @@ assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
 const nothing = (name) => `export const ${name} = () => null;`;
 const stubs = {
   useColima: `export const useColima = () => ({ status: { is_running: globalThis.clusterRunning,
-    kubernetes_active: globalThis.clusterRunning }, loading: false, portForwardStatus: null,
+    kubernetes_active: globalThis.clusterRunning }, loading: false,
     startPortForward: async () => {}, stopPortForward: async () => {} });`,
   useDeployTarget: `export const useDeployTarget = () => ({ target: null, managedContext: 'c',
     isColima: true }); export const useExternalTarget = () => false;
     export const onDeployTargetSaved = (fn) => { globalThis.saved.push(fn); return () => {}; };`,
-  useForwards: `export const useForwards = () => ({ forwards: globalThis.forwards, refresh() {} });
+  useForwards: `export const useForwards = () => ({ forwards: globalThis.forwards, loaded: true,
+    failed: false, refresh() {} });
     export const forwardsChanged = () => { globalThis.changed += 1; };`,
   useServiceAccess: `export const useServiceAccess = () => ({ services: globalThis.services,
     loaded: true, loading: false, error: null, refresh: async () => {} });`,
@@ -55,8 +56,8 @@ registerHooks({ resolve(specifier, context, next) {
   if (parent.startsWith(output)) {
     // The hooks under test get a react whose effects the test runs by hand; App gets one that
     // renders with the log dock open.
-    if (specifier === 'react' && /\/hooks\/use(Forwards|ServiceAccess)\.js$/.test(parent)) {
-      return data(`export const useState = (v) => [v, () => {}];
+    if (specifier === 'react' && /\/(hooks\/use(Forwards|ServiceAccess)|lib\/sharedRead)\.js$/.test(parent)) {
+      return data(`export const useSyncExternalStore = (subscribe, get) => get();
         export const useCallback = (fn) => fn;
         export const useEffect = (effect) => { globalThis.effects.push(effect); };`);
     }
@@ -72,7 +73,9 @@ registerHooks({ resolve(specifier, context, next) {
     if (name === 'OrchestrationCard' && parent.endsWith('/PipelineView.js')) {
       return data(nothing(name));
     }
-    if (stubs[name]) return data(stubs[name]);
+    // The forwards hook also re-reads the access state: that one runs for real.
+    if (stubs[name] && !parent.endsWith('/hooks/useForwards.js')) return data(stubs[name]);
+    if (name === 'useDeployTarget') return data(stubs[name]);
     if (specifier.startsWith('.')) {
       const candidate = new URL(`${specifier}.js`, parent);
       if (existsSync(candidate)) return next(candidate.href, context);
@@ -271,11 +274,13 @@ test('the hooks read again when a target is saved or the forwards change', async
 
   globalThis.calls.length = 0;
   globalThis.saved.forEach((fn) => fn());
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(globalThis.calls.sort(), ['get_forwards', 'get_service_access']);
 
   globalThis.calls.length = 0;
   hooks.forwardsChanged();
-  assert.deepEqual(globalThis.calls, ['get_forwards']);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(globalThis.calls.sort(), ['get_forwards', 'get_service_access']);
 });
 
 // D70: under a refusal "none" would read as an answer.

@@ -1,5 +1,26 @@
 import type { ForwardStatus } from '../types/ipc';
 
+/** Must match the backend's JOBS (port_forward.rs); a Rust test compares them. */
+export const PORT_FORWARD_TOTAL = 5;
+
+/** #394: how much of the forwarding goes to the saved target. `known` is false until a read
+ * has succeeded: that is not the same as no forwarding. */
+export const forwardSummary = (forwards: ForwardStatus[], known: boolean) => {
+  const saved = forwards.filter((f) => f.state === 'saved').length;
+  const kind = !known
+    ? 'unknown'
+    : saved === PORT_FORWARD_TOTAL
+      ? 'active'
+      : saved > 0
+        ? 'partial'
+        : forwards.some((f) => f.state === 'unknown')
+          ? 'unknown'
+          : forwards.length > 0
+            ? 'elsewhere'
+            : 'none';
+  return { kind, saved } as const;
+};
+
 /** #387: the URL to link, only when a forward to the saved target serves it. A default port
  * with no such forward behind it proves nothing. */
 export const savedForwardUrl = (forwards: ForwardStatus[], service: string) => {

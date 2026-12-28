@@ -1,36 +1,31 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ForwardStatus } from '../types/ipc';
+import { sharedRead } from '../lib/sharedRead';
 import { onDeployTargetSaved } from './useDeployTarget';
+import { refreshServiceAccess } from './useServiceAccess';
 
-const listeners = new Set<() => void>();
-/** Call after starting or stopping forwards: each view holds its own copy. */
-export const forwardsChanged = () => listeners.forEach((listener) => listener());
+const NONE: ForwardStatus[] = [];
+const shared = sharedRead(() => invoke<ForwardStatus[]>('get_forwards'), NONE);
 
-/** Where each forwarded service leads (#387). Read again on a saved target and on changes. */
+/** Call after starting or stopping forwards: every view shows what is read here. */
+export const forwardsChanged = () => {
+  void shared.refresh();
+  void refreshServiceAccess();
+};
+
+/** Where each forwarded service leads (#387), one copy for all views (#394). */
 export function useForwards() {
-  const [forwards, setForwards] = useState<ForwardStatus[]>([]);
-
-  const refresh = useCallback(async () => {
-    try {
-      setForwards(await invoke<ForwardStatus[]>('get_forwards'));
-    } catch (err) {
-      // Nothing is known then, and no link is offered on a stale answer.
-      console.error(err);
-      setForwards([]);
-    }
-  }, []);
+  const { data, loaded, error } = shared.useRead();
+  const refresh = useCallback(() => shared.refresh(), []);
 
   useEffect(() => {
-    const read = () => void refresh();
-    read();
-    listeners.add(read);
-    const unsubscribe = onDeployTargetSaved(read);
-    return () => {
-      listeners.delete(read);
-      unsubscribe();
-    };
-  }, [refresh]);
+    void shared.refresh();
+    // Forwards judged against the previous target say nothing about the saved one.
+    return onDeployTargetSaved(() => void shared.refresh(true));
+  }, []);
 
-  return { forwards, refresh };
+  const failed = error !== null;
+  // Nothing is known after a failed read, and no link is offered on a stale answer.
+  return { forwards: failed ? NONE : data, loaded, failed, refresh };
 }

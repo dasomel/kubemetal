@@ -1,0 +1,90 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-forward-status",
+  "task": "Fix #394: the forward button, footer and badge show one shared, backend-read forward state; the dashboard metric cards follow their panel's width",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-forward-status.json",
+      "DESIGN.md",
+      "docs/mistakes-log.md",
+      "src-tauri/src/commands/port_forward.rs",
+      "src/App.tsx",
+      "src/components/dashboard/MetricsPanel.tsx",
+      "src/components/kagent/KagentOpsView.tsx",
+      "src/components/services/ProvisionPanel.tsx",
+      "src/hooks/useColima.ts",
+      "src/hooks/useForwards.ts",
+      "src/hooks/useServiceAccess.ts",
+      "src/i18n/translations.ts",
+      "src/lib/forwards.ts",
+      "src/lib/sharedRead.ts",
+      "tests/frontend/forward-state.test.mjs",
+      "tests/frontend/provision-status-source.test.mjs",
+      "tests/frontend/stale-forwards.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #394 (button, footer, badge, memory card). The only src-tauri change is the test that reads PORT_FORWARD_TOTAL from its new file. No app start, no cluster, no colima, nothing in ~/.kubemetal. #398 wording findings untouched."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Failing tests first: the new forward-state tests failed on the old code. The card overflow was reproduced in WKWebView on the built web bundle with a mocked IPC.",
+      "evidence": [
+        "test:tests/frontend/forward-state.test.mjs before the change: 7 of its tests failed",
+        "test:WKWebView measurement before: memory card text past its card by up to 47px at 1024-1200px windows"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "Forwards and service access are each read into one shared snapshot (newest read wins, a saved target withdraws the old forwards, a failed read is unknown); button and footer are derived from get_forwards; start, stop, tab entry and refresh read again. Metric cards use a container query."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Every part of make verify on the final code.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1004 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:pnpm test:frontend 246 passed; tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build: exit 0",
+        "test:unittest rag 203 (one memory-peak test read 723MB over its 700MB limit while cargo ran in parallel; the suite run alone passed), mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: OK",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutations of the key behaviours, and the card measured after the fix.",
+      "scope": "Stand-in backend and mocked IPC; not the Tauri app, no real forwards",
+      "evidence": [
+        "test:stale guard, forget on saved target, coalescing, access re-read, tab entry, failed-read handling, badge on error, state summary, Stop on failure, panel lock, breakpoint and nowrap mutations each failed a test or the compile",
+        "test:WKWebView after: 40 captures at 880-1440px, sidebar open and closed, ko and en, 64GB and 128GB: no text past its card"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Against stand-ins the views agree with get_forwards and the cards do not clip. Not verified: the running app, real port-forwards, a real cluster.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #394 on branch fix/forward-status-refresh; on-device checks remain.",
+      "state": "A"
+    }
+  ]
+}
