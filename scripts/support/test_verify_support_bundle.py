@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import userinfo_leaks  # noqa: E402
 import verify_support_bundle as v  # noqa: E402
 
 
@@ -323,6 +324,46 @@ class VerifyTest(unittest.TestCase):
     def test_real_bundle_from_app(self):
         code, out = run(os.environ["KUBEMETAL_REAL_BUNDLE"])
         self.assertEqual(code, 0, out)
+
+
+class UserinfoLeakTests(unittest.TestCase):
+    """#404: the same cases as the Rust redactor's tests."""
+
+    def setUp(self):
+        with open(os.path.join(os.path.dirname(__file__), "userinfo_cases.json"), encoding="utf-8") as f:
+            self.cases = json.load(f)
+
+    def test_cases_match_the_redactor(self):
+        for line in self.cases["keep"]:
+            self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [], line)
+        for given, want in self.cases["mask"]:
+            self.assertEqual(list(userinfo_leaks.leaking_lines(given)), [1], given)
+            self.assertEqual(list(userinfo_leaks.leaking_lines(want)), [], want)
+
+    def test_text_another_rule_already_masked_is_not_a_leak(self):
+        for line in ("token:[REDACTED] [REDACTED]@h refused", "secret:[REDACTED]]@h"):
+            self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [], line)
+        self.assertEqual(list(userinfo_leaks.leaking_lines("token:[REDACTED] Zq2@h")), [1])
+
+    def test_every_password_shape_is_found(self):
+        shapes = ["Zq1xxZq2", "Zq1 Zq2", 'Zq1"Zq2', 'Zq1\\"Zq2', "Zq1'Zq2", "Zq1@Zq2", "Zq1/Zq2",
+                  "Zq1://Zq2", "Zq1?Zq2", "Zq1#Zq2", "Zq1: Zq2", "Zq1%40Zq2", "Zq1\u00a0\ud55c\u3000Zq2",
+                  "90210/Zq1Zq2"]
+        for password in shapes:
+            for scheme in ("http://", "socks5://", ""):
+                for user in ("alice", ""):
+                    address = f"{scheme}{user}:{password}@proxy.corp:3128"
+                    for line in (f"via {address} failed", json.dumps({"proxy": address}),
+                                 f"  proxy: {address}", f"curl -x '{address}' x"):
+                        self.assertEqual(list(userinfo_leaks.leaking_lines(line)), [1], line)
+
+    def test_a_bundle_with_a_password_fails_without_repeating_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            build_bundle(root, extra_files={"logs/app.log": b"ok\nvia alice:Zq1 Zq2@proxy:3128\n"})
+            code, output = run(root)
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL[url-userinfo] logs/app.log:2:", output)
+        self.assertNotIn("Zq", output)
 
 
 class RulesVersionSyncTest(unittest.TestCase):

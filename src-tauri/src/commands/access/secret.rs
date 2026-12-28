@@ -171,41 +171,10 @@ pub(crate) async fn read_with(
     credentials(&stdout).map_err(|detail| fail("unreadable", detail))
 }
 
-/// Hides what may be `user:password@`, from the first `://` or `name:value` without a space to
-/// the last `@` of the line. A password may hold spaces, quotes, `@` or `://`, so no word or
-/// authority boundary is trusted: more is hidden rather than less.
-fn without_userinfo(line: &str) -> String {
-    let Some(at) = line.rfind('@') else {
-        return line.into();
-    };
-    let head = &line[..at];
-    let glued = |colon: &usize| {
-        let before = head[..*colon].chars().next_back();
-        let after = head[colon + 1..].chars().next();
-        before.is_some_and(|c| !c.is_whitespace()) && after.is_some_and(|c| !c.is_whitespace())
-    };
-    let colon = head.match_indices(':').map(|(i, _)| i).find(glued);
-    let Some(first) = colon.into_iter().chain(head.find("://")).min() else {
-        return line.into();
-    };
-    let start = if head[first..].starts_with("://") {
-        first + 3
-    } else {
-        // Without a scheme the name before the colon goes too.
-        // The matched space may be several bytes (U+00A0, U+3000).
-        head[..first]
-            .char_indices()
-            .rfind(|(_, c)| c.is_whitespace() || *c == '"')
-            .map_or(0, |(i, c)| i + c.len_utf8())
-    };
-    format!("{}[REDACTED]{}", &line[..start], &line[at..])
-}
-
-/// The line as it may be shown. The userinfo goes first: the support bundle's redactor, which
-/// covers tokens, keys and the home path, may remove the `@` and keep what precedes it.
+/// The line as it may be shown: the support bundle's redactor (addresses, tokens, home path).
 fn redacted(line: &str) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    redact_text(&without_userinfo(line), home.as_deref())
+    redact_text(line, home.as_deref())
 }
 
 /// What a failed `kubectl get` said. The code and detail come from the last line that states an

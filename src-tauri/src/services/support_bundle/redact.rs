@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-const MASK: &str = "[REDACTED]";
+use super::userinfo;
+
+pub(super) const MASK: &str = "[REDACTED]";
 const MAX_LINE_BYTES: usize = 64 * 1024;
 /// Bare auth schemes: a header value that is only one of these has its credential on the next
 /// line. Single list for the unquoted and the shell-quoted continuation paths.
@@ -11,14 +13,22 @@ const AUTH_SCHEMES: [&str; 6] = ["bearer", "basic", "token", "digest", "negotiat
 fn redact_json(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(fields) => {
-            for (key, value) in fields {
+            for (key, value) in fields.iter_mut() {
                 if sensitive_key(key) {
                     *value = serde_json::Value::String(MASK.into());
                 } else {
                     redact_json(value);
                 }
             }
+            // A proxy map may use addresses as keys.
+            let keys: Vec<String> = fields.keys().filter(|k| k.contains('@')).cloned().collect();
+            for key in keys {
+                if let Some(value) = fields.remove(&key) {
+                    fields.insert(userinfo::mask(&key), value);
+                }
+            }
         }
+        serde_json::Value::String(text) => *text = userinfo::mask(text),
         serde_json::Value::Array(items) => {
             let mut mask_next = false;
             for item in items {
@@ -368,36 +378,6 @@ fn replace_bearer(line: &str) -> (String, bool) {
     (out, continuation)
 }
 
-fn replace_url_userinfo(line: &str) -> String {
-    let mut out = line.to_string();
-    let mut cursor = 0;
-    while cursor < out.len() {
-        let Some(offset) = out[cursor..].find("://") else {
-            break;
-        };
-        let marker = cursor + offset;
-        let scheme_start = out[..marker]
-            .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '-' && c != '.')
-            .map_or(0, |i| i + 1);
-        if scheme_start == marker || !out.as_bytes()[scheme_start].is_ascii_alphabetic() {
-            cursor = marker + 3;
-            continue;
-        }
-        let start = marker + 3;
-        let authority = &out[start..];
-        let end = authority
-            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
-            .unwrap_or(authority.len());
-        if let Some(at) = authority[..end].rfind('@') {
-            out.replace_range(start..start + at, MASK);
-            cursor = start + MASK.len() + 1;
-            continue;
-        }
-        cursor = start + end;
-    }
-    out
-}
-
 fn standalone_token(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
     let prefixed = [
@@ -574,14 +554,20 @@ pub fn redact_text(text: &str, home: Option<&Path>) -> String {
         } else {
             None
         };
+        // Addresses first: a later rule may remove the `@` and keep the start of a password.
+        // A JSON line was done value by value above, so no mask can cross its structure.
         let source = json.as_deref().unwrap_or(bare);
-        let (redacted, key_continuation, pending_quote) = replace_sensitive_values(source);
+        let masked = match json {
+            Some(_) => source.to_string(),
+            None => userinfo::mask(source),
+        };
+        let (redacted, key_continuation, pending_quote) = replace_sensitive_values(&masked);
         open_quote = pending_quote;
         let (redacted, bearer_continuation) = replace_bearer(&redacted);
         if key_continuation || bearer_continuation {
             block_indent = Some(indent);
         }
-        result.push_str(&replace_standalone_tokens(&replace_url_userinfo(&redacted)));
+        result.push_str(&replace_standalone_tokens(&redacted));
         if line.ends_with('\n') {
             result.push('\n');
         }
