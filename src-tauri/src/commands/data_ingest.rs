@@ -5,10 +5,9 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
-use crate::commands::access::resolve_s3_credentials;
 use crate::commands::mlx::{validate_home_subpath, venv_python};
+use crate::commands::port_forward::target::{s3_remote, saved_credentials, Reading};
 use crate::commands::rag::default_lancedb_dir;
-use crate::services::ports;
 use crate::services::process::{augmented_path, resolve_bundled_resource};
 
 /// `run_data_ingest`의 IPC 계약(프론트 레인과 합의): 커맨드 인자는 단일 `config` 객체이며,
@@ -24,7 +23,6 @@ pub struct IngestConfig {
     pub chunk_size: Option<u32>,
     pub chunk_overlap: Option<u32>,
     pub enable_dvc_backup: Option<bool>,
-    pub dvc_remote_url: Option<String>,
     pub dvc_bucket: Option<String>,
     #[serde(default)]
     pub overwrite_existing: Option<bool>,
@@ -250,6 +248,16 @@ pub fn list_datasets_in_db() -> Vec<IngestedDatasetInfo> {
     datasets
 }
 
+/// The pipeline was run without `--dvc-backup`: its backup node says why.
+fn refuse_backup(result: &mut IngestFlowResult, reason: String) {
+    for node in &mut result.dag_nodes {
+        if node.node_id == "dvc_backup" {
+            node.status = "failed".into();
+            node.details = reason.clone();
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn run_data_ingest(
     app: tauri::AppHandle,
@@ -264,7 +272,6 @@ pub async fn run_data_ingest(
         chunk_size,
         chunk_overlap,
         enable_dvc_backup,
-        dvc_remote_url,
         dvc_bucket,
         overwrite_existing,
     } = config;
@@ -285,6 +292,21 @@ pub async fn run_data_ingest(
         }
         source_path.clone()
     };
+
+    // D70: judged before the pipeline starts. A refused backup leaves the local indexing to
+    // run, as a failed one does (the backup box is on by default).
+    let mut remote = None;
+    let mut refused = None;
+    if enable_dvc_backup.unwrap_or(false) {
+        let checked = match Reading::take(&app).await {
+            Ok(reading) => s3_remote(&reading, saved_credentials).await,
+            Err(e) => Err(e),
+        };
+        match checked {
+            Ok(found) => remote = Some(found),
+            Err(e) => refused = Some(e),
+        }
+    }
 
     let venv_py = venv_python()?;
     let py_cmd = if venv_py.is_file() {
@@ -331,26 +353,14 @@ pub async fn run_data_ingest(
         cmd.arg("--overwrite-existing");
     }
 
-    if enable_dvc_backup.unwrap_or(false) {
-        cmd.arg("--dvc-backup");
-        // 호출자가 지정하지 않으면 포워딩이 실제로 잡은 S3 포트를 명시로 넘긴다.
-        // 파이썬 쪽 기본값(8333 고정)에 맡기면 대체 포트로 밀렸을 때 조용히 어긋난다.
-        match dvc_remote_url {
-            Some(ref r_url) => {
-                cmd.arg("--remote-url").arg(r_url);
-            }
-            None => {
-                cmd.arg("--remote-url")
-                    .arg(ports::local_url("seaweedfs-s3"));
-            }
-        }
+    if let Some(remote) = remote {
+        cmd.arg("--dvc-backup").arg("--remote-url").arg(&remote.url);
         if let Some(ref bucket) = dvc_bucket {
             cmd.arg("--bucket").arg(bucket);
         }
         // D13/D21: 크리덴셜은 CLI 인자(ps로 노출됨)가 아니라 env var로 주입한다.
-        let (s3_access_key, s3_secret_key) = resolve_s3_credentials().await;
-        cmd.env("KUBEMETAL_S3_ACCESS_KEY", &s3_access_key)
-            .env("KUBEMETAL_S3_SECRET_KEY", &s3_secret_key);
+        cmd.env("KUBEMETAL_S3_ACCESS_KEY", &remote.access_key)
+            .env("KUBEMETAL_S3_SECRET_KEY", &remote.secret_key);
     }
 
     let output = cmd
@@ -364,8 +374,11 @@ pub async fn run_data_ingest(
         return Err(format!("Ingest pipeline error: {stderr_str}"));
     }
 
-    let result: IngestFlowResult = serde_json::from_str(&stdout_str)
+    let mut result: IngestFlowResult = serde_json::from_str(&stdout_str)
         .map_err(|e| format!("JSON parsing failed ({e}): {stdout_str}"))?;
+    if let Some(reason) = refused {
+        refuse_backup(&mut result, reason);
+    }
 
     if let Ok(mut guard) = state.last_result.lock() {
         *guard = Some(result.clone());
@@ -409,6 +422,32 @@ pub async fn list_ingested_datasets() -> Result<Vec<IngestedDatasetInfo>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_backup_is_a_failed_node_with_the_reason() {
+        let node = |node_id: &str| DagNodeState {
+            node_id: node_id.into(),
+            name: node_id.into(),
+            status: "skipped".into(),
+            duration_sec: 0.0,
+            items_processed: 0,
+            details: "DVC backup not requested".into(),
+        };
+        let mut result: IngestFlowResult = serde_json::from_value(serde_json::json!({
+            "status": "ok", "dataset_name": "d", "source_type": "local", "source_path": "p",
+            "total_duration_sec": 0.0, "total_items_extracted": 1, "total_chunks_created": 1,
+            "lancedb_collection": "d", "db_path": "p", "dvc_backed_up": false, "dag_nodes": []
+        }))
+        .unwrap();
+        result.dag_nodes = vec![node("lancedb_store"), node("dvc_backup")];
+
+        refuse_backup(&mut result, "why".into());
+
+        assert_eq!(result.status, "ok");
+        assert_eq!(result.dag_nodes[0].status, "skipped");
+        assert_eq!(result.dag_nodes[1].status, "failed");
+        assert_eq!(result.dag_nodes[1].details, "why");
+    }
 
     #[test]
     fn validate_ingest_url_accepts_public_https() {

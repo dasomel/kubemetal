@@ -1,10 +1,12 @@
 //! #392 (D70): where a cluster write goes, and whose credentials go with it, both from one
 //! reading of the saved deploy target. Only a forward verified as leading there is used.
+use std::future::Future;
 use std::time::Duration;
 use tauri::Manager;
 
 use super::status::{current, ForwardStatus};
 use super::PortForwardState;
+use crate::commands::access::{fetch_seaweedfs_credentials, CredentialItem};
 
 /// How long a loopback connect may take before the port counts as taken.
 const CONNECT_LIMIT: Duration = Duration::from_millis(500);
@@ -88,6 +90,40 @@ impl Reading {
 
 fn local(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
+}
+
+/// The saved target's S3 endpoint with the credentials of that same target.
+pub(crate) struct S3Remote {
+    pub url: String,
+    pub access_key: String,
+    pub secret_key: String,
+}
+
+/// `fetch` is not called unless the forward check passed. When the Secret cannot be read the
+/// manifest's `stringData` defaults are used (`seaweedfs-s3-credentials.yaml`, D13/D21).
+pub(crate) async fn s3_remote<F: Future<Output = Vec<CredentialItem>>>(
+    reading: &Reading,
+    fetch: impl FnOnce(String, String) -> F,
+) -> Result<S3Remote, String> {
+    let endpoint = reading.endpoint("seaweedfs-s3")?;
+    let mut remote = S3Remote {
+        url: endpoint.url,
+        access_key: "kubemetal".into(),
+        secret_key: "kubemetal-local".into(),
+    };
+    for item in fetch(endpoint.context, endpoint.namespace).await {
+        match item.key.as_str() {
+            "access-key-id" => remote.access_key = item.value,
+            "secret-access-key" => remote.secret_key = item.value,
+            _ => {}
+        }
+    }
+    Ok(remote)
+}
+
+/// What `s3_remote` reads credentials with outside tests.
+pub(crate) async fn saved_credentials(context: String, namespace: String) -> Vec<CredentialItem> {
+    fetch_seaweedfs_credentials(&context, &namespace).await.0
 }
 
 /// Where training logs to. Training works without MLflow, so it is refused only when something

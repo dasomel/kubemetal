@@ -13,7 +13,7 @@ import type {
   IngestedDatasetInfo,
   IngestStatusResponse,
 } from '../types/ipc';
-import { errorText } from '../lib/forwardRefusal';
+import { errorText, isRefusal } from '../lib/forwardRefusal';
 
 const defaultConfig: DataIngestConfig = {
   source_type: 'web',
@@ -86,21 +86,24 @@ function createInitialNodes(t: (key: string, params?: Record<string, string | nu
 // (백엔드는 python 서브프로세스가 끝날 때까지 블로킹하는 단일 호출이라 중간 단계 스트리밍은 제공하지 않는다.)
 function applyBackendNodes(
   base: Record<DagNodeId, DagNodeMetric>,
-  backendNodes: BackendDagNodeState[]
+  backendNodes: BackendDagNodeState[],
+  t: (key: string, params?: Record<string, string | number>) => string
 ): Record<DagNodeId, DagNodeMetric> {
   const next = { ...base };
   for (const bn of backendNodes) {
     const nodeId = BACKEND_NODE_ID_MAP[bn.node_id];
     if (!nodeId) continue;
     const status = BACKEND_STATUS_MAP[bn.status] || 'idle';
+    // D70: a refused backup carries a code, not a sentence.
+    const details = errorText(bn.details, t);
     next[nodeId] = {
       ...next[nodeId],
       status,
       items_processed: bn.items_processed,
       duration_ms: Math.round(bn.duration_sec * 1000),
-      logs: [`[${ts()}] ${bn.details}`],
-      details: { info: bn.details },
-      error_message: status === 'error' ? bn.details : undefined,
+      logs: [`[${ts()}] ${details}`],
+      details: { info: details },
+      error_message: status === 'error' ? details : undefined,
     };
   }
   return next;
@@ -204,7 +207,9 @@ export function useDataIngest() {
         },
       });
 
-      currentNodes = applyBackendNodes(currentNodes, result.dag_nodes);
+      currentNodes = applyBackendNodes(currentNodes, result.dag_nodes, t);
+      const refused = result.dag_nodes.find((node) => isRefusal(node.details));
+      if (refused) setActiveNodeId(BACKEND_NODE_ID_MAP[refused.node_id]);
       const overallStatus: DagNodeStatus = result.status === 'ok' ? 'success' : 'error';
       updateRun(overallStatus, undefined, currentNodes, new Date().toISOString());
 

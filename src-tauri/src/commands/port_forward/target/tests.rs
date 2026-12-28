@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -116,6 +117,32 @@ fn only_a_forward_to_the_saved_target_gives_an_address() {
 }
 
 #[tokio::test]
+async fn credentials_are_of_the_endpoints_target_and_unread_when_refused() {
+    let reads = AtomicUsize::new(0);
+    let fetch = |context: String, namespace: String| {
+        reads.fetch_add(1, Ordering::SeqCst);
+        async move {
+            vec![CredentialItem {
+                key: "access-key-id".into(),
+                value: format!("{context}/{namespace}"),
+            }]
+        }
+    };
+    for (state, reading) in refused("seaweedfs-s3", 8399) {
+        let error = s3_remote(&reading, fetch).await.map(|r| r.url).unwrap_err();
+        assert_refused(&error, state);
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    let saved = reading(&[("seaweedfs-s3", "saved", 8399)]);
+    let remote = s3_remote(&saved, fetch).await.unwrap();
+    assert_eq!(remote.url, "http://127.0.0.1:8399");
+    assert_eq!(remote.access_key, "saved/ns");
+    // A Secret that gives nothing leaves the manifest's defaults.
+    assert_eq!(remote.secret_key, "kubemetal-local");
+}
+
+#[tokio::test]
 async fn training_is_refused_only_when_another_cluster_could_receive_the_run() {
     let listener = Stub::start();
     let free = {
@@ -157,6 +184,8 @@ fn cluster_writers_take_no_address_from_the_port_registry() {
         ("modelhub.rs", include_str!("../../modelhub.rs")),
         ("prefect.rs", include_str!("../../prefect.rs")),
         ("mlx.rs", include_str!("../../mlx.rs")),
+        ("data_ingest.rs", include_str!("../../data_ingest.rs")),
+        ("rag.rs", include_str!("../../rag.rs")),
     ] {
         assert!(!source.contains("local_url("), "{name}");
     }
