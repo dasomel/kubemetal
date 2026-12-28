@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-redact-url-userinfo",
+  "task": "Fix #404: passwords written inside addresses no longer survive the support bundle redactor, with or without a scheme",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-redact-url-userinfo.json",
+      ".agents/evals/traces/2026-12-secret-read-timeout.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "scripts/support/test_verify_support_bundle.py",
+      "scripts/support/userinfo_cases.json",
+      "scripts/support/userinfo_leaks.py",
+      "scripts/support/verify_support_bundle.py",
+      "src-tauri/src/commands/access/secret.rs",
+      "src-tauri/src/services/support_bundle.rs",
+      "src-tauri/src/services/support_bundle/main_hidden.json",
+      "src-tauri/src/services/support_bundle/redact.rs",
+      "src-tauri/src/services/support_bundle/userinfo.rs",
+      "src-tauri/src/services/support_bundle/userinfo_tests.rs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Issue #404 and two #402 leftovers (D70/docs 02 wording, the #400 trace). No push, no app start, no cluster or colima, nothing read from ~/.kubemetal or ~/.kube. scripts/rag/dvc_backup.py is out of scope."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Tests first. On 753c7e8 the matrix leaked in 1316 of 1568 cells. Review of the first fix (ca0fcba) found four bypasses, reproduced as failing tests before the second fix.",
+      "evidence": [
+        "test:matrix on 753c7e8: 1316 of 1568 cells leak",
+        "test:review_bypasses on ca0fcba failed for key masking, exceptions inside a URL, a comma after digits and an e-mail user with a digit-first password"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "support_bundle/userinfo.rs is the one address rule; every line rule reads the line as written and the union of their ranges is masked; the copy in access/secret.rs is removed; verify_support_bundle.py applies the same rule; REDACTION_RULES_VERSION 4 (D71)."
+    },
+    {
+      "id": "e4",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Every input where the redactor before #404 hid a marker still hides it, and the Rust and Python rules agree. Mutants of the new code each fail a test; two rules that no input could distinguish were removed.",
+      "scope": "Temporary uncommitted harness in a copied tree under /tmp, generated inputs, code of 1ee411f",
+      "evidence": [
+        "test:old/new comparison on 1205775 inputs over 3 seeds: 0 show what 753c7e8 hid",
+        "test:Rust/Python comparison on 600000 lines: 0 differ",
+        "test:mutation run on the reviewed rewrite, then each survivor given a failing input or deleted",
+        "test:extended matrix: 753c7e8 6560 of 9200 leak, ca0fcba 536, 1ee411f 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Every part of make verify on 1ee411f, independent parts in parallel; tests/rag and test_simulated_gpu.sh afterwards on their own. Only this trace was added afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1033 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: ok",
+        "test:pnpm test:frontend: 264 passed, 0 failed",
+        "test:unittest rag 203, mlx 89, support 36 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license-check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "The redactor hides the tested address forms. It is a denylist with documented limits (D71); not verified in the running app or on a real support bundle from a user machine.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #404 on branch fix/redact-url-userinfo; independent re-review and runtime check remain.",
+      "state": "A"
+    }
+  ]
+}
