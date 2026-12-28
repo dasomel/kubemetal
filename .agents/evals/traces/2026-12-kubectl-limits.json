@@ -42,6 +42,7 @@
       "src/lib/latestOnly.ts",
       "src/types/ipc.ts",
       "tests/frontend/kubectl-timeout.test.mjs",
+      "tests/frontend/unread-pipeline.test.mjs",
       "tests/frontend/unread-states.test.mjs"
     ]
   },
@@ -79,14 +80,28 @@
       "summary": "A Prefect probe that fails against the app's own VM with no context or observed stopped keeps the previous guidance. Every shown kubectl error is the stating line, redacted. All readers of the VM and stack state show an unread one as unknown. Refusals leave a cut run's code out, check commands are shell-quoted, the apply limit is 900 s, the Prefect state is re-read, late answers are dropped, and the source test covers every script."
     },
     {
+      "id": "e2d",
+      "type": "reproduction",
+      "summary": "Re-review of 4c7368f failed: the one-line selection for reads also cut failed writes. Tests with stderr recorded from real kubectl 1.38 (admission denial, three forbidden objects, field errors, refused connection) failed on that code, as did the missing-context-while-running case and two frontend checks.",
+      "evidence": [
+        "test:cargo test --locked --lib -- bounded on 4c7368f plus the new tests: 33 passed, 5 failed",
+        "test:pnpm test:frontend on the same: 275 passed, 2 failed"
+      ]
+    },
+    {
+      "id": "e2e",
+      "type": "bug_fix",
+      "summary": "A failed write shows all of stderr without client-go log lines, redacted and capped at 2,000 characters keeping start and end; the screens keep it wrapped and scrollable. A missing context no longer counts as a stopped VM while Colima is observed running. The Prefect state is read again when the forwards are. A render test covers the pipeline's unread branch."
+    },
+    {
       "id": "e3",
       "type": "regression_verification",
       "status": "passed",
-      "summary": "On commit 6bf51a5: the Rust suite three times, the Makefile verify parts and the simulated GPU test. Only this trace changed afterwards.",
-      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14, Homebrew cargo 1.100.1, commit 6bf51a5",
+      "summary": "On commit 51ea546: the Rust suite three times, the Makefile verify parts and the simulated GPU test. Only this trace changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14, Homebrew cargo 1.100.1, commit 51ea546",
       "evidence": [
-        "test:cargo test --locked --lib three times: 1067 passed, 0 failed, 13 ignored each",
-        "test:clippy -D warnings, fmt, tsc, 274 frontend tests, 212 rag tests, other Python and shell suites, license check, pnpm build passed",
+        "test:cargo test --locked --lib three times: 1071 passed, 0 failed, 13 ignored each",
+        "test:clippy -D warnings, fmt, tsc, 277 frontend tests, 212 rag tests, other Python and shell suites, license check, pnpm build passed",
         "test:scripts/k8s/test_simulated_gpu.sh passed"
       ]
     },
@@ -94,11 +109,11 @@
       "id": "e4",
       "type": "verification",
       "status": "passed",
-      "summary": "Real kubectl 1.38, scratch HOME and KUBECONFIG, loopback stubs and a stand-in colima: hanging reads and applies were cut and left no process; an unanswered server is tried five times; with no context or a stopped VM the Prefect probe gives no error. Guards removed one at a time: 21 in the first round (20 failed a test, the explicit reap is equivalent to dropping the child) and 10 for the review fixes, all failing a test.",
+      "summary": "Real kubectl 1.38, scratch HOME and KUBECONFIG, loopback stubs and a stand-in colima: hanging reads and applies were cut and left no process; an unanswered server is tried five times; with no context or a stopped VM the Prefect probe gives no error. Guards removed one at a time: 21 in the first round (20 failed a test, the explicit reap is equivalent to dropping the child) and 10 for the review fixes, all failing a test. The third round added 10, all failing a test.",
       "scope": "Temporary uncommitted harnesses, loopback only",
       "evidence": [
-        "test:real kubectl probes",
-        "test:31 mutations, 30 failed a test, 1 equivalent"
+        "test:real kubectl probes, including the recorded write errors",
+        "test:41 mutations, 40 failed a test, 1 equivalent"
       ]
     },
     {
