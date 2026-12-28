@@ -23,6 +23,7 @@ const reasons = [
   'namespace_missing',
   'probe_forbidden',
   'probe_denied',
+  'probe_quota',
   'probe_image_pull',
   'probe_not_run',
   'namespace_terminating',
@@ -101,7 +102,7 @@ test('a refused context or namespace is a sentence, not a code', () => {
         (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
         translations[language][key] ?? assert.fail(`${language} ${key}`),
       );
-    for (const [field, value] of [['namespace', '-A'], ['context', '']]) {
+    for (const [field, value] of [['namespace', '-A'], ['context', ''], ['image_registry', 'https://x']]) {
       const text = errorText(`invalid_target:${JSON.stringify({ field, value })}`, t);
       assert.ok(!text.includes('invalid_target') && !/\{\w+\}/.test(text), text);
       assert.ok(text.includes(value), text);
@@ -118,6 +119,8 @@ test('a refused provisioning shows the reason, not its code', () => {
       );
     const text = errorText('bridge_unverified:{"reason_code":"namespace_missing","candidates":[]}', t);
     assert.ok(!text.includes('bridge_unverified') && !text.includes('namespace_missing'), text);
-    assert.ok(text.includes(translations[language]['deployTarget.bridgeReason.namespace_missing']), text);
+    // #415: the dialog is not the card: nothing in it is "below".
+    assert.equal(text, translations[language]['deployTarget.bridgeRefused']);
+    assert.ok(!/below|아래/i.test(text), text);
   }
 });

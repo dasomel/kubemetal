@@ -35,12 +35,8 @@ export function errorText(error: unknown, t: Translate): string {
   if (!secret && !timeout && !invalid && !bridge && !raw.startsWith(PREFIX)) return raw;
   try {
     // #413: provisioning refused because no bridge address is verified.
-    if (bridge) {
-      const { reason_code } = JSON.parse(raw.slice(BRIDGE_PREFIX.length));
-      return t('deployTarget.blockerBridgeUnverified', {
-        reason: t(`deployTarget.bridgeReason.${reason_code}`),
-      });
-    }
+    // The reason and what was said are on the card: their sentences point at text shown there.
+    if (bridge) return t('deployTarget.bridgeRefused');
     // #413: a context or namespace refused before any kubectl ran.
     if (invalid) {
       const { field, value } = JSON.parse(raw.slice(TARGET_PREFIX.length));

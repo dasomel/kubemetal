@@ -1,0 +1,90 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-probe-pod-policy",
+  "task": "Fix #415: the bridge probe pod follows the deploy target's labels, security baseline and image registry, and only this run's listener counts as verified",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      "scripts/**",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-probe-pod-policy.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "scripts/k8s/render.sh",
+      "src-tauri/src/commands/deploy_target.rs",
+      "src-tauri/src/services/deploy_operation.rs",
+      "src-tauri/src/services/deploy_target.rs",
+      "src/hooks/useDeployTarget.ts",
+      "src/i18n/translations.ts",
+      "src/lib/confirmDeployOperation.ts",
+      "src/lib/forwardRefusal.ts",
+      "tests/frontend/bridge-hooks.test.mjs",
+      "tests/frontend/bridge-probe.test.mjs",
+      "tests/frontend/colima-scope-labels.test.mjs",
+      "src/components/mlx/LocalInferenceBridgeCard.tsx",
+      "tests/frontend/relay-address.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Issue #415 with its two comments (N1-N5 and four UI points). No app start, no cluster, no colima, nothing in ~/.kubemetal or ~/.kube. No push."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Real kubectl 1.38 against a loopback stand-in API server: the default --overrides JSON merge drops the container's image and command; --override-type=strategic keeps them.",
+      "evidence": [
+        "test:kubectl run with --override-type=merge posted a container without image or command",
+        "test:kubectl run with --override-type=strategic posted image, command and the override fields"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "The probe pod gets labels, D38 securityContext, requests equal to limits, no token and the registry's image (render.sh rule, compared by a test that runs the script). The listener serves connections concurrently with a per-run value compared inside the container. Refusals: denial first, quota separate, terminating only in its real form, curl 1/63 are another server. Card results are dropped on namespace or registry change. After review of PR #416: the relay card no longer preselects loopback for an external target without a verified address; results are compared with the values they were found for; a registry unused at L1 does not block saving; one-word hosts, empty labels and port 0 are refused; 'status unknown for quota' says detect again. After the re-review: a bridge result that lands while the card shows other values is kept for them, only the newest question's answer counts and a context switch drops earlier ones; an unreadable saved target leaves the relay address empty; a typed address is not overwritten; registry path separators and leading-zero ports follow the grammar."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Rust fmt, clippy and tests, frontend tests, tsc, design lint, IPC check and build on commit 581026f. The other verify parts ran on 1b92b98; their inputs did not change. Only this trace changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree, commit 581026f",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1099 passed, 0 failed, 13 ignored each",
+        "test:pnpm test:frontend 311 passed",
+        "test:fmt, clippy, tsc, design lint, check_ipc_types and pnpm build passed"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "The code path run with real kubectl 1.38 against a loopback stub posted the expected pod object. 29 weakenings chosen by the author each failed a test, but review found three wirings with no test (the registry's image through detect_with, the value the listener serves, the image in the pull detail). Those are now covered; they and 17 more weakenings of the follow-up each failed a test. 12 weakenings of the re-review fixes each failed a test.",
+      "scope": "Temporary uncommitted test, temp HOME and KUBECONFIG, loopback stand-in API server",
+      "evidence": [
+        "test:real kubectl 1.38 pod object carries labels, mirrored image, securityContext, resources and no stdin or tty",
+        "test:29 first-round and 20 follow-up mutations each failed a test",
+        "test:12 re-review mutations each failed a test"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Not verified: a real cluster (admission policies, PodSecurity, quota, pulling from a mirror, the script running in the curl image under a read-only rootfs), the running app and its dialog buttons.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #415 on branch fix/probe-pod-policy; cluster and app checks remain.",
+      "state": "A"
+    }
+  ]
+}

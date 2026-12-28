@@ -93,7 +93,9 @@ while [ $# -gt 0 ]; do
     --storage-class)  STORAGE_CLASS="${2:-}"; shift 2 ;;
     --bridge-host)    BRIDGE_HOST="${2:-}"; shift 2 ;;
     --keep-bridge)    KEEP_BRIDGE=1; shift ;;
-    --image-registry) IMAGE_REGISTRY="${2:-}"; shift 2 ;;
+    # A trailing slash would give `host//org/image`. The app's probe pod follows the same rule
+    # (#415; a Rust test runs this script to compare).
+    --image-registry) IMAGE_REGISTRY="${2:-}"; IMAGE_REGISTRY="${IMAGE_REGISTRY%/}"; shift 2 ;;
     --bridge-ports)   BRIDGE_PORTS="${2:-}"; shift 2 ;;
     *) die "알 수 없는 인자: $1" ;;
   esac

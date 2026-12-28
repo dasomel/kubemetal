@@ -19,7 +19,12 @@ const hookReact = `
     return [h.state[i], (v) => { h.state[i] = typeof v === 'function' ? v(h.state[i]) : v; }];
   };
   export const useEffect = (effect) => { globalThis.hooks.effects.push(effect); };
-  export const useCallback = (fn) => fn;`;
+  export const useCallback = (fn) => fn;
+  export const useRef = (initial) => {
+    const h = globalThis.hooks, i = h.next++;
+    if (!(i in h.state)) h.state[i] = { current: initial };
+    return h.state[i];
+  };`;
 const nothing = (...names) => names.map((n) => `export const ${n} = () => null;`).join('');
 const stubs = {
   '../lib/dialog': 'export const message = async () => {};',

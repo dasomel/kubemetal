@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Cable, Loader2, Play, RefreshCw, Square } from 'lucide-react';
 import type { DeployTarget } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
+import { isExternalTarget } from '../../lib/deployTargetScope';
+import { onDeployTargetSaved } from '../../hooks/useDeployTarget';
 
 interface BridgeStatus {
   running: boolean;
@@ -18,7 +20,12 @@ const buttonClass =
 export const LocalInferenceBridgeCard: React.FC<{ defaultTargetPort?: number }> = ({ defaultTargetPort = 8000 }) => {
   const { t } = useTranslation();
   const [status, setStatus] = useState<BridgeStatus>();
-  const [bindHost, setBindHost] = useState('127.0.0.1');
+  const [bindHost, setBindHost] = useState('');
+  // #415: the external target that has no verified address, if the saved one is such.
+  const [noAddress, setNoAddress] = useState<string | null>(null);
+  const [unread, setUnread] = useState<string | null>(null);
+  // An address the user typed is theirs: a later read of the target does not replace it.
+  const typed = useRef(false);
   const [bindPort, setBindPort] = useState(18000);
   const [targetPort, setTargetPort] = useState(defaultTargetPort);
   const [busy, setBusy] = useState(false);
@@ -32,23 +39,37 @@ export const LocalInferenceBridgeCard: React.FC<{ defaultTargetPort?: number }> 
     }
   }, []);
 
+  // Prefill from the saved deploy target: its D10-verified bridge address when it has one. The
+  // app's own Colima has no numeric address (mac-gpu-service -> host.lima.internal), and a
+  // loopback bind is reachable from its pods through that name. An external cluster without a
+  // verified address cannot reach loopback, so nothing is chosen for it (#415).
+  const readTarget = useCallback(async () => {
+    const prefill = (host: string) => {
+      if (!typed.current) setBindHost(host);
+    };
+    try {
+      const [target, managed] = await Promise.all([
+        invoke<DeployTarget>('get_deploy_target'),
+        invoke<string>('get_managed_colima_context'),
+      ]);
+      const verified = target.bridge.kind === 'verified' ? target.bridge.host : null;
+      const missing = !verified && isExternalTarget(target, managed);
+      setUnread(null);
+      setNoAddress(missing ? target.context : null);
+      prefill(verified ?? (missing ? '' : '127.0.0.1'));
+    } catch (e) {
+      // Whether loopback would be reachable is not known, so nothing is chosen (D22).
+      setUnread(String(e));
+      setNoAddress(null);
+      prefill('');
+    }
+  }, []);
+
   useEffect(() => {
     refresh();
-    // Prefill from the deploy target's D10-verified bridge address when one exists, instead
-    // of leaving the loopback default — an unverified/keep_base target (e.g. colima's
-    // DNS-name bridge, mac-gpu-service -> host.lima.internal) has no stored numeric address,
-    // so the loopback default is left as-is and is already reachable from pods through
-    // host.lima.internal.
-    invoke<DeployTarget>('get_deploy_target')
-      .then((target) => {
-        if (target.bridge.kind === 'verified') {
-          setBindHost(target.bridge.host);
-        }
-      })
-      .catch(() => {
-        // Best-effort prefill only — leave the loopback default if the target can't be read.
-      });
-  }, [refresh]);
+    void readTarget();
+    return onDeployTargetSaved(() => void readTarget());
+  }, [refresh, readTarget]);
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -82,10 +103,24 @@ export const LocalInferenceBridgeCard: React.FC<{ defaultTargetPort?: number }> 
 
       {error && <div className="rounded-md bg-danger/10 px-3 py-2 text-caption text-danger break-all">{error}</div>}
 
+      {unread !== null && (
+        <div className="rounded-md bg-surfaceRaised px-3 py-2 text-caption text-warning break-all">
+          {t('mlx.inference.bridge.unread', { error: unread })}
+        </div>
+      )}
+      {noAddress !== null && !status?.running && (
+        <div className="rounded-md bg-surfaceRaised px-3 py-2 text-caption text-warning">
+          {t('mlx.inference.bridge.noAddress', { context: noAddress })}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
         <label className="text-caption text-inkMuted">
           {t('mlx.inference.bridge.privateHostIp')}
-          <input className={`${inputClass} mt-1`} value={bindHost} onChange={(e) => setBindHost(e.target.value)} disabled={status?.running} />
+          <input className={`${inputClass} mt-1`} value={bindHost} onChange={(e) => {
+            typed.current = e.target.value !== '';
+            setBindHost(e.target.value);
+          }} disabled={status?.running} />
         </label>
         <label className="text-caption text-inkMuted">
           {t('mlx.inference.bridge.bridgePort')}
@@ -105,7 +140,7 @@ export const LocalInferenceBridgeCard: React.FC<{ defaultTargetPort?: number }> 
         ) : (
           <button
             className={`${buttonClass} bg-primaryStrong text-inverse`}
-            disabled={busy}
+            disabled={busy || !bindHost}
             onClick={() =>
               run(() =>
                 invoke('start_local_inference_bridge', {

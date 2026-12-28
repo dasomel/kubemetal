@@ -316,7 +316,7 @@ pub fn build_operation_summary(
                 action: action.to_string(),
                 target_description: format!(
                     "{cluster_kind} 클러스터 '{}'의 네임스페이스 '{}'에 MLOps 스택(MLflow/SeaweedFS/Prefect) \
-                     전체 배포을(를) 적용합니다.",
+                     전체 배포를 적용합니다.",
                     target.context, target.namespace
                 ),
                 risk_class,
@@ -368,7 +368,7 @@ pub fn build_kagent_install_summary(
         action: "install_kagent".to_string(),
         target_description: format!(
             "{cluster_kind} 클러스터 '{resolved_context}'의 네임스페이스 '{namespace}'에 \
-             kagent 컨트롤러/도구/UI 설치을(를) 적용합니다."
+             kagent 컨트롤러/도구/UI 설치를 적용합니다."
         ),
         risk_class,
         operation_id: new_operation_id("install_kagent"),

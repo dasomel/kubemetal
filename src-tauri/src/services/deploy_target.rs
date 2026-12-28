@@ -45,6 +45,54 @@ pub fn check_target(context: &str, namespace: &str) -> Result<(), String> {
     Err(format!("invalid_target:{body}"))
 }
 
+/// #415: the image registry from the card or the saved file. It becomes part of an image
+/// reference here and of YAML in `render.sh`, so only `host[:port][/path]` passes. `None`: no
+/// registry. One trailing `/` is dropped, as `render.sh` does. A host has a dot or a port, or is
+/// `localhost`: a single other word is read by the runtime as a Docker Hub name. IPv6 addresses are
+/// not supported.
+pub fn image_registry(value: Option<&str>) -> Result<Option<&str>, String> {
+    let Some(typed) = value.filter(|typed| !typed.is_empty()) else {
+        return Ok(None);
+    };
+    let registry = typed.strip_suffix('/').unwrap_or(typed);
+    // Letters and digits at both ends, only those and `marks` between.
+    let part = |part: &str, marks: &str| {
+        let end = |c: char| c.is_ascii_alphanumeric();
+        part.starts_with(end)
+            && part.ends_with(end)
+            && part.chars().all(|c| end(c) || marks.contains(c))
+    };
+    let mut parts = registry.split('/');
+    let host = parts.next().unwrap_or_default();
+    let (host, port) = match host.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (host, None),
+    };
+    let number = |port: &str| {
+        !port.starts_with('0')
+            && port.chars().all(|c| c.is_ascii_digit())
+            && port.parse::<u16>().is_ok()
+    };
+    // As the image reference grammar has it: between letters and digits one `.`, `_`, `__` or
+    // any number of dashes.
+    let separated = |path: &str| {
+        path.split(|c: char| c.is_ascii_alphanumeric())
+            .all(|mark| matches!(mark, "." | "_" | "__") || mark.bytes().all(|b| b == b'-'))
+    };
+    let valid = registry.len() <= 200
+        && (host.contains('.') || port.is_some() || host == "localhost")
+        && host.split('.').all(|label| part(label, "-"))
+        && port.is_none_or(number)
+        && parts.all(|path| {
+            part(path, "._-") && separated(path) && !path.contains(|c: char| c.is_ascii_uppercase())
+        });
+    if valid {
+        return Ok(Some(registry));
+    }
+    let body = serde_json::json!({ "field": "image_registry", "value": typed });
+    Err(format!("invalid_target:{body}"))
+}
+
 // IPC 타입은 프로젝트 규약대로 snake_case를 유지한다(`src/types/ipc.ts` 상단 주석).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -188,9 +236,9 @@ impl DeployTarget {
             args.push("--storage-class".into());
             args.push(sc.clone());
         }
-        if let Some(reg) = &self.image_registry {
+        if let Some(reg) = image_registry(self.image_registry.as_deref())? {
             args.push("--image-registry".into());
-            args.push(reg.clone());
+            args.push(reg.to_string());
         }
         Ok(args)
     }
@@ -570,6 +618,84 @@ en0: flags=8863<UP,BROADCAST>
         let t: DeployTarget = serde_json::from_str(json).expect("deserialization should succeed");
         assert_eq!(t.integration_level, None);
         assert_eq!(t.effective_integration_level(), IntegrationLevel::AgentOnly);
+    }
+
+    /// #415: the value becomes part of an image reference and of YAML.
+    #[test]
+    fn only_a_registry_is_taken_as_one() {
+        for (typed, registry) in [
+            ("mirror.local", "mirror.local"),
+            ("registry:5000", "registry:5000"),
+            ("localhost", "localhost"),
+            ("localhost/proxy", "localhost/proxy"),
+            (
+                "mirror.local:80/a__b/c--d/e.f_g",
+                "mirror.local:80/a__b/c--d/e.f_g",
+            ),
+            (
+                "harbor.local:5000/proxy/docker-hub_1",
+                "harbor.local:5000/proxy/docker-hub_1",
+            ),
+            ("10.0.0.5/", "10.0.0.5"),
+            ("Harbor.Example.com/a", "Harbor.Example.com/a"),
+        ] {
+            assert_eq!(image_registry(Some(typed)), Ok(Some(registry)), "{typed}");
+        }
+        assert_eq!(image_registry(None), Ok(None));
+        assert_eq!(image_registry(Some("")), Ok(None));
+        for typed in [
+            " ",
+            "/",
+            "https://mirror.local",
+            "mirror.local//",
+            "mirror.local//a",
+            "mirror.local:port",
+            "mirror.local:70000",
+            "mirror.local:+50",
+            "mirror.local:",
+            "-mirror.local",
+            "mirror.local/Upper",
+            "mirror.local/a b",
+            "mirror.local ",
+            "mirror.local\n  - name: x",
+            "mirror.local/a:1",
+            "mirror.local/a@sha256",
+            "mirror_local",
+            "mirror.local/..",
+            "mirror..local",
+            "mirror.local/a..b",
+            "mirror.local/a.-b",
+            "mirror.local/a___b",
+            "mirror.a.-b",
+            "mirror.local:00080",
+            "[::1]:5000",
+            "mirror.local:0",
+            "mirror.-a",
+            // One word is read as a Docker Hub name, not as a host.
+            "mirror",
+            "mirror/proxy",
+            &"a".repeat(201),
+        ] {
+            let why = image_registry(Some(typed)).expect_err(typed);
+            let body = why.strip_prefix("invalid_target:").expect(&why);
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(body["field"], "image_registry", "{typed}");
+            let mut target = DeployTarget::for_context(colima_context());
+            target.image_registry = Some(typed.into());
+            assert_eq!(target.render_args(), Err(why), "{typed}");
+        }
+        let mut target = DeployTarget::for_context(colima_context());
+        target.image_registry = Some("mirror.local/".into());
+        assert_eq!(
+            target.render_args().unwrap().last().unwrap(),
+            "mirror.local"
+        );
+        // Saved without the field at all.
+        let saved: DeployTarget = serde_json::from_str(
+            r#"{"context":"ext","namespace":"kubemetal","bridge":{"kind":"keep_base"}}"#,
+        )
+        .unwrap();
+        assert_eq!((saved.image_registry, saved.storage_class), (None, None));
     }
 
     /// #403: a refusal is built from the stored detail; a cut run's code is not prose.
