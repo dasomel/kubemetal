@@ -18,7 +18,7 @@ const stubs = {
     kubernetes_active: globalThis.clusterRunning }, loading: false,
     startPortForward: async () => {}, stopPortForward: async () => {} });`,
   useDeployTarget: `export const useDeployTarget = () => ({ target: null, managedContext: 'c',
-    isColima: true }); export const useExternalTarget = () => false;
+    isColima: true }); export const useExternalTarget = () => false; export const useExternalFullStack = () => false;
     export const onDeployTargetSaved = (fn) => { globalThis.saved.push(fn); return () => {}; };`,
   useForwards: `export const useForwards = () => ({ forwards: globalThis.forwards, loaded: true,
     failed: false, refresh() {} });

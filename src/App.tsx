@@ -21,7 +21,7 @@ import { useColima } from './hooks/useColima';
 import { useProvisionError } from './hooks/useProvisionError';
 import { useMlx } from './hooks/useMlx';
 import { useServiceAccess } from './hooks/useServiceAccess';
-import { useExternalTarget } from './hooks/useDeployTarget';
+import { useExternalFullStack, useExternalTarget } from './hooks/useDeployTarget';
 import { useForwards } from './hooks/useForwards';
 import { forwardStateText, forwardSummary } from './lib/forwards';
 import { clusterView } from './lib/clusterView';
@@ -41,12 +41,13 @@ export const App: React.FC = () => {
 
   // 각 카드가 이미 자체적으로 같은 훅을 구독하므로 새 폴링 루프를 추가하지 않고
   // 훅이 내부에서 도는 주기를 그대로 따른다.
-  const { status, failed: statusFailed } = useColima();
+  const { status, failed: statusFailed, error: statusError } = useColima();
   const deploy = useProvisionError();
   const { mlxStatus } = useMlx();
   const access = useServiceAccess();
   const kagentSnapshot = useKagentDiagnosticsSnapshot();
   const externalTarget = useExternalTarget();
+  const externalFullStack = useExternalFullStack();
   const {
     forwards,
     loaded: forwardsLoaded,
@@ -57,6 +58,8 @@ export const App: React.FC = () => {
   const view = clusterView(status, statusFailed);
   const clusterRunning = view === 'running';
   const k8sActive = status?.kubernetes_active ?? false;
+  // Why the status was not read: from the backend, else from the call itself.
+  const unreadReason = view === 'unread' ? (status?.status_probe_error ?? statusError) : null;
   const stackReady = (status?.mlflow_ready ?? false) && (status?.seaweedfs_ready ?? false);
   const integrationWired = status?.artifact_store_wired ?? false;
 
@@ -225,6 +228,9 @@ export const App: React.FC = () => {
                           : status?.stack_probe_error
                             ? t('dashboard.bannerStackUnknown')
                             : bannerCopy[journeyStage]}</p>
+                      {unreadReason && (
+                        <p className="text-caption text-warning mt-0.5 wrap-anywhere">{unreadReason}</p>
+                      )}
                     </div>
                   </div>
                   <div className="hidden sm:flex items-center gap-2 text-caption text-inkMuted bg-surfaceRaised px-3 py-1.5 rounded-md">
@@ -256,10 +262,10 @@ export const App: React.FC = () => {
                     ? [<MetricsPanel key="metrics" />, <ClusterControl key="cluster" />]
                     : [<ClusterControl key="cluster" compact />, <MetricsPanel key="metrics" compact />]}
                 </div>
-                {/* Locked only when Colima is known to be stopped. #387: forwards must stay
-                    stoppable then. */}
+                {/* Locked only when Colima is known to be stopped, and the deploy goes there or
+                    nowhere without it (D26). #387: forwards must stay stoppable then. */}
                 <LockedPreview
-                  locked={view === 'stopped' && forwards.length === 0 && !forwardsFailed}
+                  locked={view === 'stopped' && !externalFullStack && forwards.length === 0 && !forwardsFailed}
                   caption={t('dashboard.lockedBootstrap')}
                 >
                   <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />

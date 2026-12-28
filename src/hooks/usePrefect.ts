@@ -11,11 +11,14 @@ import { errorText } from '../lib/forwardRefusal';
 const shared = sharedRead<PrefectStatus | null>(
   () => invoke<PrefectStatus>('get_prefect_status'), null);
 const prefectChanged = () => void shared.refresh('changed');
+// What was read belongs to the previous target.
+onDeployTargetSaved(() => void shared.refresh('forget'));
 
 /**
  * Prefect 오케스트레이션 상태 훅.
- * 폴링 정책: 파이프라인 탭이 활성(`active`)이고 러너 실행 중 또는 환경 설치 진행 중일 때만
- * 5초 간격 폴링, 그 외에는 마운트(탭 진입) 시 1회만 조회한다.
+ * 폴링 정책: 마운트(탭 진입) 시 1회 조회한다. 5초 간격 폴링은 (1) 파이프라인 탭이 활성
+ * (`active`)이고 러너 실행 중 또는 환경 설치 진행 중일 때, (2) 마지막 조회가 실패했거나
+ * 무언가를 알아내지 못했을 때(#412)만 한다.
  */
 export function usePrefect(active: boolean = false) {
   const { t } = useTranslation();
@@ -127,9 +130,6 @@ export function usePrefect(active: boolean = false) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // What was read belongs to the previous target.
-  useEffect(() => onDeployTargetSaved(() => void shared.refresh('forget')), []);
-
   // 백엔드가 별도의 "설치 진행 중" 상태를 주지 않으므로, env_installed가 true가 되는
   // 시점을 관찰해 로컬 설치-진행 플래그를 해제한다.
   useEffect(() => {
@@ -151,6 +151,15 @@ export function usePrefect(active: boolean = false) {
     const interval = setInterval(shared.tick, 5000);
     return () => clearInterval(interval);
   }, [shouldPoll]);
+
+  // #412: a failure must not stay on screen after what caused it is gone.
+  const unread = error !== null || !!status?.server_probe_error
+    || status?.env_installed === null || status?.eval_env_installed === null;
+  useEffect(() => {
+    if (!unread) return;
+    const interval = setInterval(shared.tick, 5000);
+    return () => clearInterval(interval);
+  }, [unread]);
 
   // 평가 run이 RUNNING 상태로 폴링되는 동안에는 평가 결과도 함께 갱신한다.
   useEffect(() => {

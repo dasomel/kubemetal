@@ -33,6 +33,7 @@ export const ProvisionPanel: React.FC<{
   } = useColima(onDeployError);
   const { t } = useTranslation();
   const [confirmingProvision, setConfirmingProvision] = React.useState(false);
+  const [refreshing, setRefreshing] = React.useState(false);
 
   // 엔드포인트 목록의 URL 출처. 포워딩을 켜거나 끌 때마다 실제 포트가 바뀔 수 있으므로
   // 그 시점에 다시 읽는다(아래 start/stop 핸들러).
@@ -108,7 +109,7 @@ export const ProvisionPanel: React.FC<{
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
   const showColimaStatusNote = isExternalTarget(target, managedContext);
 
-  // 파이프라인 탭이 아닌 대시보드 카드이므로 5초 폴링 없이 마운트(탭 진입) 시 1회만 조회한다.
+  // 대시보드 카드이므로 마운트(탭 진입) 시 조회하고, 5초 폴링은 조회에 실패한 동안에만 한다.
   const { status: prefectStatus, failed: prefectFailed, refresh: refreshPrefect } = usePrefect(false);
   const prefectReady = prefectStatus?.server_ready ?? false;
   const prefectForward = forwards.find((forward) => forward.service === 'prefect');
@@ -155,15 +156,15 @@ export const ProvisionPanel: React.FC<{
 
         <button
           onClick={() => {
-            void refresh();
-            void refreshForwards();
-            void refreshServices();
-            void refreshPrefect();
+            setRefreshing(true);
+            void Promise.all([refresh(), refreshForwards(), refreshServices(), refreshPrefect()])
+              .finally(() => setRefreshing(false));
           }}
+          aria-busy={refreshing}
           className="p-1.5 rounded-md bg-surfaceRaised hover:brightness-95 text-inkMuted hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           title={t('provision.refreshTooltip')}
         >
-          <RefreshCw className="w-4 h-4" />
+          <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
         </button>
       </div>
 

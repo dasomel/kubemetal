@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { ClusterStatus, OperationSummary } from '../types/ipc';
@@ -13,6 +13,8 @@ const shared = sharedRead<ClusterStatus | null>(
   () => invoke<ClusterStatus>('get_cluster_status'), null, 5000);
 /** Call when a command that changes the cluster settles: a read that runs is dropped. */
 const clusterChanged = () => void shared.refresh('changed');
+// The namespace read in Colima can come from the saved target; the VM state does not.
+onDeployTargetSaved(clusterChanged);
 
 /** `report` is told why a deploy failed, and `null` when one starts or succeeds (#403). */
 export function useColima(report?: (error: string | null) => void) {
@@ -21,9 +23,6 @@ export function useColima(report?: (error: string | null) => void) {
   const [loading, setLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const refresh = useCallback(() => shared.refresh(), []);
-
-  // The namespace read in Colima can come from the saved target.
-  useEffect(() => onDeployTargetSaved(() => void shared.refresh('forget')), []);
 
   const startCluster = useCallback(async (cpu: number, memory: number) => {
     setLoading(true);
@@ -104,6 +103,7 @@ export function useColima(report?: (error: string | null) => void) {
   return {
     status,
     failed: error !== null,
+    error,
     loading,
     actionMessage,
     startCluster,

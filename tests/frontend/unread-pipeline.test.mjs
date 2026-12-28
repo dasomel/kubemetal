@@ -12,7 +12,7 @@ assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
 
 const stubs = {
   '../../hooks/useColima': 'export const useColima = () => ({ status: globalThis.cluster });',
-  '../../hooks/useDeployTarget': 'export const useExternalTarget = () => false;',
+  '../../hooks/useDeployTarget': 'export const useExternalTarget = () => false; export const useExternalFullStack = () => false;',
   '../../hooks/useForwards': 'export const useForwards = () => ({ forwards: [] });',
   '../common/ForwardNotice': 'export const ForwardNotice = () => null;',
   '../../hooks/useModelHub': 'export const useModelHub = () => ({ localModels: [], downloads: [] });',

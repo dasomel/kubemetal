@@ -153,7 +153,7 @@ fn read_colima_status(
         line.contains("colima") && line.contains("is not running") && !line.contains("daemon")
     });
     Err(not_running_status((!confirmed_stopped).then(|| {
-        format!("colima status failed: {}", stderr.trim())
+        format!("colima status failed: {}", shown_error(&stderr))
     })))
 }
 

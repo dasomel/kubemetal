@@ -13,7 +13,7 @@ const data = (source) =>
 // The real hooks run with a react whose effects and subscriptions the test ends by hand.
 const hookReact = `export const useSyncExternalStore = (subscribe, get) => {
     globalThis.unmounts.push(subscribe(() => {})); return get(); };
-  export const useEffect = (effect) => { const end = effect();
+  export const useEffect = (effect) => { if (globalThis.peek) return; const end = effect();
     if (end) globalThis.unmounts.push(end); };
   export const useCallback = (fn) => fn;
   export const useState = (v) => [typeof v === 'function' ? v() : v, () => {}];`;
@@ -63,6 +63,8 @@ test('one read and one poll for all views, changes drop a running read', async (
   let handle = 0;
   globalThis.setInterval = (fn) => { timers.set(++handle, fn); return handle; };
   globalThis.clearInterval = (id) => timers.delete(id);
+  // The limit of a read is driven by hand too, and keeps nothing alive after the test.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   t.mock.method(console, 'error', () => {});
   t.after(() => { [globalThis.setInterval, globalThis.clearInterval] = realTimers; });
   Object.assign(globalThis, { unmounts: [], saved: new Set() });
@@ -101,14 +103,16 @@ test('one read and one poll for all views, changes drop a running read', async (
   await flush();
   assert.deepEqual([now().status, now().failed], [null, true]);
 
-  // A saved target forgets what was read for the previous one.
+  // A saved target reads again and keeps what is known of the VM meanwhile. One
+  // subscription, however many views are mounted.
   await poll(1);
   reads[3].resolve({ is_running: true });
   await flush();
+  assert.equal(globalThis.saved.size, 1);
   [...globalThis.saved].forEach((fn) => fn());
   await flush();
-  assert.equal(now().status, null);
-  assert.equal(reads.length, 5, 'one read for all subscribers');
+  assert.equal(now().status.is_running, true);
+  assert.equal(reads.length, 5);
   reads[4].resolve({ is_running: true });
   await flush();
 
@@ -121,7 +125,133 @@ test('one read and one poll for all views, changes drop a running read', async (
   await flush();
   assert.equal(reads.length, 6);
 
+  // Stopping drops a read that runs.
+  await poll(1);
+  assert.equal(reads.length, 6);
+  await users[0].stopCluster();
+  await flush();
+  assert.equal(reads.length, 7);
+  reads[6].resolve({ is_running: false });
+  await flush();
+
   // The last view takes the poll with it.
   globalThis.unmounts.splice(0).forEach((end) => end());
   assert.deepEqual([timers.size, listeners.size], [0, 0]);
+});
+
+test('a read that never answers is dropped, and the next one starts anew', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'error', () => {});
+  Object.assign(globalThis, { unmounts: [] });
+  const { sharedRead } = await import(new URL('lib/sharedRead.js', output));
+  const answers = [];
+  const shared = sharedRead(() => new Promise((resolve) => answers.push(resolve)), 'empty');
+  void shared.refresh();
+  await flush();
+  t.mock.timers.tick(179_999);
+  await flush();
+  assert.equal(shared.useRead().loading, true);
+  t.mock.timers.tick(1);
+  await flush();
+  const { data, loading, error } = shared.useRead();
+  assert.deepEqual([data, loading], ['empty', false]);
+  assert.match(error, /no answer within 180 s/);
+  shared.tick();
+  await flush();
+  assert.equal(answers.length, 2);
+  answers[0]('late');
+  await flush();
+  assert.equal(shared.useRead().data, 'empty');
+  answers[1]('new');
+  await flush();
+  assert.equal(shared.useRead().data, 'new');
+});
+
+test('the Prefect read: never joined by its poll, dropped by changes, read again while unread', async (t) => {
+  let handle = 0;
+  globalThis.setInterval = (fn) => { timers.set(++handle, fn); return handle; };
+  globalThis.clearInterval = (id) => timers.delete(id);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'error', () => {});
+  t.after(() => { [globalThis.setInterval, globalThis.clearInterval] = realTimers; });
+  timers.clear();
+  Object.assign(globalThis, { unmounts: [], saved: new Set(), peek: false });
+  const prefect = [];
+  globalThis.invoke = (name) => {
+    if (name !== 'get_prefect_status') return Promise.resolve(name === 'get_eval_results' ? [] : '');
+    return new Promise((resolve, reject) => prefect.push({ resolve, reject }));
+  };
+  const { usePrefect } = await import(new URL('hooks/usePrefect.js', output));
+  assert.equal(globalThis.saved.size, 1, 'one subscription for the module');
+  const peek = () => {
+    const mark = globalThis.unmounts.length;
+    globalThis.peek = true;
+    const result = usePrefect();
+    globalThis.peek = false;
+    globalThis.unmounts.splice(mark).forEach((end) => end());
+    return result;
+  };
+  const unmount = () => globalThis.unmounts.splice(0).forEach((end) => end());
+  const up = { server_ready: true, server_probe_error: null, runner_running: true,
+    env_installed: true, eval_env_installed: true, recent_runs: [] };
+  usePrefect();
+  await flush();
+  prefect[0].resolve(up);
+  await flush();
+  unmount();
+
+  const view = usePrefect(true);
+  await flush();
+  assert.equal(prefect.length, 2);
+  await poll(5);
+  prefect[1].resolve(up);
+  await flush();
+  assert.equal(prefect.length, 2, 'the poll queued nothing behind the running read');
+
+  await poll(1);
+  assert.equal(prefect.length, 3);
+  await view.startRunner();
+  await flush();
+  assert.equal(prefect.length, 4, 'the runner change does not wait');
+  prefect[2].resolve({ ...up, server_ready: false });
+  await flush();
+  assert.equal(peek().status.server_ready, true, 'the dropped answer');
+  prefect[3].resolve(up);
+  await flush();
+  unmount();
+
+  [...globalThis.saved].forEach((fn) => fn());
+  assert.equal(peek().status, null, 'another target: forgotten');
+  await flush();
+
+  // Read again while the last read failed, or did not learn something.
+  for (const answer of [(read) => read.reject('boom'),
+    (read) => read.resolve({ ...up, runner_running: false, server_probe_error: 'x' }),
+    (read) => read.resolve({ ...up, runner_running: false, env_installed: null }),
+    (read) => read.resolve({ ...up, runner_running: false, eval_env_installed: null })]) {
+    answer(prefect.at(-1));
+    await flush();
+    unmount();
+    timers.clear();
+    usePrefect();
+    await flush();
+    answer(prefect.at(-1));
+    await flush();
+    const before = prefect.length;
+    await poll(1);
+    assert.equal(prefect.length, before + 1, String(answer));
+  }
+  prefect.at(-1).resolve({ ...up, runner_running: false });
+  await flush();
+  unmount();
+  timers.clear();
+  usePrefect();
+  await flush();
+  prefect.at(-1).resolve({ ...up, runner_running: false });
+  await flush();
+  const settled = prefect.length;
+  await poll(2);
+  assert.equal(prefect.length, settled, 'an answered read is not polled on the dashboard');
+  prefect.forEach((read) => read.resolve(up));
+  unmount();
 });

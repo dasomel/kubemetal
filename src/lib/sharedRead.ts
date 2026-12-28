@@ -11,6 +11,19 @@ interface ReadState<T> {
  * (`forget`). */
 export type Change = 'changed' | 'forget';
 
+/** A read without an answer for this long has failed (#412): it would hold every later poll
+ * and request back. Above what the backend limits of one command add up to; about 90 s for
+ * the longest, the Prefect status. */
+const READ_LIMIT_MS = 180_000;
+
+function within<T>(read: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`no answer within ${READ_LIMIT_MS / 1000} s`)), READ_LIMIT_MS);
+    void read().then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 /** #394: one answer of a backend read for every view that shows it, kept while none is mounted.
  * A failed read keeps nothing: an old answer can hold another target's credentials. Requests
  * during a read queue one more after it; a change does not wait, and drops the running one.
@@ -33,7 +46,7 @@ export function sharedRead<T>(read: () => Promise<T>, empty: T, pollMs?: number)
       mine.started = true;
       let answer: Pick<ReadState<T>, 'data' | 'error'>;
       try {
-        answer = { data: await read(), error: null };
+        answer = { data: await within(read), error: null };
       } catch (err) {
         console.error(err);
         answer = { data: empty, error: String(err) };

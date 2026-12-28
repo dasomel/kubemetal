@@ -21,9 +21,10 @@ const stubs = {
   useColima: `export const useColima = () => ({ ...globalThis.cluster, loading: false });
     export const clusterChanged = () => {};`,
   usePrefect: `export const usePrefect = () => ({ status: null, failed: globalThis.prefectFailed,
-    evalResults: [], evalError: null });`,
+    evalResults: [], evalError: null, ...globalThis.prefect });`,
   useDeployTarget: `export const useDeployTarget = () => ({ target: null, managedContext: 'c',
     isColima: true }); export const useExternalTarget = () => false;
+    export const useExternalFullStack = () => globalThis.fullStack === true;
     export const onDeployTargetSaved = () => () => {};`,
   useForwards: `export const useForwards = () => ({ forwards: [], loaded: true, failed: false,
     refresh() {} }); export const forwardsChanged = () => {};`,
@@ -82,8 +83,8 @@ const up = { is_running: true, kubernetes_active: true, mlflow_ready: true, seaw
 const down = { is_running: false, kubernetes_active: false };
 const states = {
   checking: { status: null, failed: false },
-  failedRead: { status: null, failed: true },
-  unread: { status: { ...down, status_probe_error: 'x' }, failed: false },
+  failedRead: { status: null, failed: true, error: 'invoke failed' },
+  unread: { status: { ...down, status_probe_error: 'colima did not answer' }, failed: false },
   stopped: { status: down, failed: false },
   running: { status: up, failed: false },
 };
@@ -149,3 +150,34 @@ for (const language of ['ko', 'en']) {
     }
   });
 }
+
+// #412 L5, L7 and M1.
+test('the reason is shown with an unread state', () => {
+  assert.ok(render('app', 'unread', 'en').includes('colima did not answer'));
+  assert.ok(render('app', 'failedRead', 'en').includes('invoke failed'));
+});
+
+test('a stopped Colima does not lock the panel of an external full-stack target (D26)', () => {
+  const locked = translations.en['dashboard.lockedBootstrap'];
+  globalThis.fullStack = true;
+  assert.ok(!render('app', 'stopped', 'en').includes(locked));
+  globalThis.fullStack = false;
+  assert.ok(render('app', 'stopped', 'en').includes(locked));
+});
+
+test('an environment check that did not answer offers no install', () => {
+  const w = (key) => translations.en[key];
+  const card = (installed) => {
+    Object.assign(globalThis, { language: 'en', prefect: { status: { server_ready: true,
+      recent_runs: [], env_installed: installed, eval_env_installed: installed } } });
+    const html = renderToStaticMarkup(React.createElement(views.orchestration));
+    delete globalThis.prefect;
+    return html;
+  };
+  const offers = ['orch.notInstalled', 'orch.installEnv', 'orch.installEvalEnvBtn'].map(w);
+  for (const word of offers) {
+    assert.ok(!card(null).includes(word), word);
+    assert.ok(card(false).includes(word), word);
+  }
+  assert.ok(card(null).includes(w('orch.serverUnknown')));
+});
