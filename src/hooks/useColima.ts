@@ -6,7 +6,7 @@ import { useTranslation } from '../i18n/i18nContext';
 import { sharedRead } from '../lib/sharedRead';
 import { onDeployTargetSaved } from './useDeployTarget';
 import { forwardsChanged } from './useForwards';
-import { errorText, isKubectlTimeout } from '../lib/forwardRefusal';
+import { errorText, isColimaBusy, isKubectlTimeout } from '../lib/forwardRefusal';
 
 // #412: one read and one poll for every view. A failed read keeps nothing.
 const shared = sharedRead<ClusterStatus | null>(
@@ -26,7 +26,7 @@ export function useColima(report?: (error: string | null) => void) {
 
   // #412: a start or stop without an answer is still running, which is no failure.
   const reportVmChange = useCallback((err: unknown, failedKey: string) => {
-    const running = isKubectlTimeout(err);
+    const running = isKubectlTimeout(err) || isColimaBusy(err);
     const text = errorText(err, t);
     return message(running ? text : t(failedKey, { error: text }),
       { title: 'KubeMetal', kind: running ? 'warning' : 'error' });

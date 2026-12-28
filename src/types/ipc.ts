@@ -71,6 +71,8 @@ export interface ClusterStatus {
   /** D63: `colima status` 조회 실패 — 값이 있으면 `is_running`을 포함한 위 필드는 관측값이 아니다.
    * 응답이 없었으면(#412) `kubectl_timeout:` 코드라 `errorText`로 번역한다. */
   status_probe_error: string | null;
+  /** #412: 기다리기를 그만둔 뒤 실패한 `colima start`/`stop`. 다음 start/stop이 지운다. */
+  vm_change_error: string | null;
 }
 
 export interface KagentDiagnosticReport {

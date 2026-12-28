@@ -100,3 +100,36 @@ test('the note about left out characters is translated', () => {
   }
   assert.ok(!errorText(raw, t('ko')).includes('characters left out'));
 });
+
+// #412: the guard refuses a second change while the first runs; nothing failed.
+test('a busy Colima is said as such', () => {
+  for (const [language, word] of [['ko', '실행 중'], ['en', 'still running']]) {
+    for (const [op, verb] of [['start_cluster', 'colima start'], ['stop_cluster', 'colima stop']]) {
+      const text = errorText(`colima_busy:${op}`, t(language));
+      assert.ok(text.includes(word) && text.includes(verb), text);
+    }
+  }
+});
+
+test('a cut air-gap run claims no more than is known', () => {
+  for (const [language, maybe] of [['ko', '완전하지 않을 수'], ['en', 'may be incomplete']]) {
+    assert.ok(errorText(cut('airgap_download'), t(language)).includes(maybe), language);
+    // The releases are one half of the install; the applied stack is the other.
+    assert.ok(errorText(cut('airgap_install'), t(language))
+      .includes('kubectl --context ctx/ns get deploy -A'), language);
+  }
+});
+
+// #412, measured with helm 4.3.3: the same install recovers a `failed` release, not a `pending`
+// one, which has to be uninstalled (first install) or rolled back (upgrade) first.
+test('a cut helm run says what each release state needs', () => {
+  for (const language of ['ko', 'en']) {
+    for (const op of ['helm', 'airgap_install']) {
+      const text = errorText(cut(op), t(language));
+      for (const word of ['pending-install', 'uninstall', 'pending-upgrade', 'rollback']) {
+        assert.ok(text.includes(word), `${language} ${op} ${word}: ${text}`);
+      }
+    }
+    assert.ok(errorText(cut('helm'), t(language)).includes('failed'));
+  }
+});

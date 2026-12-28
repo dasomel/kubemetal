@@ -71,7 +71,6 @@ export const KagentOpsView: React.FC = () => {
     // What was read and said was about the context that is left.
     setReport(null);
     setError(null);
-    setFetchedAt(null);
   };
 
   useEffect(() => {

@@ -39,6 +39,9 @@ pub struct ClusterStatus {
     /// D63: `colima status`가 "미기동"을 확인해 주지 않고 실패했거나 출력을 읽을 수 없을 때의
     /// 에러. 값이 있으면 `is_running: false`를 포함한 위 필드는 관측값이 아니다(D22).
     pub status_probe_error: Option<String>,
+    /// #412: a `colima start` or `stop` that failed after it was no longer waited for. Gone with
+    /// the next start or stop.
+    pub vm_change_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -134,6 +137,7 @@ fn not_running_status(status_probe_error: Option<String>) -> ClusterStatus {
         stack_provisioned: false,
         stack_probe_error: None,
         status_probe_error,
+        vm_change_error: None,
     }
 }
 
@@ -232,10 +236,23 @@ pub(crate) async fn app_vm_down(
 
 #[tauri::command]
 pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
-    cluster_status(colima_command()?, READ_LIMIT).await
+    cluster_status(colima_command()?, READ_LIMIT, &VM_FAILURE).await
 }
 
 async fn cluster_status(
+    colima: tokio::process::Command,
+    limit: Duration,
+    failed: &VmFailure,
+) -> Result<ClusterStatus, String> {
+    let mut status = read_cluster_status(colima, limit).await?;
+    status.vm_change_error = failed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    Ok(status)
+}
+
+async fn read_cluster_status(
     mut colima: tokio::process::Command,
     limit: Duration,
 ) -> Result<ClusterStatus, String> {
@@ -278,6 +295,7 @@ async fn cluster_status(
         stack_provisioned: stack.stack_provisioned,
         stack_probe_error,
         status_probe_error: None,
+        vm_change_error: None,
     })
 }
 
@@ -304,7 +322,6 @@ fn clamp_vm_resources_with(
 
 #[tauri::command]
 pub async fn start_cluster(cpu: u32, memory: u32) -> Result<String, String> {
-    let guard = lifecycle_guard::acquire(Operation::StartCluster)?;
     let (cpu, memory) = clamp_vm_resources_with(cpu, memory, sysinfo::System::new_all())?;
 
     let mut colima = colima_command()?;
@@ -320,30 +337,73 @@ pub async fn start_cluster(cpu: u32, memory: u32) -> Result<String, String> {
         "--k3s-listen-port",
         &k3s_listen_port().to_string(),
     ]);
-    change_vm(colima, Op::ColimaStart, COLIMA_START_WAIT, guard).await?;
+    change_vm(colima, VmChange::Start, &VM_FAILURE).await?;
     Ok("Colima K8s cluster started.".into())
 }
 
 #[tauri::command]
 pub async fn stop_cluster() -> Result<String, String> {
-    let guard = lifecycle_guard::acquire(Operation::StopCluster)?;
     let mut colima = colima_command()?;
     colima.arg("stop");
-    change_vm(colima, Op::ColimaStop, COLIMA_STOP_WAIT, guard).await?;
+    change_vm(colima, VmChange::Stop, &VM_FAILURE).await?;
     Ok("Colima cluster stopped.".into())
 }
 
-/// A `colima start` or `stop`. `hold` is the lifecycle guard: Colima is not reentrant, so it
-/// is kept for as long as the command runs, answered or not.
+/// Why the last `colima start` or `stop` failed after it was no longer waited for.
+type VmFailure = std::sync::Mutex<Option<String>>;
+static VM_FAILURE: VmFailure = std::sync::Mutex::new(None);
+
+/// What changes the VM: which lifecycle guard it takes, how long it is waited for and what the
+/// screen is told when there is no answer.
+#[derive(Debug, Clone, Copy)]
+enum VmChange {
+    Start,
+    Stop,
+}
+
+impl VmChange {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+        }
+    }
+
+    fn parts(self) -> (Operation, Op, Duration) {
+        match self {
+            Self::Start => (Operation::StartCluster, Op::ColimaStart, COLIMA_START_WAIT),
+            Self::Stop => (Operation::StopCluster, Op::ColimaStop, COLIMA_STOP_WAIT),
+        }
+    }
+}
+
+/// A `colima start` or `stop`. Colima is not reentrant, so the lifecycle guard is kept for as
+/// long as the command runs, answered or not.
 async fn change_vm(
     colima: tokio::process::Command,
-    op: Op,
-    limit: Duration,
-    hold: impl Send + 'static,
+    change: VmChange,
+    failed: &'static VmFailure,
 ) -> Result<(), String> {
-    let output = run_uncut(colima, limit, hold)
+    let (operation, op, wait) = change.parts();
+    let guard = lifecycle_guard::acquire(operation)?;
+    let set = |why| {
+        *failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = why;
+    };
+    set(None);
+    let verb = change.verb();
+    let late = move |output: std::io::Result<std::process::Output>| {
+        let why = match output {
+            Ok(output) if output.status.success() => None,
+            Ok(output) => Some(full_error(&String::from_utf8_lossy(&output.stderr))),
+            Err(e) => Some(e.to_string()),
+        };
+        set(why.map(|why| format!("colima {verb}: {why}")));
+    };
+    let output = run_uncut(colima, wait, guard, late)
         .await
-        .map_err(|e| colima_error(e, op, limit))?;
+        .map_err(|e| colima_error(e, op, wait))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -671,13 +731,35 @@ pub async fn get_airgap_status(app: tauri::AppHandle) -> Result<AirgapStatusRepo
 /// Air-Gap 스크립트는 `bundle.resources`로 동봉된다. 상대경로(`scripts/airgap/...`)는
 /// `.app` 실행 시 CWD가 프로젝트 루트가 아니므로 항상 실패한다 — resource_dir 기준으로
 /// 해석해야 dev/번들 양쪽에서 동작한다(D5·`resolve_bundled_resource`와 동일 규약).
-async fn run_airgap_script(
-    app: &tauri::AppHandle,
-    relative: &str,
-    label: &str,
-    op: Op,
-    limit: Duration,
-) -> Result<String, String> {
+/// The two air-gap scripts the app runs, each with what a cut run of it is told as.
+#[derive(Debug, Clone, Copy)]
+enum AirgapRun {
+    Download,
+    Install,
+}
+
+impl AirgapRun {
+    /// `(script, label, op, limit)`.
+    fn parts(self) -> (&'static str, &'static str, Op, Duration) {
+        match self {
+            Self::Download => (
+                "scripts/airgap/download_airgap_bundle.sh",
+                "Air-Gap bundle download",
+                Op::AirgapDownload,
+                AIRGAP_DOWNLOAD_LIMIT,
+            ),
+            Self::Install => (
+                "scripts/airgap/install_from_airgap.sh",
+                "Air-Gap offline install",
+                Op::AirgapInstall,
+                AIRGAP_INSTALL_LIMIT,
+            ),
+        }
+    }
+}
+
+async fn run_airgap_script(app: &tauri::AppHandle, which: AirgapRun) -> Result<String, String> {
+    let (relative, label, ..) = which.parts();
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
     let script_path = resolve_bundled_resource(&resource_dir, relative);
     if !script_path.is_file() {
@@ -691,10 +773,15 @@ async fn run_airgap_script(
     bash.env("KUBEMETAL_COLIMA_PROFILE", colima_profile()?)
         .env("DOCKER_CONTEXT", colima_context())
         .arg(&script_path);
-    airgap_script(bash, op, label, limit).await
+    airgap_script(bash, which).await
 }
 
-async fn airgap_script(
+async fn airgap_script(bash: tokio::process::Command, which: AirgapRun) -> Result<String, String> {
+    let (_, label, op, limit) = which.parts();
+    airgap_output(bash, op, label, limit).await
+}
+
+async fn airgap_output(
     bash: tokio::process::Command,
     op: Op,
     label: &str,
@@ -704,7 +791,19 @@ async fn airgap_script(
         let context = colima_context();
         // What the script changes: the releases it installs, or only its own files.
         let check = match op {
-            Op::AirgapInstall => shell_command("helm", &["list", "-A", "--kube-context", context]),
+            // helm 3 lists no pending release by default, and helm 4 has no `--all`.
+            Op::AirgapInstall => shell_command(
+                "helm",
+                &[
+                    "list",
+                    "-A",
+                    "--deployed",
+                    "--failed",
+                    "--pending",
+                    "--kube-context",
+                    context,
+                ],
+            ),
             _ => String::new(),
         };
         run_error(
@@ -737,26 +836,12 @@ async fn airgap_script(
 
 #[tauri::command]
 pub async fn trigger_airgap_download(app: tauri::AppHandle) -> Result<String, String> {
-    run_airgap_script(
-        &app,
-        "scripts/airgap/download_airgap_bundle.sh",
-        "Air-Gap bundle download",
-        Op::AirgapDownload,
-        AIRGAP_DOWNLOAD_LIMIT,
-    )
-    .await
+    run_airgap_script(&app, AirgapRun::Download).await
 }
 
 #[tauri::command]
 pub async fn trigger_airgap_install(app: tauri::AppHandle) -> Result<String, String> {
-    run_airgap_script(
-        &app,
-        "scripts/airgap/install_from_airgap.sh",
-        "Air-Gap offline install",
-        Op::AirgapInstall,
-        AIRGAP_INSTALL_LIMIT,
-    )
-    .await
+    run_airgap_script(&app, AirgapRun::Install).await
 }
 
 #[derive(Debug, Serialize)]
@@ -1233,13 +1318,14 @@ mod bounded_tests {
     /// all further reads. It is cut and reported as not read.
     #[tokio::test]
     async fn a_colima_status_that_does_not_answer_is_unknown() {
+        static NONE_FAILED: VmFailure = std::sync::Mutex::new(None);
         use crate::services::bounded::tests::StandIn;
         use crate::test_wait::HANG_LIMIT;
         let stand = StandIn::new("exec sleep 300");
         let colima = crate::services::process::external_command_at(&stand.0.join("kubectl"), None);
         let status = tokio::time::timeout(
             HANG_LIMIT,
-            cluster_status(colima, Duration::from_millis(200)),
+            cluster_status(colima, Duration::from_millis(200), &NONE_FAILED),
         );
         let status = status.await.expect("never returned").expect("status");
         assert!(!status.is_running);
@@ -1273,55 +1359,166 @@ mod bounded_tests {
         assert!(!error.contains(&std::env::var("HOME").unwrap()), "{error}");
     }
 
-    /// #412: a VM change that does not answer is reported, not ended, and keeps the lifecycle
-    /// guard until it ends. Its output goes to no pipe that quitting the app would break.
+    const VM: [(VmChange, &str, u64); 2] = [
+        // A first start downloads a VM image and k3s.
+        (VmChange::Start, "colima_start", 600),
+        (VmChange::Stop, "colima_stop", 180),
+    ];
+
+    /// #412: a VM change that does not answer is reported, not ended, in a process group of its
+    /// own and into no pipe that quitting the app would break, and keeps the lifecycle guard
+    /// until it ends.
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn a_vm_change_without_an_answer_runs_on_and_keeps_its_guard() {
-        use crate::test_wait::{eventually, HANG_LIMIT};
-        let (stand, colima) = stand_in(
-            "[ -p /dev/stderr ] && echo > \"$DIR/pipe\"\necho $$ > \"$DIR/pid\"\n\
-             while [ -d \"$DIR\" ] && [ ! -f \"$DIR/go\" ]; do sleep 0.05; done\n\
-             echo late >&2\necho > \"$DIR/finished\"",
-        );
-        let guard = std::sync::Arc::new(());
-        let held = std::sync::Arc::downgrade(&guard);
-        let answered = tokio::time::timeout(
-            HANG_LIMIT,
-            change_vm(colima, Op::ColimaStart, Duration::from_secs(2), guard),
-        );
-        let error = answered.await.expect("never returned").unwrap_err();
-        let body = crate::services::bounded::tests::cut_body(&error);
-        assert_eq!(body["op"], "colima_start");
-        assert_eq!(body["seconds"], 2);
-        let pid = stand.pid("pid").expect("started");
-        assert!(crate::services::process::pid_is_alive(pid), "left running");
-        assert!(
-            held.upgrade().is_some(),
-            "guard released under a live colima"
-        );
-        std::fs::write(stand.0.join("go"), "").unwrap();
-        eventually("colima finishes and the guard is released", || {
-            (stand.0.join("finished").exists() && held.upgrade().is_none()).then_some(())
-        })
-        .await;
-        assert!(!stand.0.join("pipe").exists(), "wrote into a pipe");
+        use crate::services::bounded::tests::cut_body;
+        use crate::services::lifecycle_guard::TEST_LOCK;
+        use crate::test_wait::eventually;
+        let _one_at_a_time = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for (change, op, least) in VM {
+            let (stand, colima) = stand_in(
+                "[ -p /dev/stderr ] && echo > \"$DIR/pipe\"\n\
+                 ps -o pgid= -p $$ | tr -d ' ' > \"$DIR/pgid\"\necho $$ > \"$DIR/pid\"\n\
+                 while [ -d \"$DIR\" ] && [ ! -f \"$DIR/go\" ]; do sleep 0.05; done\n\
+                 echo late >&2\necho > \"$DIR/finished\"",
+            );
+            tokio::time::pause();
+            static FAILED: VmFailure = std::sync::Mutex::new(None);
+            let error = change_vm(colima, change, &FAILED).await.unwrap_err();
+            tokio::time::resume();
+            let body = cut_body(&error);
+            assert_eq!(body["op"], op);
+            assert!(body["seconds"].as_u64().unwrap() >= least, "{body}");
+            let (pid, pgid) = eventually("the stand-in runs", || {
+                Some((stand.pid("pid")?, stand.pid("pgid")?))
+            })
+            .await;
+            assert!(crate::services::process::pid_is_alive(pid), "left running");
+            assert_eq!(pgid, pid, "a group of its own");
+            for next in [Operation::StartCluster, Operation::StopCluster] {
+                assert!(lifecycle_guard::acquire(next).is_err(), "guard released");
+            }
+            std::fs::write(stand.0.join("go"), "").unwrap();
+            eventually("colima finishes and the guard is released", || {
+                let free = lifecycle_guard::acquire(Operation::StopCluster).is_ok();
+                (stand.0.join("finished").exists() && free).then_some(())
+            })
+            .await;
+            assert!(!stand.0.join("pipe").exists(), "wrote into a pipe");
+        }
+    }
+
+    /// Quitting drops the runtime with everything on it; the VM change goes on.
+    #[test]
+    fn a_vm_change_outlives_the_runtime_that_started_it() {
+        let (stand, colima) =
+            stand_in("echo $$ > \"$DIR/pid\"\nwhile [ -d \"$DIR\" ]; do sleep 0.05; done");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let waited = runtime.block_on(run_uncut(colima, Duration::from_secs(2), (), |_| {}));
+        assert!(matches!(waited, Err(RunError::TimedOut { .. })));
+        drop(runtime);
+        let pid = crate::test_wait::wait_for("the stand-in runs", || stand.pid("pid"));
+        std::thread::sleep(Duration::from_millis(200));
+        let alive = crate::services::process::pid_is_alive(pid);
+        // SAFETY: the stand-in's own shell.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        assert!(alive, "ended with the runtime");
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn a_vm_change_releases_its_guard_and_redacts_what_colima_said() {
-        let guard = std::sync::Arc::new(());
-        let held = std::sync::Arc::downgrade(&guard);
+        use crate::services::lifecycle_guard::TEST_LOCK;
+        let _one_at_a_time = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        static FAILED: VmFailure = std::sync::Mutex::new(None);
         let (_stand, colima) = stand_in(SECRET_STDERR);
-        let error = change_vm(colima, Op::ColimaStop, crate::test_wait::HANG_LIMIT, guard)
+        let error = change_vm(colima, VmChange::Stop, &FAILED)
             .await
             .unwrap_err();
-        assert!(held.upgrade().is_none());
         assert_redacted(&error);
+        // Told to the one who asked, it is not kept for the status.
+        assert_eq!(*FAILED.lock().unwrap(), None);
         let (_stand, colima) = stand_in("exit 0");
+        assert_eq!(change_vm(colima, VmChange::Stop, &FAILED).await, Ok(()));
+    }
+
+    /// #412: the screen said "still running", so what became of it is kept, redacted, for the
+    /// status to show, until the next start or stop. A second one meanwhile is refused with a
+    /// code, not a failure sentence.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_failure_after_the_wait_is_shown_with_the_status_until_the_next_change() {
+        use crate::services::lifecycle_guard::TEST_LOCK;
+        use crate::test_wait::eventually;
+        let _one_at_a_time = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        static FAILED: VmFailure = std::sync::Mutex::new(None);
+        let (stand, colima) = stand_in(&format!(
+            "while [ -d \"$DIR\" ] && [ ! -f \"$DIR/go\" ]; do sleep 0.05; done\n{SECRET_STDERR}"
+        ));
+        tokio::time::pause();
+        assert!(change_vm(colima, VmChange::Start, &FAILED).await.is_err());
+        tokio::time::resume();
+        let (_other, again) = stand_in("exit 0");
         assert_eq!(
-            change_vm(colima, Op::ColimaStop, crate::test_wait::HANG_LIMIT, ()).await,
-            Ok(())
+            change_vm(again, VmChange::Start, &FAILED).await,
+            Err("colima_busy:start_cluster".into())
         );
+        std::fs::write(stand.0.join("go"), "").unwrap();
+        let why = eventually("the failure is kept", || FAILED.lock().unwrap().clone()).await;
+        assert!(why.starts_with("colima start: "), "{why}");
+        assert_redacted(&why);
+        let (_status, colima) = stand_in("echo 'colima is not running' >&2\nexit 1");
+        let status = cluster_status(colima, crate::test_wait::HANG_LIMIT, &FAILED)
+            .await
+            .unwrap();
+        assert_eq!(status.vm_change_error, Some(why));
+        eventually("the guard is released", || {
+            lifecycle_guard::acquire(Operation::StopCluster)
+                .ok()
+                .map(drop)
+        })
+        .await;
+        let (_stand, colima) = stand_in("exit 0");
+        assert_eq!(change_vm(colima, VmChange::Stop, &FAILED).await, Ok(()));
+        assert_eq!(*FAILED.lock().unwrap(), None);
+    }
+
+    /// Each air-gap run is told as itself. The install runs `helm` twice and applies the stack;
+    /// the download fetches some GB.
+    #[tokio::test]
+    async fn each_airgap_run_has_its_own_code_and_limit() {
+        use crate::services::bounded::tests::cut_body;
+        use crate::services::bounded::{HELM_LIMIT, WRITE_LIMIT};
+        for (which, op, script, least) in [
+            (
+                AirgapRun::Install,
+                "airgap_install",
+                "install_from_airgap.sh",
+                2 * HELM_LIMIT + WRITE_LIMIT,
+            ),
+            // 5 GB at 250 KB/s.
+            (
+                AirgapRun::Download,
+                "airgap_download",
+                "download_airgap_bundle.sh",
+                Duration::from_secs(20_000),
+            ),
+        ] {
+            let (_stand, bash) = stand_in("exec sleep 300");
+            tokio::time::pause();
+            let error = airgap_script(bash, which).await.unwrap_err();
+            tokio::time::resume();
+            let body = cut_body(&error);
+            assert_eq!(body["op"], op);
+            assert!(
+                body["seconds"].as_u64().unwrap() >= least.as_secs(),
+                "{body}"
+            );
+            assert!(which.parts().0.ends_with(script), "{script}");
+        }
     }
 
     /// #412: a script past its limit is ended with everything it started, and what it had got
@@ -1334,7 +1531,7 @@ mod bounded_tests {
             .cut(|limit| {
                 let bash =
                     crate::services::process::external_command_at(&stand.0.join("kubectl"), None);
-                airgap_script(bash, Op::AirgapInstall, "Install", limit)
+                airgap_output(bash, Op::AirgapInstall, "Install", limit)
             })
             .await
             .unwrap_err();
@@ -1350,16 +1547,14 @@ mod bounded_tests {
     #[tokio::test]
     async fn what_an_airgap_script_says_is_redacted() {
         let (_stand, bash) = stand_in(SECRET_STDERR);
-        let limit = crate::test_wait::HANG_LIMIT;
-        let error = airgap_script(bash, Op::AirgapDownload, "Download", limit)
-            .await
-            .unwrap_err();
-        assert!(error.starts_with("Download failed: "), "{error}");
+        let error = airgap_script(bash, AirgapRun::Download).await.unwrap_err();
+        assert!(
+            error.starts_with("Air-Gap bundle download failed: "),
+            "{error}"
+        );
         assert_redacted(&error);
         let (_stand, bash) = stand_in("echo \"done in $HOME/x token=Zq1Zq2\"");
-        let said = airgap_script(bash, Op::AirgapDownload, "Download", limit)
-            .await
-            .unwrap();
+        let said = airgap_script(bash, AirgapRun::Download).await.unwrap();
         assert!(said.starts_with("done in "), "{said}");
         assert!(!said.contains("Zq1"), "{said}");
     }

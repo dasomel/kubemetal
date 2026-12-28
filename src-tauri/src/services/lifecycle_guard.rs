@@ -53,20 +53,20 @@ pub fn acquire(operation: Operation) -> Result<LifecycleGuard, String> {
         Err(in_flight) => {
             let in_flight = Operation::from_u8(in_flight)
                 .expect("lifecycle guard contains a registered operation");
-            Err(format!(
-                "colima lifecycle busy: {} in progress",
-                in_flight.name()
-            ))
+            // A code the screen translates (D31): nothing failed, something still runs.
+            Err(format!("colima_busy:{}", in_flight.name()))
         }
     }
 }
 
+/// Tests that take the guard go one at a time.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
+    use super::TEST_LOCK;
     use std::panic::{catch_unwind, AssertUnwindSafe};
-    use std::sync::Mutex;
-
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn second_acquire_reports_the_in_flight_operation() {
@@ -77,7 +77,7 @@ mod tests {
         let result = super::acquire(super::Operation::StopCluster);
         assert!(matches!(
             result,
-            Err(ref error) if error == "colima lifecycle busy: start_cluster in progress"
+            Err(ref error) if error == "colima_busy:start_cluster"
         ));
     }
 

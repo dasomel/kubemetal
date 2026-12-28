@@ -232,6 +232,11 @@ export const App: React.FC = () => {
                       {unreadReason && (
                         <p className="text-caption text-warning mt-0.5 wrap-anywhere">{errorText(unreadReason, t)}</p>
                       )}
+                      {status?.vm_change_error && (
+                        <p className="text-caption text-danger mt-0.5 whitespace-pre-wrap wrap-anywhere max-h-32 overflow-y-auto">
+                          {t('cluster.lateFailure', { error: errorText(status.vm_change_error, t) })}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="hidden sm:flex items-center gap-2 text-caption text-inkMuted bg-surfaceRaised px-3 py-1.5 rounded-md">

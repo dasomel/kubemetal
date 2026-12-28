@@ -4,6 +4,7 @@ const PREFIX = 'forward_refused:';
 const SECRET_PREFIX = 'secret_unread:';
 const TIMEOUT_PREFIX = 'kubectl_timeout:';
 const TARGET_PREFIX = 'invalid_target:';
+const BUSY_PREFIX = 'colima_busy:';
 const BRIDGE_PREFIX = 'bridge_unverified:';
 
 /** #400: why the S3 credential Secret was not read, and for a backup that nothing was sent. */
@@ -28,6 +29,9 @@ export const isKubectlTimeout = (error: unknown) => String(error).startsWith(TIM
 /** #412: the note the backend puts inside a long failure (`bounded.rs`). */
 const LEFT_OUT = /… \[(\d+) characters left out\] …/g;
 
+/** #412: a start or stop refused because an earlier one still runs. */
+export const isColimaBusy = (error: unknown) => String(error).startsWith(BUSY_PREFIX);
+
 /** D70: the backend refuses a cluster operation with a stable code (D31); this is its text in
  * the user's language. Any other error is returned as it came. */
 export function errorText(error: unknown, t: Translate): string {
@@ -36,6 +40,7 @@ export function errorText(error: unknown, t: Translate): string {
   const timeout = raw.startsWith(TIMEOUT_PREFIX);
   const invalid = raw.startsWith(TARGET_PREFIX);
   const bridge = raw.startsWith(BRIDGE_PREFIX);
+  if (isColimaBusy(raw)) return t(`colima.busy.${raw.slice(BUSY_PREFIX.length)}`);
   if (!secret && !timeout && !invalid && !bridge && !raw.startsWith(PREFIX)) {
     return raw.replace(LEFT_OUT, (_, count) => t('error.leftOut', { count }));
   }

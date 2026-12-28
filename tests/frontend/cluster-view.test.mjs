@@ -248,3 +248,15 @@ test('the MLflow card says unknown once', () => {
     assert.equal(card.split(w('provision.stackUnknown')).length - 1, 1, card);
   }
 });
+
+// #412: the screen had said "still running"; what became of it follows with the status.
+test('a start that failed after the wait is shown on the dashboard', () => {
+  states.late = { status: { ...down, vm_change_error: 'colima start: no space left' }, failed: false };
+  for (const language of ['ko', 'en']) {
+    const html = render('app', 'late', language);
+    assert.ok(html.includes('colima start: no space left'), language);
+    const said = translations[language]['cluster.lateFailure'].split('{error}')[0];
+    assert.ok(said.length > 0 && html.includes(said.replaceAll("'", '&#x27;')), html);
+    assert.ok(!render('app', 'stopped', language).includes('cluster.lateFailure'));
+  }
+});

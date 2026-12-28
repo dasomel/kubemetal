@@ -42,7 +42,8 @@ pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(300);
 pub(crate) const HELM_LIMIT: Duration = Duration::from_secs(900);
 /// #412: the air-gap install loads some GB of images, runs `helm` twice and applies the stack.
 pub(crate) const AIRGAP_INSTALL_LIMIT: Duration = Duration::from_secs(3600);
-/// #412: the air-gap download fetches some GB: 6 h is enough from about 250 KB/s per GB.
+/// #412: the air-gap download fetches some GB: 6 h needs about 46 KB/s per GB, so 250 KB/s is
+/// enough for about 5.4 GB in all.
 pub(crate) const AIRGAP_DOWNLOAD_LIMIT: Duration = Duration::from_secs(6 * 3600);
 /// #412: how long `colima start` and `stop` are waited for before the screen is told that
 /// there is no answer yet. Nothing is stopped then. A first start downloads a VM image and k3s.
@@ -306,13 +307,15 @@ fn whole(mut file: std::fs::File) -> std::io::Result<Vec<u8>> {
 
 /// #412: runs a command that must not be stopped, a `colima start` or `stop`, since a VM left
 /// halfway is worse than a late answer. It is waited for `limit`; then [`RunError::TimedOut`]
-/// means only that it has not answered: it runs on, and `hold` is kept until it ends. It is not
-/// recorded in [`Groups`], so quitting the app leaves it running, and it writes to files, as a
-/// write into a pipe nobody reads any more would end it.
+/// means only that it has not answered: it runs on, `hold` is kept until it ends, and `late`
+/// gets what it ended with while `hold` is still kept. It is not recorded in [`Groups`], so
+/// quitting the app leaves it running, and it writes to files, as a write into a pipe nobody
+/// reads any more would end it.
 pub(crate) async fn run_uncut(
     mut command: Command,
     limit: Duration,
     hold: impl Send + 'static,
+    late: impl FnOnce(std::io::Result<Output>) + Send + 'static,
 ) -> Result<Output, RunError> {
     let (out, err) = (|| Ok((output_file()?, output_file()?)))().map_err(RunError::Io)?;
     let mut child = command
@@ -322,25 +325,37 @@ pub(crate) async fn run_uncut(
         .process_group(0)
         .spawn()
         .map_err(RunError::Io)?;
-    let ran = tokio::spawn(async move {
+    let mut ran = tokio::spawn(async move {
         let status = child.wait().await;
-        drop(hold);
-        Ok(Output {
-            status: status?,
-            stdout: whole(out)?,
-            stderr: whole(err)?,
-        })
+        let output = (|| {
+            Ok(Output {
+                status: status?,
+                stdout: whole(out)?,
+                stderr: whole(err)?,
+            })
+        })();
+        (output, hold)
     });
     // Dropping the handle leaves the task, and with it the command and `hold`.
-    match tokio::time::timeout(limit, ran).await {
-        Ok(joined) => joined
-            .map_err(std::io::Error::other)
-            .and_then(|output| output)
-            .map_err(RunError::Io),
-        Err(_) => Err(RunError::TimedOut {
-            limit,
-            stdout: Vec::new(),
-        }),
+    match tokio::time::timeout(limit, &mut ran).await {
+        Ok(joined) => {
+            let (output, _hold) = joined
+                .map_err(std::io::Error::other)
+                .map_err(RunError::Io)?;
+            output.map_err(RunError::Io)
+        }
+        Err(_) => {
+            tokio::spawn(async move {
+                if let Ok((output, hold)) = ran.await {
+                    late(output);
+                    drop(hold);
+                }
+            });
+            Err(RunError::TimedOut {
+                limit,
+                stdout: Vec::new(),
+            })
+        }
     }
 }
 
@@ -367,6 +382,31 @@ impl Kubectl {
         let mut command = external_command_at(&self.0, None);
         command.args(args);
         run(command, input, limit).await
+    }
+}
+
+/// The `helm` to run. As [`Kubectl`]: its path is private, so it can only be run through here.
+pub(crate) struct Helm(PathBuf);
+
+impl Helm {
+    pub(crate) fn find() -> Result<Self, String> {
+        resolve_cli_path("helm").map(Self)
+    }
+
+    /// A stand-in program.
+    #[cfg(test)]
+    pub(crate) fn at(program: impl Into<PathBuf>) -> Self {
+        Self(program.into())
+    }
+
+    pub(crate) async fn run(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        limit: Duration,
+    ) -> Result<Output, RunError> {
+        let mut command = external_command_at(&self.0, None);
+        command.args(args);
+        run(command, None, limit).await
     }
 }
 

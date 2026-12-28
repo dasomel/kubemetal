@@ -88,7 +88,7 @@ const data = (source) => ({ url: `data:text/javascript,${encodeURIComponent(sour
 registerHooks({ resolve(specifier, context, next) {
   const parent = context.parentURL ?? '';
   if (parent.startsWith(output)) {
-    if (specifier === 'react' && /(hooks\/use(Colima|ProvisionError)|lib\/sharedRead|KagentOpsView|ProvisionPanel|AirgapManagerView)\.js$/.test(parent)) {
+    if (specifier === 'react' && /(hooks\/use(Colima|ProvisionError)|lib\/sharedRead|KagentOpsView|ProvisionPanel|AirgapManagerView|useKagentModel)\.js$/.test(parent)) {
       return data(hookReact);
     }
     if (specifier.endsWith('i18n/i18nContext')) return data(stubs.i18n);
@@ -300,6 +300,11 @@ test('diagnostics of a context no longer selected are dropped', async () => {
   await view.answer('fourth', 'late failure');
   assert.match(view.text(), /diagnosis of third/);
   assert.ok(!view.text().includes('late failure'));
+  await view.select('failing');
+  await view.answer('failing', 'no route');
+  assert.match(view.text(), /no route/);
+  await view.select('pending');
+  assert.ok(!view.text().includes('no route'), 'the error of the context left');
 
   // The button under a failure goes back to the app's own context and reads it at once.
   await view.select('broken');
@@ -372,6 +377,19 @@ test('a VM change without an answer is a warning, not a failure', async () => {
   delete globalThis.dialogs;
 });
 
+test('a start refused because one still runs is a warning', async () => {
+  const { useColima } = await load('hooks/useColima.js');
+  globalThis.invoke = async (command) => {
+    if (command === 'start_cluster') throw 'colima_busy:start_cluster';
+    return {};
+  };
+  globalThis.dialogs = [];
+  await run(store(), () => useColima(), false).startCluster(2, 4);
+  const [[text, options]] = globalThis.dialogs;
+  assert.deepEqual([text, options.kind], ['colima.busy.start_cluster', 'warning']);
+  delete globalThis.dialogs;
+});
+
 test('a cut air-gap run is shown in the user\'s words, as unknown', async () => {
   const { AirgapManagerView } = await load('components/airgap/AirgapManagerView.js');
   globalThis.invoke = async (command) => {
@@ -415,4 +433,76 @@ test('a timed re-read of a context no longer selected is not made', async (t) =>
   await view.settle();
   assert.deepEqual(view.reads, []);
   assert.equal(view.busy(), false);
+});
+
+/** A long failure as the backend cuts it: the note is translated only through `errorText`. */
+const LONG = 'helm upgrade kagent failed: a\n… [12 characters left out] …\nb';
+const translatedNote = () => globalThis.told.some(([key]) => key === 'error.leftOut');
+
+// #412: the model link runs `helm` too, so it can be cut.
+test('a cut model link is a warning with a sentence, a failed one an error', async () => {
+  const { useKagentModel } = await load('hooks/useKagentModel.js');
+  for (const [thrown, text, kind] of [[cut('helm'), 'kubectl.timeout.helm', 'warning'],
+    [LONG, 'kagent.modelStatus.connectFailed', 'error']]) {
+    Object.assign(globalThis, { dialogs: [], told: [] });
+    globalThis.invoke = async (command) => {
+      if (command === 'configure_kagent_model') throw thrown;
+      return {};
+    };
+    await run(store(), () => useKagentModel(), false).connect();
+    const [[said, options]] = globalThis.dialogs;
+    assert.deepEqual([said, options.kind], [text, kind]);
+    assert.equal(translatedNote(), thrown === LONG);
+  }
+  delete globalThis.dialogs;
+  delete globalThis.told;
+});
+
+test('a failed switch, install of agents and download go through the translation', async () => {
+  const view = await kagentView();
+  globalThis.invoke = (command, args) => {
+    if (command === 'get_kagent_diagnostics') {
+      return new Promise((resolve) => view.reads.push({ context: args.context, resolve }));
+    }
+    if (command === 'toggle_kagent_agent') return Promise.reject(LONG);
+    return Promise.resolve([]);
+  };
+  globalThis.told = [];
+  await view.settle();
+  await view.answer('colima-kubemetal');
+  find(view.tree(), (n) => n.type === 'button' && n.key === 'agents').props.onClick();
+  await view.settle();
+  find(view.tree(), (n) => n.props.onToggle).props.onToggle('a1');
+  await view.settle();
+  assert.ok(translatedNote(), 'switch');
+
+  const { AirgapManagerView } = await load('components/airgap/AirgapManagerView.js');
+  for (const name of ['handleDownloadBundle', 'handleInstallAirgap']) {
+    globalThis.told = [];
+    globalThis.invoke = async () => { throw LONG; };
+    const state = store();
+    let tree;
+    run(state, () => (tree = AirgapManagerView({})), false);
+    find(tree, (n) => n.props.onClick?.name === name).props.onClick();
+    await tick();
+    assert.ok(translatedNote(), name);
+  }
+  delete globalThis.told;
+});
+
+// #412: only a change without an answer is "still running"; a failed one failed.
+test('a VM change that failed is an error', async () => {
+  const { useColima } = await load('hooks/useColima.js');
+  globalThis.invoke = async (command) => {
+    if (command === 'start_cluster' || command === 'stop_cluster') throw 'level=fatal no disk';
+    return {};
+  };
+  for (const [action, key] of [['startCluster', 'cluster.toast.startFailed'],
+    ['stopCluster', 'cluster.toast.stopFailed']]) {
+    globalThis.dialogs = [];
+    await run(store(), () => useColima(), false)[action](2, 4);
+    const [[text, options]] = globalThis.dialogs;
+    assert.deepEqual([text, options.kind], [key, 'error']);
+  }
+  delete globalThis.dialogs;
 });

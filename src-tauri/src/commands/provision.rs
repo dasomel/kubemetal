@@ -55,19 +55,14 @@ pub async fn provision_mlops_stack(
         .await
         .map_err(|e| format!("failed to run render.sh: {e}"))?;
 
-    if !rendered.status.success() {
-        return Err(format!(
-            "manifest render failed: {}",
-            String::from_utf8_lossy(&rendered.stderr).trim()
-        ));
-    }
+    let manifests = rendered_manifests(rendered)?;
 
     let applied = apply_stack(
         &Kubectl::find()?,
         WRITE_LIMIT,
         &target.context,
         &target.namespace,
-        &rendered.stdout,
+        &manifests,
     )
     .await?;
 
@@ -189,6 +184,17 @@ async fn apply_stdin(
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// What `render.sh` wrote, else why it did not.
+fn rendered_manifests(rendered: std::process::Output) -> Result<Vec<u8>, String> {
+    if !rendered.status.success() {
+        return Err(format!(
+            "manifest render failed: {}",
+            full_error(&String::from_utf8_lossy(&rendered.stderr))
+        ));
+    }
+    Ok(rendered.stdout)
 }
 
 #[cfg(test)]
@@ -414,6 +420,26 @@ mod bounded_tests {
         assert_eq!(
             (whole[0], *whole.last().unwrap()),
             (&*lines[0], &*lines[59])
+        );
+    }
+
+    #[test]
+    fn a_failed_render_is_said_without_secrets() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = |code, stderr: &str| std::process::Output {
+            status: std::process::ExitStatus::from_raw(code),
+            stdout: b"kind: X".to_vec(),
+            stderr: stderr.into(),
+        };
+        let error = super::rendered_manifests(output(256, "error: a\ntoken=Zq1Zq2")).unwrap_err();
+        assert!(
+            error.starts_with("manifest render failed: error: a"),
+            "{error}"
+        );
+        assert!(!error.contains("Zq1"), "{error}");
+        assert_eq!(
+            super::rendered_manifests(output(0, "")),
+            Ok(b"kind: X".to_vec())
         );
     }
 }
