@@ -2,13 +2,14 @@
 //! when it gives no credentials.
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::CredentialItem;
 use crate::services::process::{external_command_at, process_group_is_empty, resolve_cli_path};
+use crate::services::support_bundle::redact_text;
 
 const SECRET: &str = "seaweedfs-s3-credentials";
 
@@ -170,24 +171,39 @@ pub(crate) async fn read_with(
     credentials(&stdout).map_err(|detail| fail("unreadable", detail))
 }
 
-/// Replaces `user:password@` of every URL with `***@`. The password may contain `@` or `/`, so
-/// everything up to the last `@` of the word goes.
-fn masked(line: &str) -> String {
-    let mut parts = line.split("://");
-    let mut out = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        let end = part.find(|c: char| c.is_whitespace() || c == '"');
-        let word = &part[..end.unwrap_or(part.len())];
-        out.push_str("://");
-        match word.rfind('@') {
-            Some(at) => {
-                out.push_str("***");
-                out.push_str(&part[at..]);
-            }
-            None => out.push_str(part),
-        }
-    }
-    out
+/// Hides what may be `user:password@`, from the first `://` or `name:value` without a space to
+/// the last `@` of the line. A password may hold spaces, quotes, `@` or `://`, so no word or
+/// authority boundary is trusted: more is hidden rather than less.
+fn without_userinfo(line: &str) -> String {
+    let Some(at) = line.rfind('@') else {
+        return line.into();
+    };
+    let head = &line[..at];
+    let glued = |colon: &usize| {
+        let before = head[..*colon].chars().next_back();
+        let after = head[colon + 1..].chars().next();
+        before.is_some_and(|c| !c.is_whitespace()) && after.is_some_and(|c| !c.is_whitespace())
+    };
+    let colon = head.match_indices(':').map(|(i, _)| i).find(glued);
+    let Some(first) = colon.into_iter().chain(head.find("://")).min() else {
+        return line.into();
+    };
+    let start = if head[first..].starts_with("://") {
+        first + 3
+    } else {
+        // Without a scheme the name before the colon goes too.
+        head[..first]
+            .rfind(|c: char| c.is_whitespace() || c == '"')
+            .map_or(0, |i| i + 1)
+    };
+    format!("{}[REDACTED]{}", &line[..start], &line[at..])
+}
+
+/// The line as it may be shown. The userinfo goes first: the support bundle's redactor, which
+/// covers tokens, keys and the home path, may remove the `@` and keep what precedes it.
+fn redacted(line: &str) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    redact_text(&without_userinfo(line), home.as_deref())
 }
 
 /// What a failed `kubectl get` said. The code and detail come from the last line that states an
@@ -237,7 +253,7 @@ fn failure(stderr: &str) -> (&'static str, String) {
     } else {
         "failed"
     };
-    (code, masked(said).chars().take(300).collect())
+    (code, redacted(said).chars().take(300).collect())
 }
 
 /// Both keys, decoded. `kubectl -o json` gives `data` base64-encoded even when the manifest

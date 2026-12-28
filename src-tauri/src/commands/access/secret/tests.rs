@@ -206,7 +206,8 @@ const MULTILINE: [(&str, &str, &str); 6] = [
     (
         "unauthorized",
         "E1228 13:00:00.1 1 memcache.go:381] \"Unhandled Error\" err=\"refused\"\nUnable to connect to the server: getting credentials: exec: executable nope not found\n\nIt looks like you are trying to use a client-go credential plugin that is not installed.\n\nTo learn more about this feature, consult the documentation available at:\n      https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins",
-        "Unable to connect to the server: getting credentials: exec: executable nope not found",
+        // The redactor takes `credentials:` for a key and hides the word after it.
+        "Unable to connect to the server: getting credentials: [REDACTED] executable nope not found",
     ),
     (
         "forbidden",
@@ -245,24 +246,90 @@ async fn the_line_that_says_what_happened_is_classified_and_kept() {
     }
 }
 
-#[tokio::test]
-async fn passwords_in_urls_are_masked_before_the_detail_is_cut() {
-    let short =
-        "Unable to connect to the server: proxyconnect: Get \"http://alice:p@ss/w@proxy:1/x\": no";
-    let long = format!(
+/// Every part of a password is gone, however it is written, and the failure stays readable.
+#[test]
+fn no_part_of_a_password_is_shown() {
+    let separators = [
+        " ", "\"", "\\\"", "@", "/", "://", "%40", "?", "#", "'", ": ",
+    ];
+    for separator in separators {
+        for scheme in ["http://", ""] {
+            for times in [1, 2] {
+                let url = format!("{scheme}alice:Zq1{separator}Zq2@proxy.corp:3128");
+                let urls = vec![url; times].join(" then ");
+                let stderr =
+                    format!("Unable to connect to the server: proxyconnect {urls} refused");
+                let (code, detail) = failure(&stderr);
+                assert_eq!(code, "unreachable", "{stderr}");
+                for part in ["Zq1", "Zq2", "alice"] {
+                    assert!(!detail.contains(part), "{stderr} -> {detail}");
+                }
+                assert!(
+                    detail.starts_with("Unable to connect to the server: proxyconnect "),
+                    "{detail}"
+                );
+                assert!(detail.ends_with("@proxy.corp:3128 refused"), "{detail}");
+            }
+        }
+    }
+    for stderr in [
+        "error: sent Authorization: Bearer Zq1.Zq2-token",
+        "error: exec plugin printed token=Zq1Zq2",
+        // The redactor alone would remove the `@` and leave what comes before it.
+        "error: Get \"http://alice:Zq1 token=Zq2@proxy\"",
+    ] {
+        let detail = failure(stderr).1;
+        assert!(
+            !detail.contains("Zq1") && !detail.contains("Zq2"),
+            "{detail}"
+        );
+    }
+}
+
+#[test]
+fn known_failures_keep_what_says_what_happened() {
+    for (line, kept) in [
+        (FAILURES[0].1, &["(NotFound)", "seaweedfs-s3-credentials", "not found"][..]),
+        (FAILURES[1].1, &["(Forbidden)", "secrets \"seaweedfs-s3-credentials\" is forbidden", "cannot get resource \"secrets\""]),
+        (
+            "Error from server (Forbidden): secrets \"seaweedfs-s3-credentials\" is forbidden: User \"name@example.com\" cannot get resource \"secrets\"",
+            &["(Forbidden)", "secrets \"seaweedfs-s3-credentials\" is forbidden", "cannot get resource \"secrets\""],
+        ),
+        (FAILURES[2].1, &["You must be logged in to the server (Unauthorized)"]),
+        (MULTILINE[0].1, &["getting credentials:", "executable nope not found"]),
+        (FAILURES[4].1, &["Client.Timeout exceeded while awaiting headers"]),
+        (FAILURES[5].1, &["server 127.0.0.1:1 was refused"]),
+        (FAILURES[6].1, &["the server could not find the requested resource"]),
+        (
+            "Unable to connect to the server: dial tcp 10.0.0.7:6443: i/o timeout",
+            &["dial tcp 10.0.0.7:6443: i/o timeout"],
+        ),
+        (
+            "error: context \"admin@kubernetes\" does not exist",
+            &["context \"admin@kubernetes\" does not exist"],
+        ),
+    ] {
+        let detail = failure(line).1;
+        for part in kept {
+            assert!(detail.contains(part), "{line} -> {detail}");
+        }
+    }
+}
+
+#[test]
+fn the_detail_is_redacted_before_it_is_cut() {
+    let stderr = format!(
         "error: {} http://alice:{}@proxy:1",
         "x".repeat(270),
         "S".repeat(100)
     );
-    for stderr in [short.to_string(), long] {
-        let error = Kubectl::new(&says(&stderr)).read(HANG_LIMIT).await;
-        let detail = error.expect_err(&stderr).detail;
-        for secret in ["alice", "p@ss", "w@", "SSS"] {
-            assert!(!detail.contains(secret), "{detail}");
-        }
-        assert!(detail.chars().count() <= 300, "{detail}");
-        assert!(detail.contains("http://***@"), "{detail}");
-    }
+    let detail = failure(&stderr).1;
+    assert!(detail.chars().count() <= 300, "{detail}");
+    assert!(
+        !detail.contains("alice") && !detail.contains("SSS"),
+        "{detail}"
+    );
+    assert!(detail.contains("http://[REDACTED]@"), "{detail}");
 }
 
 /// Starts `script` and waits for its `plugin.pid`, retrying with a longer limit on a busy host.
