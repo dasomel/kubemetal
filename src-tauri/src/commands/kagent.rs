@@ -1,7 +1,9 @@
 //! kagent 진단/설치/에이전트 토글 IPC. `colima.rs`에서 이관됨(D33 작업) — colima 자체의
 //! 수명주기(start/stop/status)와는 무관하고, kagent 배포 대상은 활성 `DeployTarget`(D26)이다.
 
+use crate::services::bounded::{run_error, Kubectl, Op, WRITE_LIMIT};
 use serde::Serialize;
+use std::time::Duration;
 use tauri::{Manager, State};
 
 use crate::commands::deploy_target::{get_deploy_target, kubectl_json};
@@ -405,9 +407,30 @@ pub async fn toggle_kagent_agent(
     context: Option<String>,
 ) -> Result<String, String> {
     let target_ctx = context.unwrap_or_else(|| colima_context().into());
+    toggle_agent(
+        &Kubectl::find()?,
+        WRITE_LIMIT,
+        &target_ctx,
+        &agent_name,
+        enable,
+    )
+    .await
+}
+
+async fn toggle_agent(
+    kubectl: &Kubectl,
+    limit: Duration,
+    target_ctx: &str,
+    agent_name: &str,
+    enable: bool,
+) -> Result<String, String> {
+    let target = format!("{target_ctx}/{KAGENT_NAMESPACE}");
+    let check = format!(
+        "kubectl --context {target_ctx} get agent.kagent.dev {agent_name} -n {KAGENT_NAMESPACE}"
+    );
 
     if enable {
-        let manifest = agent_manifest(&agent_name).ok_or_else(|| {
+        let manifest = agent_manifest(agent_name).ok_or_else(|| {
             format!(
                 "Agent [{agent_name}] cannot be installed by this app. Installable: {}",
                 TOGGLEABLE_AGENTS.join(", ")
@@ -418,12 +441,19 @@ pub async fn toggle_kagent_agent(
         std::fs::write(&file_path, manifest)
             .map_err(|e| format!("Failed to create manifest temp file: {e}"))?;
 
-        let result = external_command("kubectl")?
-            .args(["--context", &target_ctx, "apply", "-f"])
-            .arg(&file_path)
-            .output()
-            .await
-            .map_err(|e| format!("kubectl apply execution failed: {e}"));
+        let args = ["--context", target_ctx, "apply", "-f"]
+            .map(std::ffi::OsString::from)
+            .into_iter()
+            .chain([file_path.clone().into_os_string()]);
+        let result = kubectl.run(args, None, limit).await.map_err(|e| {
+            run_error(
+                e,
+                "kubectl apply execution failed",
+                Op::Apply,
+                &target,
+                &check,
+            )
+        });
 
         let _ = std::fs::remove_file(&file_path);
         let output = result?;
@@ -442,19 +472,26 @@ pub async fn toggle_kagent_agent(
             String::from_utf8_lossy(&output.stdout).trim()
         ))
     } else {
-        let output = external_command("kubectl")?
-            .args([
-                "--context",
-                &target_ctx,
-                "delete",
-                "agent.kagent.dev",
-                &agent_name,
-                "-n",
-                "kagent",
-            ])
-            .output()
-            .await
-            .map_err(|e| format!("kubectl delete execution failed: {e}"))?;
+        // `--ignore-not-found`: a delete whose first try was cut may already be done.
+        let args = [
+            "--context",
+            target_ctx,
+            "delete",
+            "agent.kagent.dev",
+            agent_name,
+            "-n",
+            KAGENT_NAMESPACE,
+            "--ignore-not-found",
+        ];
+        let output = kubectl.run(args, None, limit).await.map_err(|e| {
+            run_error(
+                e,
+                "kubectl delete execution failed",
+                Op::Delete,
+                &target,
+                &check,
+            )
+        })?;
 
         if !output.status.success() {
             return Err(format!(
@@ -463,10 +500,11 @@ pub async fn toggle_kagent_agent(
             ));
         }
 
-        Ok(format!(
-            "Agent CRD [{agent_name}] deleted: {}",
-            String::from_utf8_lossy(&output.stdout).trim()
-        ))
+        let said = String::from_utf8_lossy(&output.stdout);
+        Ok(match said.trim() {
+            "" => format!("Agent CRD [{agent_name}] is not there: nothing to delete."),
+            said => format!("Agent CRD [{agent_name}] deleted: {said}"),
+        })
     }
 }
 
@@ -543,7 +581,7 @@ pub async fn install_kagent(
         DeployGuardOutcome::Acquired(guard) => guard,
     };
 
-    ensure_namespace(&target_ctx, KAGENT_NAMESPACE).await?;
+    ensure_namespace(&Kubectl::find()?, &target_ctx, KAGENT_NAMESPACE).await?;
 
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
     let values_path = resolve_bundled_resource(&resource_dir, "scripts/helm/kagent-values.yaml");
@@ -1234,5 +1272,48 @@ mod tests {
             report.recent_diagnosis,
             "kubectl measured: context [km-376-external] namespace kubemetal — no issues among 0 pod(s)."
         );
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use crate::services::bounded::tests::{cut_body, StandIn, HANG};
+    use crate::test_wait::HANG_LIMIT;
+
+    async fn cut_toggle(stand: &StandIn, agent: &str, enable: bool) -> serde_json::Value {
+        let toggled = stand
+            .cut(|limit| {
+                let kubectl = stand.kubectl();
+                async move { toggle_agent(&kubectl, limit, "c", agent, enable).await }
+            })
+            .await;
+        cut_body(&toggled.unwrap_err())
+    }
+
+    #[tokio::test]
+    async fn a_cut_agent_switch_is_neither_success_nor_failure() {
+        let agent = TOGGLEABLE_AGENTS[0];
+        for (enable, op) in [(true, "apply"), (false, "delete")] {
+            let stand = StandIn::new(&format!("echo \"$@\" > \"$DIR/args\"\n{HANG}"));
+            let body = cut_toggle(&stand, agent, enable).await;
+            assert_eq!(body["op"], op);
+            assert_eq!(body["target"], "c/kagent");
+            assert!(body["check"].as_str().unwrap().contains(agent));
+            if enable {
+                let args = stand.file("args");
+                let manifest = args.split_whitespace().last().unwrap();
+                assert!(!std::path::Path::new(manifest).exists(), "{manifest}");
+            }
+        }
+    }
+
+    /// The retry of a delete that had gone through succeeds.
+    #[tokio::test]
+    async fn deleting_what_is_gone_is_not_an_error() {
+        let stand = StandIn::new("echo \"$@\" > \"$DIR/args\"");
+        let said = toggle_agent(&stand.kubectl(), HANG_LIMIT, "c", "a", false).await;
+        assert!(said.unwrap().contains("nothing to delete"));
+        assert!(stand.file("args").contains("--ignore-not-found"));
     }
 }

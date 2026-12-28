@@ -4,6 +4,7 @@ import { message } from '../lib/dialog';
 import type { ClusterStatus, OperationSummary } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
 import { forwardsChanged } from './useForwards';
+import { errorText, isKubectlTimeout } from '../lib/forwardRefusal';
 
 export function useColima() {
   const { t } = useTranslation();
@@ -64,7 +65,10 @@ export function useColima() {
       await message(res || t('cluster.toast.provisioned'), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
-      await message(t('cluster.toast.provisionFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+      // #403: a cut apply is neither success nor failure.
+      await (isKubectlTimeout(err)
+        ? message(errorText(err, t), { title: 'KubeMetal', kind: 'warning' })
+        : message(t('cluster.toast.provisionFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' }));
     } finally {
       setLoading(false);
       setActionMessage(null);

@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { AlertTriangle, CheckCircle2, Info, Link2, RefreshCw } from 'lucide-react';
 import { useTranslation } from '../../i18n/i18nContext';
+import { errorText } from '../../lib/forwardRefusal';
 import { useKagentModel } from '../../hooks/useKagentModel';
 
 /**
@@ -40,7 +41,7 @@ export const KagentModelStatusCard: React.FC = () => {
       {error && (
         <div className="p-4 rounded-xl bg-danger/10 border border-danger/20 text-danger text-caption space-y-1">
           <div className="font-bold">{t('kagent.modelStatus.errorTitle')}</div>
-          <div className="font-mono break-words">{error}</div>
+          <div className="font-mono break-words">{errorText(error, t)}</div>
         </div>
       )}
 

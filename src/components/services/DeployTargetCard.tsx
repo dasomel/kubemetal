@@ -1,6 +1,7 @@
 import React from 'react';
 import { useDeployTarget } from '../../hooks/useDeployTarget';
 import { useTranslation } from '../../i18n/i18nContext';
+import { errorText } from '../../lib/forwardRefusal';
 import { Server, Radar, ShieldCheck, AlertTriangle, Save, Search } from 'lucide-react';
 
 /** 값이 없을 때 "없음"을 지어내지 않고 미조회 상태를 그대로 드러낸다(D22). */
@@ -68,7 +69,7 @@ export const DeployTargetCard: React.FC = () => {
           {contextsError ? (
             <div className="text-caption text-danger flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span>{t('deployTarget.contextsError', { error: contextsError })}</span>
+              <span>{t('deployTarget.contextsError', { error: errorText(contextsError, t) })}</span>
             </div>
           ) : (
             <select
@@ -202,7 +203,7 @@ export const DeployTargetCard: React.FC = () => {
                   <div>{t('deployTarget.bridgeUnverified')}</div>
                   <div className="text-inkMuted mt-0.5">
                     {t(`deployTarget.bridgeReason.${bridge.reason_code}`)}
-                    {bridge.detail ? ` — ${bridge.detail}` : ''}
+                    {bridge.detail ? ` — ${errorText(bridge.detail, t)}` : ''}
                   </div>
                   {bridge.candidates.length > 0 && (
                     <div className="text-inkFaint mt-0.5">
@@ -232,7 +233,7 @@ export const DeployTargetCard: React.FC = () => {
           {preflightError && (
             <div className="p-3 rounded-lg bg-surfaceRaised text-caption text-danger flex items-start gap-1.5 mb-3">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span>{t('deployTarget.preflightFailed', { error: preflightError })}</span>
+              <span>{t('deployTarget.preflightFailed', { error: errorText(preflightError, t) })}</span>
             </div>
           )}
 

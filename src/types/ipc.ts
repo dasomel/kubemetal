@@ -461,6 +461,8 @@ export interface FlowRunInfo {
 
 export interface PrefectStatus {
   server_ready: boolean;
+  /** Why the server was not observed. When set, `server_ready: false` is no observation. */
+  server_probe_error: string | null;
   env_installed: boolean;
   eval_env_installed: boolean;
   runner_running: boolean;

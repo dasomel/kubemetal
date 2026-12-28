@@ -1,0 +1,79 @@
+// Run: make test-frontend (or pnpm test:frontend).
+// #403: a cut kubectl run has a sentence in both languages; after a write it claims neither
+// success nor failure.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+const output = process.env.FRONTEND_TEST_OUTPUT;
+assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
+const { errorText, isKubectlTimeout } = await import(`${output}lib/forwardRefusal.js`);
+const { translations } = await import(`${output}i18n/translations.js`);
+
+const source = readFileSync(
+  new URL('../../src-tauri/src/services/bounded.rs', import.meta.url),
+  'utf8',
+);
+const ops = source
+  .match(/pub\(crate\) enum Op \{([^}]*)\}/)[1]
+  .split('\n')
+  .map((line) => line.trim())
+  .filter((line) => /^[A-Z]\w*,$/.test(line))
+  .map((line) => line.slice(0, -1).toLowerCase());
+
+const t = (language) => (key, params = {}) => {
+  assert.ok(translations[language][key], `${language} ${key}`);
+  return Object.entries(params).reduce(
+    (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
+    translations[language][key],
+  );
+};
+const cut = (op, reported = '') =>
+  `kubectl_timeout:${JSON.stringify({ op, target: 'ctx/ns', seconds: 600, check: 'kubectl get x', reported })}`;
+const unknownOutcome = { ko: '알 수 없습니다', en: 'unknown' };
+const retrySafe = { ko: '다시 실행해도 안전', en: 'Running it again is safe' };
+
+test('the operations are the backend ones', () => {
+  assert.deepEqual(ops, ['read', 'contexts', 'apply', 'delete', 'probe']);
+});
+
+for (const language of ['ko', 'en']) {
+  test(`a cut run is a sentence in ${language}`, () => {
+    for (const op of ops) {
+      const text = errorText(cut(op), t(language));
+      assert.ok(!text.includes('kubectl_timeout') && !/\{\w+\}/.test(text), text);
+      assert.ok(text.includes('600'), text);
+      assert.ok(op === 'contexts' || text.includes('ctx/ns'), text);
+      const write = op === 'apply' || op === 'delete';
+      assert.equal(text.includes(retrySafe[language]), write, text);
+      if (write) {
+        assert.ok(text.includes(unknownOutcome[language]) && text.includes('kubectl get x'), text);
+        assert.ok(errorText(cut(op, 'a configured'), t(language)).endsWith('a configured'));
+      }
+    }
+  });
+}
+
+test('only a cut run is taken for one', () => {
+  assert.ok(isKubectlTimeout(cut('read')));
+  assert.ok(!isKubectlTimeout('kubectl apply failed: x'));
+  assert.equal(errorText('kubectl_timeout:not json', t('en')), 'kubectl_timeout:not json');
+});
+
+// Every screen that can receive one shows the sentence, not the code.
+test('the screens translate it', () => {
+  const read = (path) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
+  const shown = {
+    'components/services/DeployTargetCard.tsx': ['contextsError', 'preflightError', 'bridge.detail'],
+    'components/services/ProvisionPanel.tsx': ['stackError ?? prefectError'],
+    'components/pipeline/OrchestrationCard.tsx': ['serverError'],
+    'components/dashboard/HealthSummaryPanel.tsx': ['error', 'detailText', 'overallDetail.cause_detail'],
+    'components/kagent/KagentOpsView.tsx': ['error', 'e'],
+    'components/kagent/KagentModelStatusCard.tsx': ['error'],
+    'hooks/useColima.ts': ['err'],
+  };
+  for (const [path, values] of Object.entries(shown)) {
+    const text = read(path);
+    for (const value of values) assert.ok(text.includes(`errorText(${value}, t)`), `${path} ${value}`);
+  }
+});

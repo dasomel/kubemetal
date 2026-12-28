@@ -7,6 +7,7 @@ import { usePrefect } from '../../hooks/usePrefect';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
 import { useForwards } from '../../hooks/useForwards';
 import { useTranslation } from '../../i18n/i18nContext';
+import { errorText } from '../../lib/forwardRefusal';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
 import { dashboardEndpoints } from '../../lib/dashboardEndpoints';
 import { isExternalTarget } from '../../lib/deployTargetScope';
@@ -91,6 +92,8 @@ export const ProvisionPanel: React.FC = () => {
   const mlflowReady = status?.mlflow_ready ?? false;
   const seaweedfsReady = status?.seaweedfs_ready ?? false;
   const artifactStoreWired = status?.artifact_store_wired ?? false;
+  // D63: a stack that was not read is not "not ready".
+  const stackError = status?.stack_probe_error ?? null;
 
   // 상태 카드의 MLflow/SeaweedFS는 항상 colima의 것이고 배포 버튼은 저장된 대상에 작동한다(#374).
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
@@ -105,6 +108,7 @@ export const ProvisionPanel: React.FC = () => {
     : null;
   // A probe of the default port says nothing about the saved target without a forward to it.
   const prefectUp = prefectReady && prefectForward?.state === 'saved';
+  const prefectError = prefectStatus?.server_probe_error ?? null;
 
   const handleProvision = async () => {
     setConfirmingProvision(true);
@@ -156,11 +160,11 @@ export const ProvisionPanel: React.FC = () => {
           <div className="flex flex-col items-end gap-1">
             <div className="flex items-center gap-1.5 text-caption text-inkMuted">
               <span className={`w-2 h-2 rounded-full ${mlflowReady ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
+              <span>{stackError ? t('provision.stackUnknown') : mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
             </div>
             <div className={`flex items-center gap-1.5 text-caption ${artifactStoreWired ? 'text-success' : 'text-inkFaint'}`}>
               <span className={`w-2 h-2 rounded-full ${artifactStoreWired ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
+              <span>{stackError ? t('provision.stackUnknown') : artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
             </div>
           </div>
         </div>
@@ -173,7 +177,7 @@ export const ProvisionPanel: React.FC = () => {
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
             <span className={`w-2 h-2 rounded-full ${seaweedfsReady ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
+            <span>{stackError ? t('provision.stackUnknown') : seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
           </div>
         </div>
 
@@ -202,10 +206,14 @@ export const ProvisionPanel: React.FC = () => {
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
             <span className={`w-2 h-2 rounded-full ${prefectElsewhere ? 'bg-warning' : prefectUp ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{prefectElsewhere ?? (prefectUp ? t('provision.prefectReady') : t('provision.prefectNotReady'))}</span>
+            <span>{prefectElsewhere ?? (prefectError ? t('provision.stackUnknown') : prefectUp ? t('provision.prefectReady') : t('provision.prefectNotReady'))}</span>
           </div>
         </div>
       </div>
+
+      {(stackError ?? prefectError) && (
+        <p className="text-caption text-warning mb-4 break-words">{errorText(stackError ?? prefectError, t)}</p>
+      )}
 
       {/* 액션 버튼 */}
       <div className="flex flex-wrap gap-3 mb-4">

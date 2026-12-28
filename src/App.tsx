@@ -64,7 +64,10 @@ export const App: React.FC = () => {
 
   const bannerCopy: Record<'bootstrap' | 'provision' | 'ready', string> = {
     bootstrap: t('dashboard.bannerBootstrap'),
-    provision: t(externalTarget ? 'dashboard.bannerProvisionColima' : 'dashboard.bannerProvision'),
+    // D63: a stack that was not read is not "not provisioned".
+    provision: status?.stack_probe_error
+      ? t('dashboard.bannerStackUnknown')
+      : t(externalTarget ? 'dashboard.bannerProvisionColima' : 'dashboard.bannerProvision'),
     ready: t(externalTarget ? 'dashboard.bannerReadyColima' : 'dashboard.bannerReady'),
   };
 

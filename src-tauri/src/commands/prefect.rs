@@ -1,5 +1,7 @@
+use crate::services::bounded::{redacted, run_error, Kubectl, Op, READ_LIMIT};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -46,6 +48,8 @@ pub struct FlowRunInfo {
 #[cfg_attr(test, derive(specta::Type))]
 pub struct PrefectStatus {
     pub server_ready: bool,
+    /// Why the server was not observed. When set, `server_ready: false` is no observation.
+    pub server_probe_error: Option<String>,
     pub env_installed: bool,
     pub eval_env_installed: bool,
     pub runner_running: bool,
@@ -118,36 +122,52 @@ async fn curl_post_json(url: &str, body: &serde_json::Value) -> Option<serde_jso
 }
 
 /// `kubectl get deploy prefect -o json`의 `status.availableReplicas`로 준비 여부를
-/// 판정한다(colima.rs `get_cluster_status`의 deploy JSON 패턴과 동일).
-async fn check_prefect_server_ready() -> bool {
-    let Ok(mut cmd) = external_command("kubectl") else {
-        return false;
-    };
-    let (context, namespace) = crate::services::deploy_target::active_context();
-    let output = cmd
-        .args([
-            "--context",
-            &context,
-            "get",
-            "deploy",
-            "prefect",
-            "-n",
-            &namespace,
-            "-o",
-            "json",
-        ])
-        .output()
-        .await;
-    let Ok(out) = output else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
+/// 판정한다(colima.rs `get_cluster_status`의 deploy JSON 패턴과 동일). `Ok(false)` only when
+/// the server answered; a probe that observed nothing is `Err` (D22).
+async fn prefect_server_ready(
+    kubectl: &Kubectl,
+    limit: Duration,
+    context: &str,
+    namespace: &str,
+) -> Result<bool, String> {
+    let args = [
+        "--context",
+        context,
+        "get",
+        "deploy",
+        "prefect",
+        "-n",
+        namespace,
+        "-o",
+        "json",
+    ];
+    let output = kubectl.run(args, None, limit).await.map_err(|e| {
+        run_error(
+            e,
+            "kubectl get deploy failed",
+            Op::Read,
+            &format!("{context}/{namespace}"),
+            &format!("kubectl --context {context} get deploy prefect -n {namespace}"),
+        )
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("Error from server (NotFound)") {
+            return Ok(false);
+        }
+        return Err(format!(
+            "kubectl get deploy failed: {}",
+            redacted(stderr.trim())
+        ));
     }
-    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
-        return false;
-    };
-    json["status"]["availableReplicas"].as_u64().unwrap_or(0) > 0
+    let json = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .map_err(|e| format!("kubectl get deploy returned unreadable JSON: {e}"))?;
+    Ok(json["status"]["availableReplicas"].as_u64().unwrap_or(0) > 0)
+}
+
+async fn check_prefect_server_ready() -> Result<bool, String> {
+    let (context, namespace) = crate::services::deploy_target::active_context();
+    prefect_server_ready(&Kubectl::find()?, READ_LIMIT, &context, &namespace).await
 }
 
 async fn check_prefect_env_installed() -> bool {
@@ -225,11 +245,15 @@ pub async fn get_prefect_status(
     app: tauri::AppHandle,
     state: State<'_, PrefectState>,
 ) -> Result<PrefectStatus, String> {
-    let (server_ready, env_installed, eval_env_installed) = tokio::join!(
+    let (server, env_installed, eval_env_installed) = tokio::join!(
         check_prefect_server_ready(),
         check_prefect_env_installed(),
         check_eval_env_installed()
     );
+    let (server_ready, server_probe_error) = match server {
+        Ok(ready) => (ready, None),
+        Err(e) => (false, Some(e)),
+    };
 
     let runner_pid = *state.runner_pid.lock().map_err(|e| e.to_string())?;
     // Another cluster's runs are not listed as the saved target's (D70).
@@ -247,6 +271,7 @@ pub async fn get_prefect_status(
 
     Ok(PrefectStatus {
         server_ready,
+        server_probe_error,
         env_installed,
         eval_env_installed,
         runner_running: runner_pid.is_some(),
@@ -866,3 +891,36 @@ mod tests {
 
 #[cfg(test)]
 mod target_tests;
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use crate::services::bounded::tests::{cut_body, StandIn, HANG};
+    use crate::test_wait::HANG_LIMIT;
+
+    async fn ready(script: &str) -> Result<bool, String> {
+        let stand = StandIn::new(script);
+        prefect_server_ready(&stand.kubectl(), HANG_LIMIT, "c", "ns").await
+    }
+
+    #[tokio::test]
+    async fn only_an_answer_says_the_server_is_not_ready() {
+        let stand = StandIn::new(HANG);
+        let probed = stand
+            .cut(|limit| {
+                let kubectl = stand.kubectl();
+                async move { prefect_server_ready(&kubectl, limit, "c", "ns").await }
+            })
+            .await;
+        assert_eq!(cut_body(&probed.unwrap_err())["target"], "c/ns");
+        let up = "sleep 0.3\necho '{\"status\":{\"availableReplicas\":1}}'";
+        assert_eq!(ready(up).await, Ok(true));
+        assert_eq!(ready("echo '{\"status\":{}}'").await, Ok(false));
+        let absent = "echo 'Error from server (NotFound): deployments.apps \"prefect\" not found' >&2\nexit 1";
+        assert_eq!(ready(absent).await, Ok(false));
+        let refused = "echo 'The connection to the server h was refused token=Zq1' >&2\nexit 1";
+        let why = ready(refused).await.unwrap_err();
+        assert!(why.contains("was refused") && !why.contains("Zq1"), "{why}");
+        assert!(ready("echo garbage").await.is_err());
+    }
+}

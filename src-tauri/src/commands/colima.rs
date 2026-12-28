@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use tauri::Manager;
 
+use crate::services::bounded::{run_error, timeout_error, Kubectl, Op, RunError, READ_LIMIT};
 use crate::services::lifecycle_guard::{self, Operation};
 use crate::services::process::{
     colima_command, colima_context, colima_profile, external_command, k3s_listen_port,
@@ -174,6 +176,32 @@ fn stack_query_args() -> [String; 8] {
     .map(String::from)
 }
 
+/// The stack as observed. When it was not, the second value says why, and the first is no
+/// observation (D63). `Err` only when kubectl could not be run.
+async fn probe_stack(
+    kubectl: &Kubectl,
+    limit: Duration,
+) -> Result<(StackDeployments, Option<String>), String> {
+    let args = stack_query_args();
+    let (context, namespace) = (&args[1], &args[5]);
+    let output = match kubectl.run(&args, None, limit).await {
+        Ok(output) => output,
+        Err(RunError::Io(e)) => return Err(format!("kubectl get deploy failed: {e}")),
+        Err(RunError::TimedOut { limit, .. }) => {
+            let target = format!("{context}/{namespace}");
+            let check = format!("kubectl --context {context} get deploy -n {namespace}");
+            let why = timeout_error(Op::Read, &target, limit, &check, b"");
+            return Ok((StackDeployments::default(), Some(why)));
+        }
+    };
+    Ok(
+        match stack_from_kubectl(output.status.success(), &output.stdout, &output.stderr) {
+            Ok(stack) => (stack, None),
+            Err(e) => (StackDeployments::default(), Some(e)),
+        },
+    )
+}
+
 #[tauri::command]
 pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
     let output = colima_command()?
@@ -191,19 +219,7 @@ pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
     let kubernetes_active = raw.kubernetes;
 
     let (stack, stack_probe_error) = if kubernetes_active {
-        let deploy_out = external_command("kubectl")?
-            .args(stack_query_args())
-            .output()
-            .await
-            .map_err(|e| format!("kubectl get deploy failed: {e}"))?;
-        match stack_from_kubectl(
-            deploy_out.status.success(),
-            &deploy_out.stdout,
-            &deploy_out.stderr,
-        ) {
-            Ok(stack) => (stack, None),
-            Err(e) => (StackDeployments::default(), Some(e)),
-        }
+        probe_stack(&Kubectl::find()?, READ_LIMIT).await?
     } else {
         (StackDeployments::default(), None)
     };
@@ -292,11 +308,22 @@ pub async fn stop_cluster() -> Result<String, String> {
 /// 존재하지 않는 컨텍스트를 폴백으로 지어내면 UI가 없는 클러스터를 있는 것처럼 표시한다.
 #[tauri::command]
 pub async fn list_kubeconfig_contexts() -> Result<Vec<String>, String> {
-    let output = external_command("kubectl")?
-        .args(["config", "get-contexts", "-o", "name"])
-        .output()
+    list_contexts(&Kubectl::find()?, READ_LIMIT).await
+}
+
+async fn list_contexts(kubectl: &Kubectl, limit: Duration) -> Result<Vec<String>, String> {
+    let output = kubectl
+        .run(["config", "get-contexts", "-o", "name"], None, limit)
         .await
-        .map_err(|e| format!("kubectl config get-contexts failed: {e}"))?;
+        .map_err(|e| {
+            run_error(
+                e,
+                "kubectl config get-contexts failed",
+                Op::Contexts,
+                "kubeconfig",
+                "kubectl config get-contexts",
+            )
+        })?;
 
     if !output.status.success() {
         return Err(format!(
@@ -1064,5 +1091,46 @@ mod tests {
     #[test]
     fn stack_query_without_a_saved_target_uses_default() {
         assert_eq!(queried_namespace(None), "default");
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use crate::services::bounded::tests::{cut_body, StandIn, HANG};
+    use crate::test_wait::HANG_LIMIT;
+
+    #[tokio::test]
+    async fn a_cluster_that_does_not_answer_leaves_the_stack_unobserved() {
+        let stand = StandIn::new(HANG);
+        let probed = stand
+            .cut(|limit| {
+                let kubectl = stand.kubectl();
+                async move { probe_stack(&kubectl, limit).await }
+            })
+            .await;
+        let (stack, why) = probed.unwrap();
+        assert_eq!(stack, StackDeployments::default());
+        let body = cut_body(&why.expect("a cut probe is not \"not deployed\""));
+        assert_eq!(body["op"], "read");
+        assert!(body["check"].as_str().unwrap().contains("get deploy -n "));
+        let slow = StandIn::new("sleep 0.3\necho '{\"items\":[]}'");
+        let probed = probe_stack(&slow.kubectl(), HANG_LIMIT).await.unwrap();
+        assert_eq!(probed.1, None);
+    }
+
+    #[tokio::test]
+    async fn the_context_list_is_cut_too() {
+        let stand = StandIn::new(HANG);
+        let listed = stand
+            .cut(|limit| {
+                let kubectl = stand.kubectl();
+                async move { list_contexts(&kubectl, limit).await }
+            })
+            .await;
+        assert_eq!(cut_body(&listed.unwrap_err())["op"], "contexts");
+        let slow = StandIn::new("sleep 0.3\necho a\necho b");
+        let listed = list_contexts(&slow.kubectl(), HANG_LIMIT).await;
+        assert_eq!(listed, Ok(vec!["a".into(), "b".into()]));
     }
 }

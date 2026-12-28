@@ -3,7 +3,11 @@
 //! 사전점검과 탐지는 **전부 실측**이다. 조회에 실패하면 실패를 그대로 올린다 —
 //! "아마 될 것"을 상태로 반환하지 않는다(D22–D25).
 
+use crate::services::bounded::{
+    is_timeout, run_error, Kubectl, Op, PROBE_LIMIT, READ_LIMIT, REQUEST_READ_LIMIT,
+};
 use std::net::Ipv4Addr;
+use std::time::Duration;
 use tauri::Manager;
 
 use crate::commands::kagent::{resolve_kagent_install_context, KAGENT_NAMESPACE};
@@ -111,12 +115,27 @@ pub(crate) async fn kubectl_json(
     context: &str,
     args: &[&str],
 ) -> Result<serde_json::Value, String> {
-    let output = external_command("kubectl")?
-        .args(["--context", context, "--request-timeout=30s"])
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("failed to run kubectl: {e}"))?;
+    kubectl_json_with(&Kubectl::find()?, REQUEST_READ_LIMIT, context, args).await
+}
+
+async fn kubectl_json_with(
+    kubectl: &Kubectl,
+    limit: Duration,
+    context: &str,
+    args: &[&str],
+) -> Result<serde_json::Value, String> {
+    let all = ["--context", context, "--request-timeout=30s"]
+        .into_iter()
+        .chain(args.iter().copied());
+    let output = kubectl.run(all, None, limit).await.map_err(|e| {
+        run_error(
+            e,
+            "failed to run kubectl",
+            Op::Read,
+            context,
+            &format!("kubectl --context {context} {}", args.join(" ")),
+        )
+    })?;
 
     if !output.status.success() {
         return Err(format!(
@@ -127,6 +146,19 @@ pub(crate) async fn kubectl_json(
     }
     serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("failed to parse kubectl output: {e}"))
+}
+
+/// Whether a read got no answer, so that its failure says nothing about what was asked for.
+fn unanswered(error: &str) -> bool {
+    is_timeout(error)
+        || [
+            "Client.Timeout",
+            "context deadline exceeded",
+            "i/o timeout",
+            "TLS handshake timeout",
+        ]
+        .iter()
+        .any(|sign| error.contains(sign))
 }
 
 /// 배포 차단 사유를 안정 코드로 나른다(D31). `detail`은 IP·개수 같은 언어중립 가변값만
@@ -165,9 +197,19 @@ pub async fn preflight_deploy_target(
     context: String,
     namespace: String,
 ) -> Result<PreflightReport, String> {
-    let mut blockers = Vec::new();
+    preflight_with(&Kubectl::find()?, REQUEST_READ_LIMIT, context, namespace).await
+}
 
-    let nodes = kubectl_json(&context, &["get", "nodes", "-o", "json"]).await?;
+async fn preflight_with(
+    kubectl: &Kubectl,
+    limit: Duration,
+    context: String,
+    namespace: String,
+) -> Result<PreflightReport, String> {
+    let mut blockers = Vec::new();
+    let get = |args: &'static [&'static str]| kubectl_json_with(kubectl, limit, &context, args);
+
+    let nodes = get(&["get", "nodes", "-o", "json"]).await?;
     let node_ips: Vec<String> = nodes["items"]
         .as_array()
         .map(|items| {
@@ -186,7 +228,7 @@ pub async fn preflight_deploy_target(
     let node_count = node_ips.len();
 
     // StorageClass — 기본값이 없고 target에도 지정이 없으면 PVC가 Pending으로 멈춘다.
-    let sc = kubectl_json(&context, &["get", "sc", "-o", "json"]).await?;
+    let sc = get(&["get", "sc", "-o", "json"]).await?;
     let mut storage_classes = Vec::new();
     let mut default_storage_class = None;
     if let Some(items) = sc["items"].as_array() {
@@ -211,18 +253,23 @@ pub async fn preflight_deploy_target(
         });
     }
 
-    // ArgoCD — CRD 유무와, 대상 네임스페이스를 소유한 Application 목록.
-    let argocd_present = kubectl_json(
-        &context,
-        &["get", "crd", "applications.argoproj.io", "-o", "json"],
-    )
-    .await
-    .is_ok();
+    // ArgoCD — CRD 유무와, 대상 네임스페이스를 소유한 Application 목록. A read that got no
+    // answer fails the preflight: it is not "no ArgoCD" or "no policy" (D22).
+    let argocd_present = match get(&["get", "crd", "applications.argoproj.io", "-o", "json"]).await
+    {
+        Ok(_) => true,
+        Err(e) if unanswered(&e) => return Err(e),
+        Err(_) => false,
+    };
 
     let mut argocd_owners = Vec::new();
     if argocd_present {
-        if let Ok(apps) = kubectl_json(&context, &["get", "applications", "-A", "-o", "json"]).await
-        {
+        let apps = match get(&["get", "applications", "-A", "-o", "json"]).await {
+            Ok(apps) => Some(apps),
+            Err(e) if unanswered(&e) => return Err(e),
+            Err(_) => None,
+        };
+        if let Some(apps) = apps {
             if let Some(items) = apps["items"].as_array() {
                 for app in items {
                     if app["spec"]["destination"]["namespace"].as_str() == Some(namespace.as_str())
@@ -245,7 +292,12 @@ pub async fn preflight_deploy_target(
 
     // Kyverno Enforce 정책 — 위반하면 admission에서 막힌다. 목록만 보여주고 판단은 사람이.
     let mut enforcing_policies = Vec::new();
-    if let Ok(pols) = kubectl_json(&context, &["get", "cpol", "-o", "json"]).await {
+    let pols = match get(&["get", "cpol", "-o", "json"]).await {
+        Ok(pols) => Some(pols),
+        Err(e) if unanswered(&e) => return Err(e),
+        Err(_) => None,
+    };
+    if let Some(pols) = pols {
         if let Some(items) = pols["items"].as_array() {
             for p in items {
                 if p["spec"]["validationFailureAction"].as_str() == Some("Enforce") {
@@ -326,31 +378,60 @@ pub async fn detect_host_bridge(context: String, namespace: String) -> Result<Br
         });
     }
 
+    let kubectl = Kubectl::find()?;
+    Ok(probe_candidates(&kubectl, PROBE_LIMITS, &context, &namespace, candidates).await)
+}
+
+/// The probe pod run's limit, then that of removing a pod it left.
+const PROBE_LIMITS: (Duration, Duration) = (PROBE_LIMIT, READ_LIMIT);
+
+async fn probe_candidates(
+    kubectl: &Kubectl,
+    limits: (Duration, Duration),
+    context: &str,
+    namespace: &str,
+    candidates: Vec<String>,
+) -> BridgeState {
     let mut failures = Vec::new();
     for candidate in &candidates {
-        match probe_candidate(&context, &namespace, candidate).await {
+        match probe_candidate(kubectl, limits, context, namespace, candidate).await {
             Ok(true) => {
-                return Ok(BridgeState::Verified {
+                return BridgeState::Verified {
                     host: candidate.clone(),
-                })
+                }
             }
             Ok(false) => failures.push(format!("{candidate}: unreachable from cluster")),
+            // The cluster did not finish a probe: nothing is known about this address, and the
+            // next one would wait just as long.
+            Err(e) if is_timeout(&e) => {
+                return BridgeState::Unverified {
+                    candidates,
+                    reason_code: "probe_timeout".into(),
+                    detail: Some(e),
+                }
+            }
             Err(e) => failures.push(format!("{candidate}: {e}")),
         }
     }
 
-    Ok(BridgeState::Unverified {
+    BridgeState::Unverified {
         candidates,
         reason_code: "unreachable_from_cluster".into(),
         // macOS 방화벽이 수신을 차단했을 가능성이 detail의 흔한 원인이다 — 사람이 읽는
         // 문장이 아니라 후보별 실패 사유를 " / "로 이어붙인 진단 텍스트다.
         detail: Some(failures.join(" / ")),
-    })
+    }
 }
 
 /// 후보 주소에 임시 리스너를 띄우고, 클러스터 안에서 파드로 접속을 시도한다.
 /// 호스트에서만 확인하면 아무 의미가 없다 — 검증의 주체는 **클러스터**여야 한다.
-async fn probe_candidate(context: &str, namespace: &str, candidate: &str) -> Result<bool, String> {
+async fn probe_candidate(
+    kubectl: &Kubectl,
+    (limit, cleanup_limit): (Duration, Duration),
+    context: &str,
+    namespace: &str,
+    candidate: &str,
+) -> Result<bool, String> {
     // 0.0.0.0이 아니라 후보 주소에만 바인드한다 — 노출 범위를 그 인터페이스로 제한.
     let listener = tokio::net::TcpListener::bind(format!("{candidate}:0"))
         .await
@@ -370,52 +451,57 @@ async fn probe_candidate(context: &str, namespace: &str, candidate: &str) -> Res
 
     let pod = format!("kubemetal-bridge-probe-{port}");
     let url = format!("http://{candidate}:{port}/");
-    let result = external_command("kubectl")?
-        .args([
-            "--context",
-            context,
-            "--request-timeout=120s",
-            "run",
-            &pod,
-            "-n",
-            namespace,
-            "--image",
-            PROBE_IMAGE,
-            "--restart=Never",
-            "--attach",
-            "--rm",
-            "--quiet",
-            "--command",
-            "--",
-            "curl",
-            "-sf",
-            "-m",
-            "10",
-            &url,
-        ])
-        .output()
-        .await;
+    let args = [
+        "--context",
+        context,
+        "--request-timeout=120s",
+        "run",
+        &pod,
+        "-n",
+        namespace,
+        "--image",
+        PROBE_IMAGE,
+        "--restart=Never",
+        "--attach",
+        "--rm",
+        "--quiet",
+        "--command",
+        "--",
+        "curl",
+        "-sf",
+        "-m",
+        "10",
+        &url,
+    ];
+    let result = kubectl.run(args, None, limit).await;
 
     server.abort();
 
     // 파드가 남아 있으면 다음 탐지가 이름 충돌로 실패한다. --rm이 실패했을 경우를 대비해 정리.
-    let _ = external_command("kubectl")?
-        .args([
-            "--context",
-            context,
-            "delete",
-            "pod",
-            &pod,
-            "-n",
-            namespace,
-            "--ignore-not-found",
-            "--force",
-            "--grace-period=0",
-        ])
-        .output()
-        .await;
+    // Best effort: after a cut probe the message names the pod to look for.
+    let cleanup = [
+        "--context",
+        context,
+        "delete",
+        "pod",
+        &pod,
+        "-n",
+        namespace,
+        "--ignore-not-found",
+        "--force",
+        "--grace-period=0",
+    ];
+    let _ = kubectl.run(cleanup, None, cleanup_limit).await;
 
-    let output = result.map_err(|e| format!("failed to run probe pod: {e}"))?;
+    let output = result.map_err(|e| {
+        run_error(
+            e,
+            "failed to run probe pod",
+            Op::Probe,
+            candidate,
+            &format!("kubectl --context {context} get pod {pod} -n {namespace}"),
+        )
+    })?;
     if output.status.success() {
         return Ok(true);
     }
@@ -483,5 +569,96 @@ mod load_tests {
         assert_eq!(loaded.context, "narwhal");
         assert!(!loaded.is_colima());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use crate::services::bounded::tests::{cut_body, StandIn, HANG};
+    use crate::test_wait::HANG_LIMIT;
+
+    /// A preflight whose `get <hung>` hangs; the others answer, `crd` with `crd`.
+    fn cluster(hung: &str, crd: &str) -> StandIn {
+        StandIn::new(&format!(
+            "case \"$*\" in\n*\"get {hung} \"*) {HANG};;\n*\"get crd \"*) {crd};;\n*) echo '{{\"items\":[]}}';;\nesac"
+        ))
+    }
+
+    async fn preflight(stand: &StandIn, limit: Duration) -> Result<PreflightReport, String> {
+        preflight_with(&stand.kubectl(), limit, "c".into(), "ns".into()).await
+    }
+
+    #[tokio::test]
+    async fn a_preflight_read_without_an_answer_is_not_an_absence() {
+        for hung in ["nodes", "sc", "crd", "applications", "cpol"] {
+            let stand = cluster(hung, "echo '{}'");
+            let report = stand.cut(|limit| preflight(&stand, limit)).await;
+            let error = report.map(|_| ()).expect_err(hung);
+            assert_eq!(cut_body(&error)["op"], "read", "{hung}");
+        }
+        // kubectl's own request limit is no answer either.
+        let own = "echo 'Unable to connect to the server: context deadline exceeded' >&2; exit 1";
+        let stand = cluster("-", own);
+        assert!(preflight(&stand, HANG_LIMIT).await.is_err());
+        let absent = "echo 'Error from server (NotFound): x' >&2; exit 1";
+        let stand = cluster("-", absent);
+        let report = preflight(&stand, HANG_LIMIT).await.unwrap();
+        assert!(!report.argocd_present);
+    }
+
+    /// The probe pod's run is cut: nothing is claimed about the address, the next one is not
+    /// tried, the pod is removed and the listener is closed.
+    #[tokio::test]
+    async fn a_cut_probe_leaves_the_bridge_unknown() {
+        for cleanup in ["exit 0", "exec sleep 300"] {
+            let stand = StandIn::new(&format!(
+                "echo \"$@\" >> \"$DIR/calls\"\ncase \"$*\" in *\" delete pod \"*) {cleanup};; *) {HANG};; esac"
+            ));
+            let state = stand
+                .cut(|limit| {
+                    let kubectl = stand.kubectl();
+                    let _ = std::fs::remove_file(stand.0.join("calls"));
+                    async move {
+                        let candidates = vec!["127.0.0.1".into(), "127.0.0.1".into()];
+                        let limits = (limit, Duration::from_millis(200));
+                        probe_candidates(&kubectl, limits, "c", "ns", candidates).await
+                    }
+                })
+                .await;
+            let BridgeState::Unverified {
+                reason_code,
+                detail,
+                ..
+            } = state
+            else {
+                panic!("verified");
+            };
+            assert_eq!(reason_code, "probe_timeout");
+            let body = cut_body(&detail.unwrap());
+            assert_eq!(
+                (&body["op"], &body["target"]),
+                (&"probe".into(), &"127.0.0.1".into())
+            );
+            assert!(body["check"]
+                .as_str()
+                .unwrap()
+                .contains("get pod kubemetal-bridge-probe-"));
+            let calls = stand.file("calls");
+            assert_eq!(calls.matches(" run ").count(), 1, "{calls}");
+            assert_eq!(calls.matches(" delete pod ").count(), 1, "{calls}");
+            let port = calls
+                .split("http://127.0.0.1:")
+                .nth(1)
+                .and_then(|rest| rest.split('/').next())
+                .unwrap()
+                .parse::<u16>()
+                .unwrap();
+            crate::test_wait::eventually("the listener closes", || {
+                // Connecting would be the one connection it waits for.
+                std::net::TcpListener::bind(("127.0.0.1", port)).ok()
+            })
+            .await;
+        }
     }
 }

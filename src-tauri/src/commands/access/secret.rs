@@ -2,28 +2,15 @@
 //! when it gives no credentials.
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::CredentialItem;
-use crate::services::process::{external_command_at, process_group_is_empty, resolve_cli_path};
-use crate::services::support_bundle::redact_text;
+use crate::services::bounded::{redacted, Kubectl, RunError, READ_LIMIT};
 
 const SECRET: &str = "seaweedfs-s3-credentials";
 
-/// How long the whole `kubectl` run may take, login plugin included. A screen waits for it, so
-/// it is short; a token refresh (seconds) and a few round trips over a slow VPN fit well inside.
-/// `--request-timeout` is lower, so an unanswered request is reported by kubectl itself, but it
-/// does not bound a login plugin (measured with kubectl 1.38: still running at 40 s with 3 s).
-const LIMIT: Duration = Duration::from_secs(20);
+/// Lower than the read's limit, so that an unanswered request is reported by kubectl itself.
 const REQUEST_TIMEOUT: &str = "--request-timeout=15s";
-/// What a process group past `LIMIT` gets between SIGTERM and SIGKILL, so that a login plugin
-/// saving a rotated token can finish.
-const TERM_GRACE: Duration = Duration::from_secs(1);
-/// How long the pipes are still read once `kubectl` has ended and something else holds them.
-const PIPE_GRACE: Duration = Duration::from_secs(1);
 
 /// Why there are no credentials. The frontend translates it (D31): `code` is stable.
 #[derive(Debug, serde::Serialize)]
@@ -50,8 +37,8 @@ pub(crate) async fn read(
     context: String,
     namespace: String,
 ) -> Result<Vec<CredentialItem>, SecretError> {
-    match resolve_cli_path("kubectl") {
-        Ok(kubectl) => read_with(&kubectl, LIMIT, &context, &namespace).await,
+    match Kubectl::find() {
+        Ok(kubectl) => read_with(&kubectl, READ_LIMIT, &context, &namespace).await,
         Err(e) => Err(error("failed", &context, &namespace, e)),
     }
 }
@@ -65,116 +52,31 @@ fn error(code: &'static str, context: &str, namespace: &str, detail: String) -> 
     }
 }
 
-/// The process group of a `kubectl` run that has not ended by itself, so that a login plugin it
-/// started does not outlive it; `kill_on_drop` only reaches `kubectl`. It is signalled only
-/// while `kubectl` is not reaped, which keeps the group id its own.
-struct Group(Option<u32>);
-
-impl Group {
-    fn id(&self) -> Option<u32> {
-        self.0.filter(|p| *p > 1 && *p <= i32::MAX as u32)
-    }
-
-    fn signal(&self, signal: i32) {
-        if let Some(pid) = self.id() {
-            // SAFETY: plain syscall; `process_group(0)` made this child the group's leader.
-            unsafe { libc::killpg(pid as i32, signal) };
-        }
-    }
-
-    /// SIGTERM, then SIGKILL for what is still there after `TERM_GRACE`.
-    async fn end(&mut self) {
-        let Some(pid) = self.id() else { return };
-        self.signal(libc::SIGTERM);
-        let until = tokio::time::Instant::now() + TERM_GRACE;
-        while !process_group_is_empty(pid) && tokio::time::Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        if !process_group_is_empty(pid) {
-            self.signal(libc::SIGKILL);
-        }
-        self.0 = None;
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        // The read was abandoned: nothing waits, so nothing is given time.
-        self.signal(libc::SIGKILL);
-    }
-}
-
-async fn read_into(
-    pipe: Option<impl AsyncRead + Unpin>,
-    bytes: &mut Vec<u8>,
-) -> std::io::Result<()> {
-    if let Some(mut pipe) = pipe {
-        pipe.read_to_end(bytes).await?;
-    }
-    Ok(())
-}
-
 pub(crate) async fn read_with(
-    program: &Path,
+    kubectl: &Kubectl,
     limit: Duration,
     context: &str,
     namespace: &str,
 ) -> Result<Vec<CredentialItem>, SecretError> {
     let fail = |code, detail| error(code, context, namespace, detail);
-    let run_failed = |e: std::io::Error| fail("failed", format!("kubectl execution failed: {e}"));
-    let mut child = external_command_at(program, None)
-        .args(["--context", context, REQUEST_TIMEOUT])
-        .args(["get", "secret", SECRET, "-n", namespace, "-o", "json"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(run_failed)?;
-    let mut group = Group(child.id());
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let (out, err) = (child.stdout.take(), child.stderr.take());
-    let mut pipes = Box::pin(async {
-        let (a, b) = tokio::join!(read_into(out, &mut stdout), read_into(err, &mut stderr));
-        a.and(b)
-    });
-    let mut read = None;
-    let waited = tokio::time::timeout(limit, async {
-        loop {
-            tokio::select! {
-                status = child.wait() => break status,
-                done = &mut pipes, if read.is_none() => read = Some(done),
-            }
+    let args = ["--context", context, REQUEST_TIMEOUT]
+        .into_iter()
+        .chain(["get", "secret", SECRET, "-n", namespace, "-o", "json"]);
+    let output = match kubectl.run(args, None, limit).await {
+        Ok(output) => output,
+        Err(RunError::TimedOut { limit, .. }) => {
+            let detail = format!("kubectl did not finish within {} s", limit.as_secs());
+            return Err(fail("timeout", detail));
         }
-    })
-    .await;
-    let Ok(status) = waited else {
-        // The pipes stay open meanwhile: a plugin that writes as it stops is not cut off.
-        group.end().await;
-        let _ = child.wait().await;
-        let detail = format!("kubectl did not finish within {} s", limit.as_secs());
-        return Err(fail("timeout", detail));
+        Err(RunError::Io(e)) => {
+            return Err(fail("failed", format!("kubectl execution failed: {e}")))
+        }
     };
-    // It ended by itself: what a plugin deliberately left running is not ours to end.
-    group.0 = None;
-    if read.is_none() {
-        // Something else may hold the pipes for good; what `kubectl` wrote is there by now.
-        read = tokio::time::timeout(PIPE_GRACE, &mut pipes).await.ok();
-    }
-    drop(pipes);
-    read.unwrap_or(Ok(())).map_err(run_failed)?;
-    if !status.map_err(run_failed)?.success() {
-        let (code, detail) = failure(&String::from_utf8_lossy(&stderr));
+    if !output.status.success() {
+        let (code, detail) = failure(&String::from_utf8_lossy(&output.stderr));
         return Err(fail(code, detail));
     }
-    credentials(&stdout).map_err(|detail| fail("unreadable", detail))
-}
-
-/// The line as it may be shown: the support bundle's redactor (addresses, tokens, home path).
-fn redacted(line: &str) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    redact_text(line, home.as_deref())
+    credentials(&output.stdout).map_err(|detail| fail("unreadable", detail))
 }
 
 /// What a failed `kubectl get` said. The code and detail come from the last line that states an

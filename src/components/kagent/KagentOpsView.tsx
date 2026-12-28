@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { errorText, isKubectlTimeout } from '../../lib/forwardRefusal';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
 import { message } from '../../lib/dialog';
@@ -118,7 +119,9 @@ export const KagentOpsView: React.FC = () => {
       const shown = res ? summarizeInstallOutput(res) : t('kagent.install.fallbackAck');
       await message(shown, { title: 'KubeMetal', kind: 'info' });
     } catch (e) {
-      await message(t('kagent.install.failed', { error: String(e) }), { title: 'KubeMetal', kind: 'error' });
+      await (isKubectlTimeout(e)
+        ? message(errorText(e, t), { title: 'KubeMetal', kind: 'warning' })
+        : message(t('kagent.install.failed', { error: String(e) }), { title: 'KubeMetal', kind: 'error' }));
     } finally {
       setInstallBusy(false);
       fetchDiagnostics(selectedContext);
@@ -164,7 +167,13 @@ export const KagentOpsView: React.FC = () => {
       setTimeout(() => fetchDiagnostics(selectedContext), 3000);
       setTimeout(() => fetchDiagnostics(selectedContext), 6000);
     } catch (e) {
-      setActionMsg(t('kagent.actionFailed', { agent: agentName, error: String(e) }));
+      if (isKubectlTimeout(e)) {
+        // #403: the outcome is unknown, so read what is there now.
+        setActionMsg(errorText(e, t));
+        fetchDiagnostics(selectedContext);
+      } else {
+        setActionMsg(t('kagent.actionFailed', { agent: agentName, error: String(e) }));
+      }
     }
   };
 
@@ -283,7 +292,7 @@ export const KagentOpsView: React.FC = () => {
           {error && (
             <div className="p-4 rounded-xl bg-danger/10 border border-danger/20 text-danger text-caption space-y-3">
               <div className="font-bold">{t('kagent.errorTitle')}</div>
-              <div className="font-sans whitespace-pre-line leading-relaxed text-ink font-medium bg-surface/60 p-3 rounded-lg border border-hairline/10">{error}</div>
+              <div className="font-sans whitespace-pre-line leading-relaxed text-ink font-medium bg-surface/60 p-3 rounded-lg border border-hairline/10">{errorText(error, t)}</div>
               {managedContext && selectedContext !== managedContext && (
                 <button
                   type="button"

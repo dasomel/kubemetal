@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useTranslation } from '../../i18n/i18nContext';
+import { errorText } from '../../lib/forwardRefusal';
 import { useSupportBundle } from '../../hooks/useSupportBundle';
 import { onDeployTargetSaved } from '../../hooks/useDeployTarget';
 import { HealthCorrelation } from './HealthCorrelation';
@@ -124,7 +125,7 @@ export const HealthSummaryView: React.FC<{
                   {overallDetail.cause_code && (
                     <span className={overallVisuals.causeClass}>
                       {t(`health.cause.${overallDetail.cause_code}`)}
-                      {overallDetail.cause_detail ? ` · ${overallDetail.cause_detail}` : ''}
+                      {overallDetail.cause_detail ? ` · ${errorText(overallDetail.cause_detail, t)}` : ''}
                     </span>
                   )}
                 </>
@@ -284,14 +285,14 @@ const HealthComponent: React.FC<{
       {error ? (
         <div className={`text-caption ${!stale && health.status === 'failed' ? 'text-danger' : visuals.causeClass}`}>
           {!stale && <p className="font-medium">{causeLabel ?? t('health.probeFailed')}</p>}
-          <p className="mt-1 break-words">{error}</p>
+          <p className="mt-1 break-words">{errorText(error, t)}</p>
         </div>
       ) : (
         <>
           {!stale && (causeLabel || detailText) && (
             <div className={`text-caption mb-1.5 ${visuals.causeClass}`}>
               {causeLabel && <p className="font-medium">{causeLabel}</p>}
-              {detailText && <p className="mt-0.5 text-inkFaint break-words">{detailText}</p>}
+              {detailText && <p className="mt-0.5 text-inkFaint break-words">{errorText(detailText, t)}</p>}
             </div>
           )}
           {children ?? <p className="text-caption text-inkFaint">{t('health.noResult')}</p>}

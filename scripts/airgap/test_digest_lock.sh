@@ -277,7 +277,7 @@ fi
 echo 'PASS clean load accepts matching image ID without RepoDigest'
 
 applied="$(grep '^kubectl ' "$TEST_PROVISION_LOG")"
-if [ "$applied" != "kubectl --context test apply -f ${BUNDLE}/manifests/kubemetal-stack.yaml" ]; then
+if [ "$applied" != "kubectl --context test --request-timeout=120s apply -f ${BUNDLE}/manifests/kubemetal-stack.yaml" ]; then
   printf 'installer applied something else than the rendered stack: %s\n' "$applied" >&2
   exit 1
 fi
