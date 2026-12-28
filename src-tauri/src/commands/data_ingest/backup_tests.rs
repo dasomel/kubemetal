@@ -137,3 +137,35 @@ fn a_table_that_links_out_of_the_store_is_not_backed_up() {
     assert!(backup_source(&db, "linked").is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The `dvc-commit` arguments of `rag_host.py`, seen by a stand-in script.
+#[tokio::test]
+async fn the_collections_table_is_what_dvc_commit_is_given() {
+    let dir = std::env::temp_dir().join(format!("km392-argv-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lance db/own.lance")).unwrap();
+    let script = dir.join("rag_host.sh");
+    std::fs::write(
+        &script,
+        "printf '{\"status\":\"ok\",\"message\":\"%s\"}' \"$*|$KUBEMETAL_S3_ACCESS_KEY\"\n",
+    )
+    .unwrap();
+    let remote = S3Remote {
+        url: "http://127.0.0.1:8399".into(),
+        access_key: "key".into(),
+        secret_key: "secret".into(),
+    };
+    let source = backup_source(&dir.join("lance db"), "own").unwrap();
+
+    let sh = Path::new("/bin/sh");
+    let message = run_dvc_commit(sh, &script, &source, remote, "dvc-repo", "Ingest own").await;
+
+    assert_eq!(
+        message.unwrap(),
+        format!(
+            "dvc-commit --data-dir {} --remote-url http://127.0.0.1:8399 --bucket dvc-repo \
+             --message Ingest own|key",
+            source.display()
+        )
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

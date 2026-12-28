@@ -29,7 +29,8 @@ pub(crate) struct Endpoint {
 /// Why nothing was sent. The frontend translates it (D31): `state` is the stable code.
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct Refusal {
-    /// "other_target" | "unknown" | "none" | "moved" | "moved_during_upload" | "runner_stale"
+    /// "other_target" | "unknown" | "none" | "moved" | "moved_during_upload" |
+    /// "unconfirmed_after_upload" | "runner_stale"
     pub state: &'static str,
     pub service: String,
     /// Where the forward leads, for `other_target`.
@@ -38,6 +39,8 @@ pub(crate) struct Refusal {
     pub saved: String,
     /// Requests of this operation that had already been accepted.
     pub sent: usize,
+    /// For the `..._upload` states: the error of the upload, `None` when it reported success.
+    pub push_error: Option<String>,
 }
 
 impl From<Refusal> for String {
@@ -65,6 +68,7 @@ impl Reading {
             target: None,
             saved: format!("{}/{}", self.context, self.namespace),
             sent: 0,
+            push_error: None,
         }
     }
 
@@ -127,8 +131,8 @@ pub(crate) async fn saved_credentials(context: String, namespace: String) -> Vec
 }
 
 /// One upload to the saved target's S3: `read` and `fetch` happen right before `push`. `push`
-/// runs for a long time with a fixed address, so the forward is read once more afterwards and a
-/// change is reported instead of success.
+/// runs for a long time with a fixed address, so the forward is read once more afterwards,
+/// however it ended: a change, or a reading that fails, is reported with the upload's outcome.
 pub(crate) async fn s3_upload<R, F, P>(
     read: impl Fn() -> R,
     fetch: impl FnOnce(String, String) -> F,
@@ -141,12 +145,18 @@ where
 {
     let reading = read().await?;
     let first = reading.endpoint("seaweedfs-s3")?;
-    let done = push(s3_remote(&reading, fetch).await?).await?;
-    let now = read().await?;
-    if now.endpoint("seaweedfs-s3").ok() != Some(first) {
-        return Err(now.refusal("moved_during_upload", "seaweedfs-s3").into());
+    let pushed = push(s3_remote(&reading, fetch).await?).await;
+    let state = match read().await {
+        Ok(now) if now.endpoint("seaweedfs-s3").ok().as_ref() == Some(&first) => return pushed,
+        Ok(_) => "moved_during_upload",
+        Err(_) => "unconfirmed_after_upload",
+    };
+    // `saved` is the target the upload was started for.
+    Err(Refusal {
+        push_error: pushed.err(),
+        ..reading.refusal(state, "seaweedfs-s3")
     }
-    Ok(done)
+    .into())
 }
 
 /// Where training logs to. Training works without MLflow, so it is refused only when something

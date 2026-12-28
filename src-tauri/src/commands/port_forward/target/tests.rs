@@ -142,6 +142,47 @@ async fn credentials_are_of_the_endpoints_target_and_unread_when_refused() {
     assert_eq!(remote.secret_key, "kubemetal-local");
 }
 
+/// Upload succeeded or failed, against a forward that stayed, moved, or cannot be read after.
+#[tokio::test]
+async fn an_upload_is_reported_by_where_it_went() {
+    for push in [Ok("done".to_string()), Err("push broke".to_string())] {
+        for after in ["same", "moved", "unreadable"] {
+            let reads = AtomicUsize::new(0);
+            let read = || {
+                let first = reads.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    match after {
+                        _ if first => Ok(reading(&[("seaweedfs-s3", "saved", 8399)])),
+                        "same" => Ok(reading(&[("seaweedfs-s3", "saved", 8399)])),
+                        "moved" => Ok(reading(&[("seaweedfs-s3", "other_target", 8399)])),
+                        _ => Err("no target".to_string()),
+                    }
+                }
+            };
+            let pushed = push.clone();
+            let outcome = s3_upload(read, |_, _| async { Vec::new() }, |_| async { pushed }).await;
+            assert_eq!(reads.load(Ordering::SeqCst), 2, "{push:?} {after}");
+            if after == "same" {
+                assert_eq!(outcome, push);
+                continue;
+            }
+            let error = outcome.unwrap_err();
+            let state = if after == "moved" {
+                "moved_during_upload"
+            } else {
+                "unconfirmed_after_upload"
+            };
+            assert_refused(&error, state);
+            let body = error.strip_prefix("forward_refused:").unwrap();
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(
+                body["push_error"].as_str(),
+                push.as_ref().err().map(String::as_str)
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn training_is_refused_only_when_another_cluster_could_receive_the_run() {
     let listener = Stub::start();

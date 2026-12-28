@@ -8,9 +8,16 @@ export function errorText(error: unknown, t: Translate): string {
   const raw = String(error);
   if (!raw.startsWith(PREFIX)) return raw;
   try {
-    const { state, service, target, saved, sent } = JSON.parse(raw.slice(PREFIX.length));
-    const reason = t(`forward.refused.${state}`, { service, target: target ?? '', saved });
-    return sent ? `${reason} ${t('forward.refused.partial', { sent })}` : reason;
+    const { state, service, target, saved, sent, push_error } = JSON.parse(raw.slice(PREFIX.length));
+    const parts = [t(`forward.refused.${state}`, { service, target: target ?? '', saved })];
+    if (sent) parts.push(t('forward.refused.partial', { sent }));
+    // Both upload states also say how the upload itself ended.
+    if (String(state).endsWith('_upload')) {
+      parts.push(push_error
+        ? t('forward.refused.uploadFailed', { error: push_error })
+        : t('forward.refused.uploadReportedDone'));
+    }
+    return parts.join(' ');
   } catch {
     return raw;
   }
