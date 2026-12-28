@@ -109,7 +109,7 @@ export const ProvisionPanel: React.FC<{
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
   const showColimaStatusNote = isExternalTarget(target, managedContext);
 
-  // 대시보드 카드이므로 마운트(탭 진입) 시 조회하고, 5초 폴링은 조회에 실패한 동안에만 한다.
+  // 대시보드 카드이므로 마운트(탭 진입) 시 조회하고, 조회에 실패한 동안에만 30초마다 다시 읽는다.
   const { status: prefectStatus, failed: prefectFailed, refresh: refreshPrefect } = usePrefect(false);
   const prefectReady = prefectStatus?.server_ready ?? false;
   const prefectForward = forwards.find((forward) => forward.service === 'prefect');

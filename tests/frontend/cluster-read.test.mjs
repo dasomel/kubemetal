@@ -255,3 +255,32 @@ test('the Prefect read: never joined by its poll, dropped by changes, read again
   prefect.forEach((read) => read.resolve(up));
   unmount();
 });
+
+// #412 N1: each Prefect read imports prefect and lm_eval (torch), so a server that stays
+// unreachable must not be asked every few seconds.
+test('an unread Prefect state is read again every 30 s, however many views show it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  t.mock.method(console, 'error', () => {});
+  Object.assign(globalThis, { unmounts: [], saved: new Set(), peek: false });
+  let reads = 0;
+  globalThis.invoke = async (name) => {
+    if (name !== 'get_prefect_status') return [];
+    reads += 1;
+    throw new Error('unreachable');
+  };
+  const { usePrefect } = await import(new URL('hooks/usePrefect.js', output));
+  const views = () => { usePrefect(); usePrefect(true); };
+  views();
+  await flush();
+  globalThis.unmounts.splice(0).forEach((end) => end());
+  // Rendered again with the failure known, as React would.
+  views();
+  await flush();
+  const before = reads;
+  for (let second = 0; second < 60; second += 1) {
+    t.mock.timers.tick(1000);
+    await flush();
+  }
+  assert.equal(reads - before, 2);
+  globalThis.unmounts.splice(0).forEach((end) => end());
+});

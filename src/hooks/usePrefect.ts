@@ -11,14 +11,17 @@ import { errorText } from '../lib/forwardRefusal';
 const shared = sharedRead<PrefectStatus | null>(
   () => invoke<PrefectStatus>('get_prefect_status'), null);
 const prefectChanged = () => void shared.refresh('changed');
+/** #412: how often an unread state is read again. A read imports prefect and lm_eval (torch),
+ * and a server that stays unreachable would take that from MLX work for good. */
+const UNREAD_POLL_MS = 30_000;
 // What was read belongs to the previous target.
 onDeployTargetSaved(() => void shared.refresh('forget'));
 
 /**
  * Prefect 오케스트레이션 상태 훅.
- * 폴링 정책: 마운트(탭 진입) 시 1회 조회한다. 5초 간격 폴링은 (1) 파이프라인 탭이 활성
- * (`active`)이고 러너 실행 중 또는 환경 설치 진행 중일 때, (2) 마지막 조회가 실패했거나
- * 무언가를 알아내지 못했을 때(#412)만 한다.
+ * 폴링 정책: 마운트(탭 진입) 시 1회 조회한다. 그 뒤에는 (1) 파이프라인 탭이 활성(`active`)
+ * 이고 러너 실행 중 또는 환경 설치 진행 중이면 5초마다, (2) 마지막 조회가 실패했거나
+ * 무언가를 알아내지 못했으면 30초마다 다시 읽는다(#412).
  */
 export function usePrefect(active: boolean = false) {
   const { t } = useTranslation();
@@ -157,7 +160,7 @@ export function usePrefect(active: boolean = false) {
     || status?.env_installed === null || status?.eval_env_installed === null;
   useEffect(() => {
     if (!unread) return;
-    const interval = setInterval(shared.tick, 5000);
+    const interval = setInterval(shared.tick, UNREAD_POLL_MS);
     return () => clearInterval(interval);
   }, [unread]);
 
