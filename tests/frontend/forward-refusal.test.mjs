@@ -14,7 +14,7 @@ const source = readFileSync(
   new URL('../../src-tauri/src/commands/port_forward/target.rs', import.meta.url),
   'utf8',
 );
-const states = ['other_target', 'unknown', 'none', 'moved', 'runner_stale'];
+const states = ['other_target', 'unknown', 'none', 'moved', 'moved_during_upload', 'runner_stale'];
 
 const t = (language) => (key, params = {}) => {
   assert.ok(translations[language][key], `${language} ${key}`);

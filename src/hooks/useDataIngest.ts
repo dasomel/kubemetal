@@ -12,8 +12,10 @@ import type {
   BackendDagNodeState,
   IngestedDatasetInfo,
   IngestStatusResponse,
+  ForwardStatus,
 } from '../types/ipc';
 import { errorText, isRefusal } from '../lib/forwardRefusal';
+import { savedForwardUrl } from '../lib/forwards';
 
 const defaultConfig: DataIngestConfig = {
   source_type: 'web',
@@ -192,6 +194,15 @@ export function useDataIngest() {
         // best-effort — 폴링 실패는 무시한다.
       }
     }, 2000);
+
+    // D70: said before the wait. The backend judges again when the backup starts.
+    if (runConfig.auto_dvc_backup) {
+      const forwards = await invoke<ForwardStatus[]>('get_forwards').catch(() => []);
+      if (!savedForwardUrl(forwards, 'seaweedfs-s3')) {
+        currentNodes.ingest.logs.push(t('dataIngest.log.backupWillBeRefused', { time: ts() }));
+        updateRun('running', 'ingest', currentNodes);
+      }
+    }
 
     try {
       // 백엔드 계약(src-tauri/src/commands/data_ingest.rs::IngestConfig, rename_all = "camelCase"):

@@ -29,7 +29,7 @@ pub(crate) struct Endpoint {
 /// Why nothing was sent. The frontend translates it (D31): `state` is the stable code.
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct Refusal {
-    /// "other_target" | "unknown" | "none" | "moved" | "runner_stale"
+    /// "other_target" | "unknown" | "none" | "moved" | "moved_during_upload" | "runner_stale"
     pub state: &'static str,
     pub service: String,
     /// Where the forward leads, for `other_target`.
@@ -124,6 +124,29 @@ pub(crate) async fn s3_remote<F: Future<Output = Vec<CredentialItem>>>(
 /// What `s3_remote` reads credentials with outside tests.
 pub(crate) async fn saved_credentials(context: String, namespace: String) -> Vec<CredentialItem> {
     fetch_seaweedfs_credentials(&context, &namespace).await.0
+}
+
+/// One upload to the saved target's S3: `read` and `fetch` happen right before `push`. `push`
+/// runs for a long time with a fixed address, so the forward is read once more afterwards and a
+/// change is reported instead of success.
+pub(crate) async fn s3_upload<R, F, P>(
+    read: impl Fn() -> R,
+    fetch: impl FnOnce(String, String) -> F,
+    push: impl FnOnce(S3Remote) -> P,
+) -> Result<String, String>
+where
+    R: Future<Output = Result<Reading, String>>,
+    F: Future<Output = Vec<CredentialItem>>,
+    P: Future<Output = Result<String, String>>,
+{
+    let reading = read().await?;
+    let first = reading.endpoint("seaweedfs-s3")?;
+    let done = push(s3_remote(&reading, fetch).await?).await?;
+    let now = read().await?;
+    if now.endpoint("seaweedfs-s3").ok() != Some(first) {
+        return Err(now.refusal("moved_during_upload", "seaweedfs-s3").into());
+    }
+    Ok(done)
 }
 
 /// Where training logs to. Training works without MLflow, so it is refused only when something

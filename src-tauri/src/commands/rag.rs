@@ -7,7 +7,7 @@ use tauri::{Manager, State};
 use crate::commands::mlx::{
     home_dir, validate_home_subpath, venv_pip, venv_python, EnvSetupStatus,
 };
-use crate::commands::port_forward::target::{s3_remote, saved_credentials, Reading};
+use crate::commands::port_forward::target::{s3_upload, saved_credentials, Reading, S3Remote};
 use crate::services::process::{augmented_path, external_command, resolve_bundled_resource};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -714,20 +714,44 @@ pub async fn dvc_commit_dataset(
 
     let bucket = bucket_name.unwrap_or_else(|| "dvc-repo".to_string());
     let message = commit_message.unwrap_or_else(|| "Dataset update".to_string());
-    // D13/D21: 크리덴셜은 CLI 인자(ps로 노출됨)가 아니라 env var로 자식 프로세스에 주입한다.
-    let remote = s3_remote(&Reading::take(&app).await?, saved_credentials).await?;
+    s3_upload(
+        || Reading::take(&app),
+        saved_credentials,
+        |remote| {
+            run_dvc_commit(
+                &venv_py,
+                &rag_script,
+                &target_dir,
+                remote,
+                &bucket,
+                &message,
+            )
+        },
+    )
+    .await
+}
 
-    let output = tokio::process::Command::new(&venv_py)
-        .arg(&rag_script)
+/// `rag_host.py dvc-commit`: the one DVC backup step, shared with data ingest.
+pub(crate) async fn run_dvc_commit(
+    python: &Path,
+    rag_script: &Path,
+    data_dir: &Path,
+    remote: S3Remote,
+    bucket: &str,
+    message: &str,
+) -> Result<String, String> {
+    // D13/D21: 크리덴셜은 CLI 인자(ps로 노출됨)가 아니라 env var로 자식 프로세스에 주입한다.
+    let output = tokio::process::Command::new(python)
+        .arg(rag_script)
         .arg("dvc-commit")
         .arg("--data-dir")
-        .arg(&target_dir)
+        .arg(data_dir)
         .arg("--remote-url")
         .arg(&remote.url)
         .arg("--bucket")
-        .arg(&bucket)
+        .arg(bucket)
         .arg("--message")
-        .arg(&message)
+        .arg(message)
         .env("PATH", augmented_path())
         .env("KUBEMETAL_S3_ACCESS_KEY", &remote.access_key)
         .env("KUBEMETAL_S3_SECRET_KEY", &remote.secret_key)
