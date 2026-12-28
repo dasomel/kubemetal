@@ -173,7 +173,9 @@ for (const [language, text] of Object.entries(texts)) {
     const bare = render(ProvisionPanel, language);
     // The MLflow and SeaweedFS cards are not ready here either, with the same words.
     const state = (html, key) => html.split(`<span>${word(language, key)}</span>`).length - 1;
-    assert.equal(state(bare, 'provision.prefectNotReady'), 3);
+    // #412: the server was read as ready, so it is not "Not Ready"; only unreached.
+    assert.equal(state(bare, 'provision.prefectNotReady'), 2);
+    assert.equal(state(bare, 'provision.prefectNotForwarded'), 1);
     const own = render(ProvisionPanel, language, { forwards: SAVED });
     assert.equal(state(own, 'provision.prefectNotReady'), 2);
   });

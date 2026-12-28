@@ -116,14 +116,20 @@ export const ProvisionPanel: React.FC<{
   const prefectElsewhere = prefectForward && prefectForward.state !== 'saved'
     ? t(prefectForward.state === 'unknown' ? 'forward.unknownTarget' : 'forward.otherTarget')
     : null;
-  // A probe of the default port says nothing about the saved target without a forward to it.
+  // Without a forward to the saved target the server is not reachable from here, so nothing
+  // shows as up (#387). That is not "Not Ready": the server was read as ready (#412).
   const prefectUp = prefectReady && prefectForward?.state === 'saved';
   const prefectError = prefectStatus?.server_probe_error ?? null;
   const prefectText = prefectError || prefectFailed
     ? t('provision.stackUnknown')
     : !prefectStatus
       ? t('cluster.checking')
-      : prefectUp ? t('provision.prefectReady') : t('provision.prefectNotReady');
+      : !prefectReady
+        ? t('provision.prefectNotReady')
+        // An unread forward list says nothing about whether there is one.
+        : prefectUp || !forwardsLoaded || forwardsFailed
+          ? t('provision.prefectReady')
+          : t('provision.prefectNotForwarded');
 
   // #403: one read at mount would keep an error that the cluster has since left behind.
   // `forwards` is new on every read of them, which is when an external target may be back.

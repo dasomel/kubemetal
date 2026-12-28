@@ -26,8 +26,9 @@ const stubs = {
     isColima: true }); export const useExternalTarget = () => false;
     export const useExternalFullStack = () => globalThis.fullStack === true;
     export const onDeployTargetSaved = () => () => {};`,
-  useForwards: `export const useForwards = () => ({ forwards: [], loaded: true, failed: false,
-    refresh() {} }); export const forwardsChanged = () => {};`,
+  useForwards: `export const useForwards = () => ({ forwards: globalThis.forwards ?? [],
+    loaded: true, failed: globalThis.forwardsFailed === true, refresh() {} });
+    export const forwardsChanged = () => {};`,
   useServiceAccess: `export const useServiceAccess = () => ({ services: [], loaded: false,
     error: null, refresh: async () => {} });`,
   useMetrics: `export const useMetrics = () => ({ total_memory_gb: 32 });`,
@@ -180,4 +181,32 @@ test('an environment check that did not answer offers no install', () => {
     assert.ok(card(false).includes(word), word);
   }
   assert.ok(card(null).includes(w('orch.serverUnknown')));
+});
+
+// #412 D2 (seen in the app): with Colima hanging, the dashboard said "Not Ready" of a Prefect
+// server that the pipeline, from the same read, called ready.
+test('a Prefect server that was read as ready is never Not Ready for want of a forward', () => {
+  const forward = [{ service: 'prefect', state: 'saved', port: 4200 }];
+  for (const language of ['ko', 'en']) {
+    const w = (key) => translations[language][key];
+    const card = (ready, extra = {}) => {
+      Object.assign(globalThis, { cluster: states.unread, language, ...extra,
+        prefect: { status: { server_ready: ready, recent_runs: [] } } });
+      const html = renderToStaticMarkup(React.createElement(views.panel));
+      for (const key of ['prefect', 'forwards', 'forwardsFailed']) delete globalThis[key];
+      return html.split(w('provision.prefectOrchestration'))[1].split(w('provision.deployBtn'))[0];
+    };
+    const bare = card(true);
+    assert.ok(bare.includes(`<span>${w('provision.prefectNotForwarded')}</span>`), language);
+    assert.ok(!bare.includes(w('provision.prefectNotReady')) && !bare.includes('bg-success'));
+    // Whether there is a forward was not read either: nothing is said about it.
+    const unknown = card(true, { forwardsFailed: true });
+    assert.ok(unknown.includes(`<span>${w('provision.prefectReady')}</span>`), language);
+    assert.ok(!unknown.includes('bg-success'));
+    const forwarded = card(true, { forwards: forward });
+    assert.ok(forwarded.includes(`<span>${w('provision.prefectReady')}</span>`));
+    assert.ok(forwarded.includes('bg-success'));
+    // Read as not ready: that is what was read.
+    assert.ok(card(false).includes(`<span>${w('provision.prefectNotReady')}</span>`), language);
+  }
 });
