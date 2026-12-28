@@ -136,13 +136,13 @@ export const KagentOpsView: React.FC = () => {
   const handleOpenKagentUi = async () => {
     setUiBusy(true);
     try {
-      const url = await invoke<string>('open_kagent_ui', { context: selectedContext });
+      // It may have started or ended a forward (#394).
+      const url = await invoke<string>('open_kagent_ui', { context: selectedContext })
+        .finally(forwardsChanged);
       await openUrl(url);
     } catch (e) {
       setActionMsg(String(e));
     } finally {
-      // It may have started or ended a forward (#394).
-      forwardsChanged();
       setUiBusy(false);
     }
   };

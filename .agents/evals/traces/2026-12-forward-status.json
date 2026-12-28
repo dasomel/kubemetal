@@ -12,6 +12,8 @@
       "docs/mistakes-log.md",
       "src-tauri/src/commands/port_forward.rs",
       "src/App.tsx",
+      "src/components/access/AccessConsole.tsx",
+      "src/components/dashboard/LockedPreview.tsx",
       "src/components/dashboard/MetricsPanel.tsx",
       "src/components/kagent/KagentOpsView.tsx",
       "src/components/services/ProvisionPanel.tsx",
@@ -48,42 +50,49 @@
     },
     {
       "id": "e4",
+      "type": "bug_fix",
+      "summary": "Independent review of eaa8162 failed; fixed with failing tests first: a saved target, start or stop withdraws what was shown and drops the running read; a failed read keeps nothing (old S3 credentials); plain requests queue one read instead of discarding; start, stop and the kagent UI re-read as soon as the command settles; window focus and tab entry re-read only the forwards; partial state names the missing services; the start button has an accessible name; the locked preview no longer remounts the panel.",
+      "evidence": [
+        "test:16 tests of tests/frontend/forward-state.test.mjs failed on eaa8162"
+      ]
+    },
+    {
+      "id": "e5",
       "type": "regression_verification",
       "status": "passed",
       "summary": "Every part of make verify on the final code.",
       "scope": "macOS Apple Silicon, isolated worktree",
       "evidence": [
-        "test:cargo test --locked --lib three times: 1004 passed, 0 failed, 13 ignored each",
-        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
-        "test:pnpm test:frontend 246 passed; tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build: exit 0",
-        "test:unittest rag 203 (one memory-peak test read 723MB over its 700MB limit while cargo ran in parallel; the suite run alone passed), mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: OK",
-        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
-      ]
-    },
-    {
-      "id": "e5",
-      "type": "verification",
-      "status": "passed",
-      "summary": "Mutations of the key behaviours, and the card measured after the fix.",
-      "scope": "Stand-in backend and mocked IPC; not the Tauri app, no real forwards",
-      "evidence": [
-        "test:stale guard, forget on saved target, coalescing, access re-read, tab entry, failed-read handling, badge on error, state summary, Stop on failure, panel lock, breakpoint and nowrap mutations each failed a test or the compile",
-        "test:WKWebView after: 40 captures at 880-1440px, sidebar open and closed, ko and en, 64GB and 128GB: no text past its card"
+        "test:pnpm test:frontend 262 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build: exit 0",
+        "test:cargo test --locked --lib once (no Rust change since eaa8162, which ran it three times): 1004 passed, 0 failed, 13 ignored; fmt and clippy -D warnings exit 0",
+        "test:unittest rag 203 (run before cargo, not alongside), mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: OK; test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
       ]
     },
     {
       "id": "e6",
-      "type": "completion_claim",
-      "summary": "Against stand-ins the views agree with get_forwards and the cards do not clip. Not verified: the running app, real port-forwards, a real cluster.",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutations of the behaviours and the card measurement repeated.",
+      "scope": "Stand-in backend and mocked IPC; not the Tauri app, no real forwards",
       "evidence": [
-        "e4",
-        "e5"
+        "test:28 mutations of the shared read, hooks, views and labels each failed a test or the compile",
+        "test:WKWebView: 40 captures at 880-1440px, sidebar open and closed, ko and en, 64GB and 128GB: no text past its card"
       ]
     },
     {
       "id": "e7",
+      "type": "completion_claim",
+      "summary": "Against stand-ins no old answer survives a change or a failure. Not verified: the running app, real port-forwards, window focus events in the Tauri webview, a real cluster.",
+      "evidence": [
+        "e5",
+        "e6"
+      ]
+    },
+    {
+      "id": "e8",
       "type": "task_outcome",
-      "summary": "Fixed #394 on branch fix/forward-status-refresh; on-device checks remain.",
+      "summary": "Fixed #394 and the review findings on branch fix/forward-status-refresh; on-device checks remain.",
       "state": "A"
     }
   ]

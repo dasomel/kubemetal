@@ -7,36 +7,50 @@ interface ReadState<T> {
   error: string | null;
 }
 
+/** What was read no longer holds (`changed`), or must not even be shown until the next answer
+ * (`forget`). */
+export type Change = 'changed' | 'forget';
+
 /** #394: one answer of a backend read for every view that shows it, kept while none is mounted.
- * Reads asked for in the same tick run once, and only the newest one is published. */
+ * A failed read keeps nothing: an old answer can hold another target's credentials. Requests
+ * during a read queue one more after it; a change does not wait, and drops the running one. */
 export function sharedRead<T>(read: () => Promise<T>, empty: T) {
   let state: ReadState<T> = { data: empty, loaded: false, loading: false, error: null };
-  let latest = 0;
-  let queued: Promise<void> | null = null;
+  let job: { started: boolean; again: boolean; done: Promise<void> } | null = null;
   const listeners = new Set<() => void>();
   const publish = (next: Partial<ReadState<T>>) => {
     state = { ...state, ...next };
     listeners.forEach((listener) => listener());
   };
-  const run = async (mine: number) => {
-    queued = null;
-    try {
-      const data = await read();
-      if (mine === latest) publish({ data, loaded: true, loading: false, error: null });
-    } catch (err) {
-      console.error(err);
-      if (mine === latest) publish({ loaded: true, loading: false, error: String(err) });
-    }
+  const begin = () => {
+    const mine = { started: false, again: false, done: Promise.resolve() };
+    job = mine;
+    publish({ loading: true });
+    // Requests of the same tick share this read.
+    mine.done = Promise.resolve().then(async () => {
+      mine.started = true;
+      let answer: Pick<ReadState<T>, 'data' | 'error'>;
+      try {
+        answer = { data: await read(), error: null };
+      } catch (err) {
+        console.error(err);
+        answer = { data: empty, error: String(err) };
+      }
+      if (job !== mine) return;
+      job = null;
+      publish({ ...answer, loaded: true, loading: false });
+      if (mine.again) await begin();
+    });
+    return mine.done;
   };
-  /** `forget`: what was read no longer applies, so nothing is known until the answer. */
-  const refresh = (forget = false) => {
-    if (forget) publish({ data: empty, loaded: false, error: null });
-    if (!queued) {
-      const mine = ++latest;
-      publish({ loading: true });
-      queued = Promise.resolve().then(() => run(mine));
+  const refresh = (change?: Change) => {
+    if (change === 'forget') publish({ data: empty, loaded: false, error: null });
+    if (job && !job.started) return job.done;
+    if (job && !change) {
+      job.again = true;
+      return job.done;
     }
-    return queued;
+    return begin();
   };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);

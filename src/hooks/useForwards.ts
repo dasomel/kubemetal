@@ -10,8 +10,8 @@ const shared = sharedRead(() => invoke<ForwardStatus[]>('get_forwards'), NONE);
 
 /** Call after starting or stopping forwards: every view shows what is read here. */
 export const forwardsChanged = () => {
-  void shared.refresh();
-  void refreshServiceAccess();
+  void shared.refresh('forget');
+  void refreshServiceAccess('forget');
 };
 
 /** Where each forwarded service leads (#387), one copy for all views (#394). */
@@ -22,10 +22,8 @@ export function useForwards() {
   useEffect(() => {
     void shared.refresh();
     // Forwards judged against the previous target say nothing about the saved one.
-    return onDeployTargetSaved(() => void shared.refresh(true));
+    return onDeployTargetSaved(() => void shared.refresh('forget'));
   }, []);
 
-  const failed = error !== null;
-  // Nothing is known after a failed read, and no link is offered on a stale answer.
-  return { forwards: failed ? NONE : data, loaded, failed, refresh };
+  return { forwards: data, loaded, failed: error !== null, refresh };
 }

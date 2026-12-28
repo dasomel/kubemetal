@@ -22,7 +22,7 @@ import { useMlx } from './hooks/useMlx';
 import { useServiceAccess } from './hooks/useServiceAccess';
 import { useExternalTarget } from './hooks/useDeployTarget';
 import { useForwards } from './hooks/useForwards';
-import { forwardSummary, PORT_FORWARD_TOTAL } from './lib/forwards';
+import { forwardStateText, forwardSummary } from './lib/forwards';
 import { useKagentDiagnosticsSnapshot } from './state/kagentDiagnosticsStore';
 import { useTranslation } from './i18n/i18nContext';
 import { Shield, Sparkles, Terminal } from 'lucide-react';
@@ -68,31 +68,45 @@ export const App: React.FC = () => {
     ready: t(externalTarget ? 'dashboard.bannerReadyColima' : 'dashboard.bannerReady'),
   };
 
-  // Forwards can die by themselves: entering a tab and a journey step read them again (#394).
+  useEffect(() => {
+    access.refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (journeyStage === 'ready') access.refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [journeyStage]);
+
+  // Forwards can die by themselves (#394): a tab, a journey step and the window coming back
+  // read them again. The access state costs several processes and is read by the screens.
   useEffect(() => {
     void refreshForwards();
-    void access.refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [journeyStage, activeTab]);
+  }, [journeyStage, activeTab, refreshForwards]);
+
+  useEffect(() => {
+    const read = () => {
+      if (document.visibilityState === 'visible') void refreshForwards();
+    };
+    window.addEventListener('focus', read);
+    document.addEventListener('visibilitychange', read);
+    return () => {
+      window.removeEventListener('focus', read);
+      document.removeEventListener('visibilitychange', read);
+    };
+  }, [refreshForwards]);
 
   const forwardingServices = access.services.filter((s) => FORWARDING_SERVICE_NAMES.has(s.service));
   const forwardingActive =
-    access.loaded && !access.error && forwardingServices.length > 0
-    && forwardingServices.every((s) => s.health === 'ok');
+    access.loaded && forwardingServices.length > 0 && forwardingServices.every((s) => s.health === 'ok');
 
   const forwarding = forwardSummary(forwards, forwardsLoaded && !forwardsFailed);
-  const forwardingText = {
-    active: t('dock.forwardingOn'),
-    partial: t('dock.forwardingPartial', { active: forwarding.saved, total: PORT_FORWARD_TOTAL }),
-    elsewhere: t('dock.forwardingElsewhere'),
-    none: t('dock.forwardingNone'),
-    unknown: t('dock.forwardingOff'),
-  }[forwarding.kind];
+  const forwardingText = forwardStateText(t, forwarding);
 
   // 탭 배지 — 탭을 열지 않아도 학습/서빙/도달 불가 상태가 보이도록 사이드바로 넘긴다.
   const trainingActive = isTrainingActive(mlxStatus?.training?.status);
   const servingActive = !!mlxStatus?.serving;
-  const unreachableCount = access.loaded && !access.error ? access.services.filter((s) => s.health === 'unreachable').length : 0;
+  const unreachableCount = access.loaded ? access.services.filter((s) => s.health === 'unreachable').length : 0;
 
   const tabBadges: SidebarBadges = {};
   if (trainingActive) {
@@ -143,7 +157,9 @@ export const App: React.FC = () => {
   } else {
     dockLines.push({ tone: 'muted', text: t('dock.clusterUnknown') });
   }
-  if (access.loaded) {
+  if (access.error) {
+    dockLines.push({ tone: 'danger', text: t('access.fetchError', { error: access.error }) });
+  } else if (access.loaded) {
     for (const s of access.services) {
       // #387: a service of another or an unknown target is not a failure of this one.
       const elsewhere = s.health === 'other_target'
@@ -216,13 +232,13 @@ export const App: React.FC = () => {
                       <ClusterControl />
                     </div>
                     {/* #387: forwards must stay stoppable while Colima is stopped. */}
-                    {forwards.length > 0 || forwardsFailed ? (
+                    {/* One wrapper either way, so a change does not remount the panel (#394). */}
+                    <LockedPreview
+                      locked={forwards.length === 0 && !forwardsFailed}
+                      caption={t('dashboard.lockedBootstrap')}
+                    >
                       <ProvisionPanel />
-                    ) : (
-                      <LockedPreview caption={t('dashboard.lockedBootstrap')}>
-                        <ProvisionPanel />
-                      </LockedPreview>
-                    )}
+                    </LockedPreview>
                   </>
                 )}
 

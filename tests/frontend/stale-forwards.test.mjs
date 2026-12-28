@@ -247,24 +247,6 @@ test('a stopped Colima does not lock the panel while there are forwards', () => 
   assert.equal(locked(STALE), false);
 });
 
-test('starting and stopping tell every view to read the forwards again', async () => {
-  set('en', { forwards: STALE });
-  let tree;
-  renderToStaticMarkup(React.createElement(() => (tree = ProvisionPanel({}))));
-  const find = (node, label) => {
-    if (Array.isArray(node)) return node.map((n) => find(n, label)).find(Boolean);
-    if (!node?.props) return undefined;
-    if (node.type === 'button' && renderToStaticMarkup(node).includes(label)) return node;
-    return find(node.props.children, label);
-  };
-  for (const key of ['provision.startForwardingBtn', 'provision.stopForwardingBtn']) {
-    globalThis.changed = 0;
-    find(tree, word('en', key)).props.onClick();
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(globalThis.changed, 1, key);
-  }
-});
-
 test('the hooks read again when a target is saved or the forwards change', async () => {
   set('en');
   const hooks = await import(new URL('hooks/useForwards.js', output));

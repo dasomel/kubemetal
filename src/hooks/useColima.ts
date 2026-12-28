@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { ClusterStatus, OperationSummary } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { forwardsChanged } from './useForwards';
 
 export function useColima() {
   const { t } = useTranslation();
@@ -72,7 +73,8 @@ export function useColima() {
 
   const startPortForward = useCallback(async () => {
     try {
-      const res = await invoke<string>('start_port_forward');
+      // #394: read again as soon as the command settles, whatever happens to the dialog.
+      const res = await invoke<string>('start_port_forward').finally(forwardsChanged);
       await message(res || t('cluster.toast.forwardStarted'), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
@@ -82,7 +84,8 @@ export function useColima() {
 
   const stopPortForward = useCallback(async () => {
     try {
-      const res = await invoke<string>('stop_port_forward');
+      // #394: read again as soon as the command settles, whatever happens to the dialog.
+      const res = await invoke<string>('stop_port_forward').finally(forwardsChanged);
       await message(res || t('cluster.toast.forwardStopped'), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
