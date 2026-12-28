@@ -7,14 +7,13 @@ import { latestOnly } from '../lib/latestOnly';
 import { forwardsChanged } from './useForwards';
 import { errorText, isKubectlTimeout } from '../lib/forwardRefusal';
 
-export function useColima() {
+/** `report` is told why a deploy failed, and `null` when one starts or succeeds (#403). */
+export function useColima(report?: (error: string | null) => void) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<ClusterStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [startRead] = useState(() => latestOnly());
   const [actionMessage, setActionMessage] = useState<string | null>(null);
-  // #403: the dialog is cut to a few lines; why a deploy failed stays on the screen.
-  const [provisionError, setProvisionError] = useState<string | null>(null);
 
   const fetchStatus = useCallback(async () => {
     const isLatest = startRead();
@@ -59,7 +58,7 @@ export function useColima() {
   const provisionStack = useCallback(async (confirmed: OperationSummary) => {
     setLoading(true);
     setActionMessage(t('cluster.toast.provisioning'));
-    setProvisionError(null);
+    report?.(null);
     try {
       const res = await invoke<string>('provision_mlops_stack', {
         expectedTarget: {
@@ -68,6 +67,7 @@ export function useColima() {
           operation_id: confirmed.operation_id,
         },
       });
+      report?.(null);
       await message(res || t('cluster.toast.provisioned'), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
@@ -75,13 +75,14 @@ export function useColima() {
       if (isKubectlTimeout(err)) void fetchStatus();
       const cut = isKubectlTimeout(err);
       const text = cut ? errorText(err, t) : t('cluster.toast.provisionFailed', { error: String(err) });
-      setProvisionError(text);
+      // The dialog is cut to a few lines; the panel keeps all of it.
+      report?.(text);
       await message(text, { title: 'KubeMetal', kind: cut ? 'warning' : 'error' });
     } finally {
       setLoading(false);
       setActionMessage(null);
     }
-  }, [fetchStatus, t]);
+  }, [fetchStatus, report, t]);
 
   const startPortForward = useCallback(async () => {
     try {
@@ -118,7 +119,6 @@ export function useColima() {
     startCluster,
     stopCluster,
     provisionStack,
-    provisionError,
     startPortForward,
     stopPortForward,
     refresh: fetchStatus,

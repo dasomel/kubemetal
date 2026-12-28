@@ -235,6 +235,8 @@ pub(crate) fn shown_error(stderr: &str) -> String {
 const ERROR_CHARS: usize = 2000;
 const ERROR_HEAD_CHARS: usize = 1200;
 const ERROR_TAIL_CHARS: usize = 700;
+/// How far from a cut a line break is looked for, so that no line is shown half.
+const LINE_NEAR_CUT: usize = 300;
 
 /// A log line of client-go, as its retries print: `E1229 01:38:12.4 90157 memcache.go:381] …`.
 fn is_log_line(line: &str) -> bool {
@@ -271,9 +273,19 @@ pub(crate) fn full_error(stderr: &str) -> String {
     if chars <= ERROR_CHARS {
         return text;
     }
-    let head: String = text.chars().take(ERROR_HEAD_CHARS).collect();
-    let tail: String = text.chars().skip(chars - ERROR_TAIL_CHARS).collect();
-    let left_out = chars - ERROR_HEAD_CHARS - ERROR_TAIL_CHARS;
+    let mut head: String = text.chars().take(ERROR_HEAD_CHARS).collect();
+    if let Some(end) = head.rfind('\n') {
+        if head[end..].chars().count() <= LINE_NEAR_CUT {
+            head.truncate(end);
+        }
+    }
+    let mut tail: String = text.chars().skip(chars - ERROR_TAIL_CHARS).collect();
+    if let Some(end) = tail.find('\n') {
+        if tail[..end].chars().count() < LINE_NEAR_CUT {
+            tail.drain(..=end);
+        }
+    }
+    let left_out = chars - head.chars().count() - tail.chars().count();
     format!("{head}\n… [{left_out} characters left out] …\n{tail}")
 }
 

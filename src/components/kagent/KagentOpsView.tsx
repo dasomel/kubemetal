@@ -35,6 +35,13 @@ const SUB_TABS: { id: SubTab; labelKey: string; icon: React.ElementType }[] = [
   { id: 'e2e', labelKey: 'kagent.subtabE2e', icon: RefreshCw },
 ];
 
+const ACTION_TONES = {
+  info: 'bg-primary/10 border-primary/20 text-primary',
+  warning: 'bg-warning/10 border-warning/20 text-warning',
+  danger: 'bg-danger/10 border-danger/20 text-danger',
+} as const;
+type ActionTone = keyof typeof ACTION_TONES;
+
 export const KagentOpsView: React.FC = () => {
   const { status: cluster } = useColima();
   const { t } = useTranslation();
@@ -46,7 +53,8 @@ export const KagentOpsView: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
-  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  // #403: `warning` is an outcome that is not known, `danger` a failure.
+  const [actionMsg, setActionMsg] = useState<{ text: string; tone: ActionTone } | null>(null);
   const [installBusy, setInstallBusy] = useState<boolean>(false);
   const [uiBusy, setUiBusy] = useState<boolean>(false);
 
@@ -104,6 +112,7 @@ export const KagentOpsView: React.FC = () => {
       setInstallBusy(false);
       return;
     }
+    setActionMsg(null);
 
     try {
       // 설치 대상은 이 패널의 kubeconfig 선택기와 같은 축이다(D33 개정) — 진단이 narwhal을
@@ -122,7 +131,7 @@ export const KagentOpsView: React.FC = () => {
       const cut = isKubectlTimeout(e);
       const text = cut ? errorText(e, t) : t('kagent.install.failed', { error: String(e) });
       // The dialog is cut to a few lines; the panel keeps all of it.
-      setActionMsg(text);
+      setActionMsg({ text, tone: cut ? 'warning' : 'danger' });
       await message(text, { title: 'KubeMetal', kind: cut ? 'warning' : 'error' });
     } finally {
       setInstallBusy(false);
@@ -131,6 +140,8 @@ export const KagentOpsView: React.FC = () => {
   };
 
   useEffect(() => {
+    // What an action said was about the context that was selected.
+    setActionMsg(null);
     fetchContexts();
     if (selectedContext) void fetchDiagnostics(selectedContext);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -146,7 +157,7 @@ export const KagentOpsView: React.FC = () => {
         .finally(forwardsChanged);
       await openUrl(url);
     } catch (e) {
-      setActionMsg(String(e));
+      setActionMsg({ text: String(e), tone: 'danger' });
     } finally {
       setUiBusy(false);
     }
@@ -155,15 +166,14 @@ export const KagentOpsView: React.FC = () => {
   const handleToggleAgent = async (agentName: string) => {
     const enable = !activeAgents.has(agentName);
 
-    setActionMsg(t('kagent.actionRequesting', { agent: agentName }));
+    setActionMsg({ text: t('kagent.actionRequesting', { agent: agentName }), tone: 'info' });
     try {
-      setActionMsg(
-        await invoke<string>('toggle_kagent_agent', {
-          agentName,
-          enable,
-          context: selectedContext,
-        }),
-      );
+      const said = await invoke<string>('toggle_kagent_agent', {
+        agentName,
+        enable,
+        context: selectedContext,
+      });
+      setActionMsg({ text: said, tone: 'info' });
       // 파드 기동에는 시간이 걸리므로 즉시/3초/6초 후 실제 상태를 다시 읽는다.
       fetchDiagnostics(selectedContext);
       setTimeout(() => fetchDiagnostics(selectedContext), 3000);
@@ -171,10 +181,10 @@ export const KagentOpsView: React.FC = () => {
     } catch (e) {
       if (isKubectlTimeout(e)) {
         // #403: the outcome is unknown, so read what is there now.
-        setActionMsg(errorText(e, t));
+        setActionMsg({ text: errorText(e, t), tone: 'warning' });
         fetchDiagnostics(selectedContext);
       } else {
-        setActionMsg(t('kagent.actionFailed', { agent: agentName, error: String(e) }));
+        setActionMsg({ text: t('kagent.actionFailed', { agent: agentName, error: String(e) }), tone: 'danger' });
       }
     }
   };
@@ -253,8 +263,13 @@ export const KagentOpsView: React.FC = () => {
       </div>
 
       {actionMsg && (
-        <div className="px-3.5 py-2 rounded-xl bg-primary/10 border border-primary/20 text-primary text-caption whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto">
-          {actionMsg}
+        <div
+          role={actionMsg.tone === 'info' ? 'status' : 'alert'}
+          tabIndex={0}
+          aria-label={t('kagent.messageLabel')}
+          className={`px-3.5 py-2 rounded-xl border text-caption whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto ${ACTION_TONES[actionMsg.tone]}`}
+        >
+          {actionMsg.text}
         </div>
       )}
 

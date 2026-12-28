@@ -64,5 +64,7 @@ test('a failed write is shown whole: line breaks kept, long text scrolls', () =>
   ]) {
     assert.match(read(path), wraps, path);
   }
-  assert.match(read('components/services/ProvisionPanel.tsx'), /\{provisionError\}/);
+  for (const path of ['components/services/DeployTargetCard.tsx', 'components/kagent/KagentOpsView.tsx']) {
+    assert.match(read(path), /tabIndex=\{0\}[^>]*aria-label=|aria-label=[^>]*tabIndex=\{0\}/, path);
+  }
 });

@@ -386,4 +386,34 @@ mod bounded_tests {
         assert!(why.contains("characters left out"), "{why}");
         assert!(why.chars().count() <= 2000 + "kubectl apply failed: ".len());
     }
+
+    /// A cut falls at a line end when one is near: no object's line is shown half.
+    #[tokio::test]
+    async fn a_cut_apply_error_shows_whole_lines() {
+        let lines: Vec<String> = (0..60)
+            .map(|n| {
+                format!(
+                    "Error from server (Forbidden): object {n:02} {}",
+                    "x".repeat(60)
+                )
+            })
+            .collect();
+        let stand = StandIn::new(&fails_saying(&lines.join("\n")));
+        let why = apply_stack(&stand.kubectl(), HANG_LIMIT, "c", "ns", b"x")
+            .await
+            .unwrap_err();
+        let shown = why.strip_prefix("kubectl apply failed: ").unwrap();
+        let (notes, whole): (Vec<&str>, Vec<&str>) = shown
+            .lines()
+            .partition(|line| line.contains("characters left out"));
+        assert_eq!(notes.len(), 1, "{shown}");
+        assert!(
+            whole.iter().all(|line| lines.iter().any(|l| l == line)),
+            "{shown}"
+        );
+        assert_eq!(
+            (whole[0], *whole.last().unwrap()),
+            (&*lines[0], &*lines[59])
+        );
+    }
 }

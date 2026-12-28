@@ -16,16 +16,19 @@ import { openEndpoint } from '../../lib/openEndpoint';
 import { ForwardNotice } from '../common/ForwardNotice';
 import type { OperationSummary } from '../../types/ipc';
 
-export const ProvisionPanel: React.FC = () => {
+export const ProvisionPanel: React.FC<{
+  /** Why the last deploy failed (`useProvisionError`, held by `App`). */
+  deployError?: string | null;
+  onDeployError?: (error: string | null) => void;
+}> = ({ deployError, onDeployError }) => {
   const {
     status,
     loading,
     provisionStack,
-    provisionError,
     startPortForward,
     stopPortForward,
     refresh,
-  } = useColima();
+  } = useColima(onDeployError);
   const { t } = useTranslation();
   const [confirmingProvision, setConfirmingProvision] = React.useState(false);
 
@@ -225,9 +228,9 @@ export const ProvisionPanel: React.FC = () => {
         <p className="text-caption text-warning mb-4 break-words">{errorText(stackError ?? prefectError, t)}</p>
       )}
 
-      {provisionError && (
-        <div role="alert" className="p-3 rounded-lg bg-danger/10 text-caption text-danger mb-4 whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto">
-          {provisionError}
+      {deployError && (
+        <div role="alert" tabIndex={0} aria-label={t('provision.deployErrorLabel')} className="p-3 rounded-lg bg-danger/10 text-caption text-danger mb-4 whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto">
+          {deployError}
         </div>
       )}
 

@@ -18,6 +18,7 @@ import { AccessConsole } from './components/access/AccessConsole';
 import { KagentOpsView } from './components/kagent/KagentOpsView';
 import { AirgapManagerView } from './components/airgap/AirgapManagerView';
 import { useColima } from './hooks/useColima';
+import { useProvisionError } from './hooks/useProvisionError';
 import { useMlx } from './hooks/useMlx';
 import { useServiceAccess } from './hooks/useServiceAccess';
 import { useExternalTarget } from './hooks/useDeployTarget';
@@ -40,6 +41,7 @@ export const App: React.FC = () => {
   // 각 카드가 이미 자체적으로 같은 훅을 구독하므로 새 폴링 루프를 추가하지 않고
   // 훅이 내부에서 도는 주기를 그대로 따른다.
   const { status } = useColima();
+  const deploy = useProvisionError();
   const { mlxStatus } = useMlx();
   const access = useServiceAccess();
   const kagentSnapshot = useKagentDiagnosticsSnapshot();
@@ -242,7 +244,7 @@ export const App: React.FC = () => {
                       locked={forwards.length === 0 && !forwardsFailed}
                       caption={t('dashboard.lockedBootstrap')}
                     >
-                      <ProvisionPanel />
+                      <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
                     </LockedPreview>
                   </>
                 )}
@@ -253,7 +255,7 @@ export const App: React.FC = () => {
                       <ClusterControl compact />
                       <MetricsPanel compact />
                     </div>
-                    <ProvisionPanel />
+                    <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
                   </>
                 )}
 
@@ -270,7 +272,7 @@ export const App: React.FC = () => {
                       <ClusterControl compact />
                       <MetricsPanel compact />
                     </div>
-                    <ProvisionPanel />
+                    <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
                   </>
                 )}
               </>

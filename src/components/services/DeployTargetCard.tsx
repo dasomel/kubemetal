@@ -201,7 +201,7 @@ export const DeployTargetCard: React.FC = () => {
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <div>
                   <div>{t('deployTarget.bridgeUnverified')}</div>
-                  <div className="text-inkMuted mt-0.5 whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto">
+                  <div role="region" tabIndex={0} aria-label={t('deployTarget.bridgeDetailLabel')} className="text-inkMuted mt-0.5 whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto">
                     {t(`deployTarget.bridgeReason.${bridge.reason_code}`)}
                     {bridge.detail ? ` — ${errorText(bridge.detail, t)}` : ''}
                   </div>
