@@ -741,7 +741,7 @@ pub async fn upload_model_to_storage(
 /// further request: if the forward now leads elsewhere, the operation stops.
 async fn still_at<F: Future<Output = Result<Reading, String>>>(
     read: &impl Fn() -> F,
-    service: &str,
+    service: &'static str,
     first: &Endpoint,
     sent: usize,
 ) -> Result<(), String> {
@@ -807,7 +807,8 @@ async fn upload_dir<F: Future<Output = Result<Reading, String>>>(
             s3.url,
             rel_to_url_path(&safe_rel_path)
         );
-        still_at(&read, "seaweedfs-s3", &s3, sent).await?;
+        // The bucket request was accepted, and so were the files before this one.
+        still_at(&read, "seaweedfs-s3", &s3, sent + 1).await?;
         let out = external_command("curl")?
             .args(UPLOAD_CURL_ARGS)
             .arg(&abs)

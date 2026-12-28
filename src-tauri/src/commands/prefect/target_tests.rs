@@ -70,12 +70,15 @@ async fn an_evaluation_is_created_only_for_the_saved_target() {
 async fn another_clusters_runs_and_results_are_not_read() {
     let stub = Stub::start();
     let other = both(("other_target", stub.port), ("other_target", stub.port));
-    assert!(fetch_recent_flow_runs(&other).await.is_empty());
-    assert!(eval_results_at(&other).await.unwrap().is_empty());
+    // Refused, not empty: "none" would read as an answer.
+    let runs = fetch_recent_flow_runs(&other).await.map(|r| r.len());
+    assert_refused(&runs.unwrap_err(), "other_target");
+    let results = eval_results_at(&other).await.map(|r| r.len());
+    assert_refused(&results.unwrap_err(), "other_target");
     assert_eq!(stub.requests(), Vec::<String>::new());
 
     let saved = both(("saved", stub.port), ("saved", stub.port));
-    fetch_recent_flow_runs(&saved).await;
+    fetch_recent_flow_runs(&saved).await.unwrap();
     eval_results_at(&saved).await.unwrap();
     assert_eq!(stub.requests().len(), 2);
 }

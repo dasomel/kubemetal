@@ -51,6 +51,8 @@ pub struct PrefectStatus {
     pub runner_running: bool,
     pub runner_pid: Option<u32>,
     pub recent_runs: Vec<FlowRunInfo>,
+    /// Why the runs were not read (D70), so that "no runs" is not shown in their place.
+    pub recent_runs_refusal: Option<String>,
 }
 
 /// Phase 4b — `docs/05-mlops-research.md` Q2, D20. MLflow REST `runs/search`
@@ -182,19 +184,18 @@ async fn check_eval_env_installed() -> bool {
 
 /// `POST /flow_runs/filter`(실기기 실측, 2026-07-23 prefect 3.7.8)로 최근 실행 5건을
 /// 최신순으로 조회한다. 포워딩 미활성 등 어떤 이유로든 실패하면 빈 배열을 반환한다.
-async fn fetch_recent_flow_runs(reading: &Reading) -> Vec<FlowRunInfo> {
-    let Ok(prefect) = reading.endpoint("prefect") else {
-        return Vec::new();
-    };
+async fn fetch_recent_flow_runs(reading: &Reading) -> Result<Vec<FlowRunInfo>, String> {
+    let prefect = reading.endpoint("prefect")?;
     let body = serde_json::json!({ "limit": 5, "sort": "START_TIME_DESC" });
     let url = format!("{}/api/flow_runs/filter", prefect.url);
     let Some(value) = curl_post_json(&url, &body).await else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(arr) = value.as_array() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    arr.iter()
+    let runs = arr
+        .iter()
         .filter_map(|r| {
             Some(FlowRunInfo {
                 id: r.get("id")?.as_str()?.to_string(),
@@ -215,7 +216,8 @@ async fn fetch_recent_flow_runs(reading: &Reading) -> Vec<FlowRunInfo> {
                     .to_string(),
             })
         })
-        .collect()
+        .collect();
+    Ok(runs)
 }
 
 #[tauri::command]
@@ -231,9 +233,16 @@ pub async fn get_prefect_status(
 
     let runner_pid = *state.runner_pid.lock().map_err(|e| e.to_string())?;
     // Another cluster's runs are not listed as the saved target's (D70).
-    let recent_runs = match Reading::take(&app).await {
-        Ok(reading) if server_ready => fetch_recent_flow_runs(&reading).await,
-        _ => Vec::new(),
+    let runs = match server_ready {
+        true => match Reading::take(&app).await {
+            Ok(reading) => fetch_recent_flow_runs(&reading).await,
+            Err(e) => Err(e),
+        },
+        false => Ok(Vec::new()),
+    };
+    let (recent_runs, recent_runs_refusal) = match runs {
+        Ok(runs) => (runs, None),
+        Err(e) => (Vec::new(), Some(e)),
     };
 
     Ok(PrefectStatus {
@@ -243,6 +252,7 @@ pub async fn get_prefect_status(
         runner_running: runner_pid.is_some(),
         runner_pid,
         recent_runs,
+        recent_runs_refusal,
     })
 }
 
@@ -706,11 +716,9 @@ pub async fn get_eval_results(app: tauri::AppHandle) -> Result<Vec<EvalMetric>, 
     eval_results_at(&Reading::take(&app).await?).await
 }
 
-/// Empty, like an unreachable server, unless MLflow is the saved target's (D70).
+/// Refused unless MLflow is the saved target's (D70): an empty list would read as "none".
 async fn eval_results_at(reading: &Reading) -> Result<Vec<EvalMetric>, String> {
-    let Ok(mlflow) = reading.endpoint("mlflow") else {
-        return Ok(Vec::new());
-    };
+    let mlflow = reading.endpoint("mlflow")?;
     let Some(exp) = curl_get_json(&format!(
         "{}/api/2.0/mlflow/experiments/get-by-name?experiment_name=kubemetal-eval",
         mlflow.url

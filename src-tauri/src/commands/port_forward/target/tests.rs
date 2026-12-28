@@ -74,6 +74,12 @@ pub(crate) fn reading(forwards: &[(&str, &str, u16)]) -> Reading {
                 port: *port,
                 target: (*state == "other_target").then(|| "old".into()),
                 tracked: true,
+                // `other_target` leads to `old/ns`, anything else to the saved target.
+                to: match *state {
+                    "saved" => Some(("saved".into(), "ns".into())),
+                    "other_target" => Some(("old".into(), "ns".into())),
+                    _ => None,
+                },
             })
             .collect(),
     }
@@ -183,6 +189,10 @@ async fn an_upload_is_reported_by_where_it_went() {
     }
 }
 
+fn body(error: &str) -> serde_json::Value {
+    serde_json::from_str(error.strip_prefix("forward_refused:").expect(error)).unwrap()
+}
+
 #[tokio::test]
 async fn training_is_refused_only_when_another_cluster_could_receive_the_run() {
     let listener = Stub::start();
@@ -191,30 +201,82 @@ async fn training_is_refused_only_when_another_cluster_could_receive_the_run() {
         socket.local_addr().unwrap().port()
     };
     let url = |port: u16| format!("http://127.0.0.1:{port}");
+    let with = |state: &str, port: u16| Ok(reading(&[("mlflow", state, port)]));
 
-    // A forward decides, whatever listens on the default port.
-    let saved = Ok(reading(&[("mlflow", "saved", 5007)]));
-    assert_eq!(
-        mlflow_for_training(saved, listener.port).await,
-        Ok(url(5007))
-    );
+    // A forward to the saved target is used, whatever listens on the default port.
+    let found = mlflow_for_training(with("saved", 5007), listener.port).await;
+    assert_eq!(found, Ok(url(5007)));
     for state in ["other_target", "unknown"] {
-        let elsewhere = Ok(reading(&[("mlflow", state, 5007)]));
-        let error = mlflow_for_training(elsewhere, free).await.unwrap_err();
-        assert_refused(&error, state);
+        // On the port training would use: refused.
+        let error = mlflow_for_training(with(state, free), free).await;
+        assert_refused(&error.unwrap_err(), state);
+        // Somewhere else (another project's forward): training has nothing to do with it.
+        assert_eq!(
+            mlflow_for_training(with(state, 15000), free).await,
+            Ok(url(free))
+        );
+        // Only one forward per service is reported: a second one on the training port is
+        // still a listener there.
+        let error = mlflow_for_training(with(state, 15000), listener.port).await;
+        assert_refused(&error.unwrap_err(), "port_taken");
     }
-    // No forward: as before with a silent port, unknown with a listener.
+    // No forward: as before with a silent port, refused with a listener.
     let none = Ok(reading(&[]));
     assert_eq!(mlflow_for_training(none, free).await, Ok(url(free)));
     let none = Ok(reading(&[]));
     let error = mlflow_for_training(none, listener.port).await.unwrap_err();
-    assert_refused(&error, "unknown");
+    assert_refused(&error, "port_taken");
+    assert_eq!(body(&error)["port"], listener.port);
     // A target that cannot be read is no forward.
     let unread = Err("unreadable".to_string());
     assert_eq!(mlflow_for_training(unread, free).await, Ok(url(free)));
     let unread = Err("unreadable".to_string());
     assert!(mlflow_for_training(unread, listener.port).await.is_err());
     assert!(listener.requests().is_empty());
+}
+
+/// Only the saved target changed during the upload: the forward kept leading where it did.
+#[tokio::test]
+async fn a_saved_target_changed_during_an_upload_is_not_a_moved_forward() {
+    for (forward_after, expected) in [
+        ("same", "target_changed_during_upload"),
+        ("elsewhere", "moved_during_upload"),
+        ("other port", "moved_during_upload"),
+    ] {
+        let reads = AtomicUsize::new(0);
+        let read = || {
+            let first = reads.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    return Ok(reading(&[("seaweedfs-s3", "saved", 8399)]));
+                }
+                // The saved target is now `new/ns`.
+                let mut now = reading(&[("seaweedfs-s3", "other_target", 8399)]);
+                now.context = "new".into();
+                let forward = &mut now.forwards[0];
+                forward.target = Some("saved".into());
+                forward.to = Some(("saved".into(), "ns".into()));
+                match forward_after {
+                    "elsewhere" => forward.to = Some(("third".into(), "ns".into())),
+                    "other port" => forward.port = 8400,
+                    _ => {}
+                }
+                Ok(now)
+            }
+        };
+        let done = s3_upload(
+            read,
+            |_, _| async { Vec::new() },
+            |_| async { Ok("done".into()) },
+        );
+        let error = done.await.unwrap_err();
+        let body = body(&error);
+        assert_eq!(body["state"], expected, "{forward_after}");
+        if forward_after == "same" {
+            assert_eq!(body["target"], "saved/ns");
+            assert_eq!(body["saved"], "new/ns");
+        }
+    }
 }
 
 /// The guard is that these files get an address only from a reading (`endpoint`): a default
@@ -229,5 +291,20 @@ fn cluster_writers_take_no_address_from_the_port_registry() {
         ("rag.rs", include_str!("../../rag.rs")),
     ] {
         assert!(!source.contains("local_url("), "{name}");
+        // The MLflow port alone says nothing either: only the training check takes it.
+        let code: String = source.split_whitespace().collect();
+        assert_eq!(
+            code.matches(r#"port_for("mlflow")"#).count(),
+            code.matches(
+                r#"mlflow_for_training(Reading::take(&app).await,ports::port_for("mlflow"))"#
+            )
+            .count(),
+            "{name}"
+        );
+        assert_eq!(
+            code.contains("mlflow_for_training(Reading::take(&app).await,"),
+            name == "mlx.rs",
+            "{name}"
+        );
     }
 }

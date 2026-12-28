@@ -104,8 +104,21 @@ async fn a_forward_that_moves_mid_operation_stops_it() {
         let body = error.strip_prefix("forward_refused:").expect(&error);
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
         assert_eq!(body["state"], expected);
-        assert_eq!(body["sent"], 1);
+        // The bucket and the first file.
+        assert_eq!(body["sent"], 2);
         assert_eq!(stub.requests().len(), 2, "bucket and the first file only");
+
+        // Refused right after the bucket: that request was accepted.
+        let bucket_only = Stub::start();
+        let reads = AtomicUsize::new(0);
+        let read = || {
+            let moved = reads.fetch_add(1, Ordering::SeqCst) >= 1;
+            moving("seaweedfs-s3", bucket_only.port, after, moved)
+        };
+        let error = upload_dir(&dir.0, "org/model", read).await.unwrap_err();
+        let body = error.strip_prefix("forward_refused:").expect(&error);
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["sent"], 1);
 
         let stub = Stub::start();
         let reads = AtomicUsize::new(0);

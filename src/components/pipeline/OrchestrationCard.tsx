@@ -3,6 +3,7 @@ import { Workflow, Loader2, Play, Square, Cpu, ArrowUpRight, Rocket, FlaskConica
 import { usePrefect } from '../../hooks/usePrefect';
 import { useForwards } from '../../hooks/useForwards';
 import { savedForwardUrl } from '../../lib/forwards';
+import { errorText } from '../../lib/forwardRefusal';
 import { useMlx } from '../../hooks/useMlx';
 import { useTranslation } from '../../i18n/i18nContext';
 import { openEndpoint } from '../../lib/openEndpoint';
@@ -197,7 +198,11 @@ export const OrchestrationCard: React.FC = () => {
           {/* ④ 최근 flow run */}
           <div>
             <h3 className="text-label uppercase text-inkFaint mb-2">{t('orch.recentRuns')}</h3>
-            {status && status.recent_runs.length > 0 ? (
+            {status?.recent_runs_refusal ? (
+              <div className="py-4 text-center text-warning text-caption">
+                {errorText(status.recent_runs_refusal, t)}
+              </div>
+            ) : status && status.recent_runs.length > 0 ? (
               <div className="space-y-1.5">
                 {status.recent_runs.slice(0, 5).map((run) => (
                   <FlowRunRow key={run.id} run={run} />

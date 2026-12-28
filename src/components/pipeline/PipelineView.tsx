@@ -93,7 +93,7 @@ export const PipelineView: React.FC = () => {
   const { localModels, downloads } = useModelHub();
   const { mlxStatus } = useMlx();
   const registered = useRegisteredModels();
-  const { evalResults } = usePrefect(false);
+  const { evalResults, evalError } = usePrefect(false);
   const { t } = useTranslation();
 
   useEffect(() => {
@@ -305,7 +305,16 @@ export const PipelineView: React.FC = () => {
 
   // ⑥ 평가
   const evalStage: StageInfo =
-    evalResults.length > 0
+    evalError && isRefusal(evalError)
+      ? {
+          key: 'eval',
+          icon: FlaskConical,
+          title: t('pipeline.evalTitle'),
+          dot: 'danger',
+          statusText: t('pipeline.evalUnavailable'),
+          hint: errorText(evalError, t),
+        }
+      : evalResults.length > 0
       ? {
           key: 'eval',
           icon: FlaskConical,

@@ -466,6 +466,7 @@ export interface PrefectStatus {
   runner_running: boolean;
   runner_pid: number | null;
   recent_runs: FlowRunInfo[];
+  recent_runs_refusal: string | null;
 }
 
 export interface EvalMetric {

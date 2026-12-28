@@ -8,11 +8,17 @@ export function errorText(error: unknown, t: Translate): string {
   const raw = String(error);
   if (!raw.startsWith(PREFIX)) return raw;
   try {
-    const { state, service, target, saved, sent, push_error } = JSON.parse(raw.slice(PREFIX.length));
-    const parts = [t(`forward.refused.${state}`, { service, target: target ?? '', saved })];
+    const { state, service, target, saved, sent, push_error, port } =
+      JSON.parse(raw.slice(PREFIX.length));
+    const upload = String(state).endsWith('_upload');
+    const parts = [
+      t(`forward.refused.${state}`, { service, target: target ?? '', saved, port: port ?? '' }),
+    ];
+    // "Nothing was done" only when nothing was accepted; an upload state has sent data.
+    if (!upload) parts.unshift(t(sent ? 'forward.refused.stopped' : 'forward.refused.nothingDone'));
     if (sent) parts.push(t('forward.refused.partial', { sent }));
-    // Both upload states also say how the upload itself ended.
-    if (String(state).endsWith('_upload')) {
+    // The upload states also say how the upload itself ended.
+    if (upload) {
       parts.push(push_error
         ? t('forward.refused.uploadFailed', { error: push_error })
         : t('forward.refused.uploadReportedDone'));

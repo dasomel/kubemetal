@@ -26,14 +26,15 @@ pub(crate) struct Endpoint {
     pub namespace: String,
 }
 
-/// Why nothing was sent. The frontend translates it (D31): `state` is the stable code.
+/// Why an operation was refused or stopped. The frontend translates it (D31): `state` is the stable code.
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct Refusal {
-    /// "other_target" | "unknown" | "none" | "moved" | "moved_during_upload" |
-    /// "unconfirmed_after_upload" | "runner_stale"
+    /// "other_target" | "unknown" | "none" | "port_taken" | "moved" | "runner_stale" |
+    /// "moved_during_upload" | "target_changed_during_upload" | "unconfirmed_after_upload"
     pub state: &'static str,
-    pub service: String,
-    /// Where the forward leads, for `other_target`.
+    pub service: &'static str,
+    /// Where the forward leads for `other_target`; for `target_changed_during_upload`, the
+    /// target that was saved when the upload started.
     pub target: Option<String>,
     /// `context/namespace` of the saved target.
     pub saved: String,
@@ -41,6 +42,8 @@ pub(crate) struct Refusal {
     pub sent: usize,
     /// For the `..._upload` states: the error of the upload, `None` when it reported success.
     pub push_error: Option<String>,
+    /// For `port_taken`: the port something else listens on.
+    pub port: Option<u16>,
 }
 
 impl From<Refusal> for String {
@@ -61,19 +64,20 @@ impl Reading {
         })
     }
 
-    pub(crate) fn refusal(&self, state: &'static str, service: &str) -> Refusal {
+    pub(crate) fn refusal(&self, state: &'static str, service: &'static str) -> Refusal {
         Refusal {
             state,
-            service: service.into(),
+            service,
             target: None,
             saved: format!("{}/{}", self.context, self.namespace),
             sent: 0,
             push_error: None,
+            port: None,
         }
     }
 
     /// The address of `service`, only when its forward is verified as the saved target's.
-    pub(crate) fn endpoint(&self, service: &str) -> Result<Endpoint, Refusal> {
+    pub(crate) fn endpoint(&self, service: &'static str) -> Result<Endpoint, Refusal> {
         let Some(forward) = self.forwards.iter().find(|f| f.service == service) else {
             return Err(self.refusal("none", service));
         };
@@ -90,6 +94,17 @@ impl Reading {
             _ => Err(self.refusal("unknown", service)),
         }
     }
+}
+
+/// Whether the forward used for `first` still leads there, though another target is saved now.
+fn still_leads_to(now: &Reading, service: &str, first: &Endpoint) -> bool {
+    let to = (first.context.clone(), first.namespace.clone());
+    now.forwards.iter().any(|f| {
+        f.service == service
+            && f.state == "other_target"
+            && local(f.port) == first.url
+            && f.to.as_ref() == Some(&to)
+    })
 }
 
 fn local(port: u16) -> String {
@@ -146,41 +161,53 @@ where
     let reading = read().await?;
     let first = reading.endpoint("seaweedfs-s3")?;
     let pushed = push(s3_remote(&reading, fetch).await?).await;
-    let state = match read().await {
+    let now = read().await;
+    let refusal = match &now {
         Ok(now) if now.endpoint("seaweedfs-s3").ok().as_ref() == Some(&first) => return pushed,
-        Ok(_) => "moved_during_upload",
-        Err(_) => "unconfirmed_after_upload",
+        Ok(now) if still_leads_to(now, "seaweedfs-s3", &first) => Refusal {
+            target: Some(format!("{}/{}", first.context, first.namespace)),
+            ..now.refusal("target_changed_during_upload", "seaweedfs-s3")
+        },
+        // `saved` is the target the upload was started for.
+        Ok(_) => reading.refusal("moved_during_upload", "seaweedfs-s3"),
+        Err(_) => reading.refusal("unconfirmed_after_upload", "seaweedfs-s3"),
     };
-    // `saved` is the target the upload was started for.
     Err(Refusal {
         push_error: pushed.err(),
-        ..reading.refusal(state, "seaweedfs-s3")
+        ..refusal
     }
     .into())
 }
 
 /// Where training logs to. Training works without MLflow, so it is refused only when something
-/// would receive the run and is not the saved target's: a forward leading elsewhere, or a
-/// listener on `unforwarded_port` that no forward accounts for.
+/// would receive the run and is not the saved target's. `training_port` is the one used without
+/// a forward to the saved target: a forward elsewhere on another port is none of its business,
+/// and anything listening on it is refused, including a forward the one-per-service report
+/// does not show.
 pub(crate) async fn mlflow_for_training(
     reading: Result<Reading, String>,
-    unforwarded_port: u16,
+    training_port: u16,
 ) -> Result<String, String> {
     // A target that could not be read shows no forward; the listener check still applies.
     if let Ok(reading) = &reading {
-        if reading.forwards.iter().any(|f| f.service == "mlflow") {
+        let mlflow = reading.forwards.iter().find(|f| f.service == "mlflow");
+        if mlflow.is_some_and(|f| f.state == "saved" || f.port == training_port) {
             return Ok(reading.endpoint("mlflow")?.url);
         }
     }
-    let connect = tokio::net::TcpStream::connect(("127.0.0.1", unforwarded_port));
+    let connect = tokio::net::TcpStream::connect(("127.0.0.1", training_port));
     // Only a refused or failed connect shows that nothing would receive the run.
     if matches!(
         tokio::time::timeout(CONNECT_LIMIT, connect).await,
         Ok(Err(_))
     ) {
-        return Ok(local(unforwarded_port));
+        return Ok(local(training_port));
     }
-    Err(reading?.refusal("unknown", "mlflow").into())
+    Err(Refusal {
+        port: Some(training_port),
+        ..reading?.refusal("port_taken", "mlflow")
+    }
+    .into())
 }
 
 #[cfg(test)]

@@ -14,7 +14,8 @@ import type {
   IngestStatusResponse,
   ForwardStatus,
 } from '../types/ipc';
-import { errorText, isRefusal } from '../lib/forwardRefusal';
+import { errorText } from '../lib/forwardRefusal';
+import { nodeToOpen } from '../lib/ingestNodes';
 import { savedForwardUrl } from '../lib/forwards';
 
 const defaultConfig: DataIngestConfig = {
@@ -219,8 +220,8 @@ export function useDataIngest() {
       });
 
       currentNodes = applyBackendNodes(currentNodes, result.dag_nodes, t);
-      const refused = result.dag_nodes.find((node) => isRefusal(node.details));
-      if (refused) setActiveNodeId(BACKEND_NODE_ID_MAP[refused.node_id]);
+      const attention = nodeToOpen(result.dag_nodes);
+      if (attention) setActiveNodeId(BACKEND_NODE_ID_MAP[attention]);
       const overallStatus: DagNodeStatus = result.status === 'ok' ? 'success' : 'error';
       updateRun(overallStatus, undefined, currentNodes, new Date().toISOString());
 

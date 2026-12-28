@@ -319,6 +319,7 @@ mod tests {
             port: 8334,
             target: None,
             tracked: false,
+            to: None,
         };
         let shown = |state: Option<&str>, answers| {
             let forward = state.map(forward);

@@ -24,8 +24,10 @@ const stubs = {
     export const forwardsChanged = () => { globalThis.changed += 1; };`,
   useServiceAccess: `export const useServiceAccess = () => ({ services: globalThis.services,
     loaded: true, loading: false, error: null, refresh: async () => {} });`,
-  usePrefect: `export const usePrefect = () => ({ status: { server_ready: true, recent_runs: [] },
-    evalResults: [{ task: 't', metric: 'm', value: 1 }] });`,
+  usePrefect: `export const usePrefect = () => ({ status: { server_ready: true, recent_runs: [],
+    recent_runs_refusal: globalThis.refused },
+    evalResults: globalThis.refused ? [] : [{ task: 't', metric: 'm', value: 1 }],
+    evalError: globalThis.refused });`,
   useHostPorts: `export const useHostPorts = () => ({ ports: { mlflow: 5001, prefect: 4200,
     'kagent-ui': 8090 }, urlFor: (k) => 'http://' + k, refresh: async () => {} });`,
   useModelHub: `export const useModelHub = () => ({ localModels: [], downloads: [] });`,
@@ -134,7 +136,7 @@ const service = (name, health, url = 'http://x') =>
 
 function set(language, changed = {}) {
   Object.assign(globalThis, { language, clusterRunning: true, forwards: [], services: [],
-    changed: 0, saved: [], effects: [], calls: [] }, changed);
+    changed: 0, saved: [], effects: [], calls: [], refused: null }, changed);
 }
 function render(Component, language, changed) {
   set(language, changed);
@@ -274,4 +276,20 @@ test('the hooks read again when a target is saved or the forwards change', async
   globalThis.calls.length = 0;
   hooks.forwardsChanged();
   assert.deepEqual(globalThis.calls, ['get_forwards']);
+});
+
+// D70: under a refusal "none" would read as an answer.
+test('refused runs and evaluation history are shown as unavailable, not as none', () => {
+  const refused = 'forward_refused:' + JSON.stringify({ state: 'none', service: 'mlflow',
+    saved: 'c/ns', target: null, sent: 0 });
+  for (const language of ['ko', 'en']) {
+    const reason = escape(word(language, 'forward.refused.none', { service: 'mlflow', saved: 'c/ns' }));
+    const pipeline = render(PipelineView, language, { refused });
+    assert.ok(pipeline.includes(escape(word(language, 'pipeline.evalUnavailable'))), pipeline);
+    assert.ok(pipeline.includes(reason), pipeline);
+    assert.equal(count(pipeline, word(language, 'pipeline.evalNoHistory')), 0);
+    const card = render(OrchestrationCard, language, { refused });
+    assert.ok(card.includes(reason), card);
+    assert.equal(count(card, word(language, 'orch.noRecentRuns')), 0);
+  }
 });
