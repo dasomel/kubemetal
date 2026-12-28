@@ -324,11 +324,6 @@ pub(crate) fn is_timeout(error: &str) -> bool {
     error.starts_with(TIMEOUT_PREFIX)
 }
 
-/// Whether a cut run's code is anywhere in `text`, which then is not a sentence to show.
-pub(crate) fn holds_timeout(text: &str) -> bool {
-    text.contains(TIMEOUT_PREFIX)
-}
-
 /// The error a screen gets for a run that was cut, as a stable code the frontend translates
 /// (D31). `target` is what was asked, `check` the command that shows how things are now. After
 /// a write the outcome is unknown; `reported` is what kubectl had printed until then.

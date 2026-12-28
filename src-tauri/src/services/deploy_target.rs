@@ -5,7 +5,6 @@
 //! 있었다(`--context colima` 6곳, ns=default, ExternalName=host.lima.internal).
 //! 외부 클러스터에 배포하려면 이 값들이 대상마다 달라져야 한다.
 
-use crate::services::bounded::holds_timeout;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
@@ -170,26 +169,18 @@ impl DeployTarget {
                 args.push("--bridge-host".into());
                 args.push(host.clone());
             }
+            // The card shows the stored detail; the screen translates the code (D31).
             BridgeState::Unverified {
                 candidates,
                 reason_code,
-                detail,
+                ..
             } => {
-                return Err(format!(
-                    "Deploy refused: host bridge address is not verified (reason: {reason_code}\
-                     {}, candidates: {}). Run host bridge detection first.",
-                    detail
-                        .as_deref()
-                        // A cut run's code is for the card, which translates it (#403).
-                        .filter(|d| !holds_timeout(d))
-                        .map(|d| format!(" — {d}"))
-                        .unwrap_or_default(),
-                    if candidates.is_empty() {
-                        "none".to_string()
-                    } else {
-                        candidates.join(", ")
-                    }
-                ));
+                let body = serde_json::json!({
+                    "message": "Deploy refused: host bridge address is not verified",
+                    "reason_code": reason_code,
+                    "candidates": candidates,
+                });
+                return Err(format!("bridge_unverified:{body}"));
             }
         }
 
@@ -597,5 +588,15 @@ en0: flags=8863<UP,BROADCAST>
             why.contains("probe_timeout") && why.contains("10.0.0.1"),
             "{why}"
         );
+    }
+
+    /// #413: the refusal reaches the screen, so it carries the reason as a code to translate
+    /// (D31), not inside a sentence.
+    #[test]
+    fn an_unverified_bridge_refusal_is_a_code_to_translate() {
+        let why = DeployTarget::for_context("ext").render_args().unwrap_err();
+        let body = why.strip_prefix("bridge_unverified:").expect(&why);
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["reason_code"], "not_probed");
     }
 }

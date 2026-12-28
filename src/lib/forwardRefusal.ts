@@ -4,6 +4,7 @@ const PREFIX = 'forward_refused:';
 const SECRET_PREFIX = 'secret_unread:';
 const TIMEOUT_PREFIX = 'kubectl_timeout:';
 const TARGET_PREFIX = 'invalid_target:';
+const BRIDGE_PREFIX = 'bridge_unverified:';
 
 /** #400: why the S3 credential Secret was not read, and for a backup that nothing was sent. */
 function secretText(body: string, t: Translate): string {
@@ -30,8 +31,16 @@ export function errorText(error: unknown, t: Translate): string {
   const secret = raw.startsWith(SECRET_PREFIX);
   const timeout = raw.startsWith(TIMEOUT_PREFIX);
   const invalid = raw.startsWith(TARGET_PREFIX);
-  if (!secret && !timeout && !invalid && !raw.startsWith(PREFIX)) return raw;
+  const bridge = raw.startsWith(BRIDGE_PREFIX);
+  if (!secret && !timeout && !invalid && !bridge && !raw.startsWith(PREFIX)) return raw;
   try {
+    // #413: provisioning refused because no bridge address is verified.
+    if (bridge) {
+      const { reason_code } = JSON.parse(raw.slice(BRIDGE_PREFIX.length));
+      return t('deployTarget.blockerBridgeUnverified', {
+        reason: t(`deployTarget.bridgeReason.${reason_code}`),
+      });
+    }
     // #413: a context or namespace refused before any kubectl ran.
     if (invalid) {
       const { field, value } = JSON.parse(raw.slice(TARGET_PREFIX.length));

@@ -108,3 +108,16 @@ test('a refused context or namespace is a sentence, not a code', () => {
     }
   }
 });
+
+test('a refused provisioning shows the reason, not its code', () => {
+  for (const language of ['ko', 'en']) {
+    const t = (key, params = {}) =>
+      Object.entries(params).reduce(
+        (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
+        translations[language][key] ?? assert.fail(`${language} ${key}`),
+      );
+    const text = errorText('bridge_unverified:{"reason_code":"namespace_missing","candidates":[]}', t);
+    assert.ok(!text.includes('bridge_unverified') && !text.includes('namespace_missing'), text);
+    assert.ok(text.includes(translations[language]['deployTarget.bridgeReason.namespace_missing']), text);
+  }
+});
