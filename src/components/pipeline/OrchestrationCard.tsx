@@ -58,6 +58,7 @@ export const OrchestrationCard: React.FC = () => {
   const prefectUrl = savedForwardUrl(forwards, 'prefect');
   const {
     status,
+    failed,
     installing,
     setupEnv,
     startingRunner,
@@ -81,6 +82,12 @@ export const OrchestrationCard: React.FC = () => {
 
   const serverReady = status?.server_ready ?? false;
   const serverError = status?.server_probe_error ?? null;
+  // #412: before the first answer nothing is waiting, missing or to be deployed.
+  const serverText = serverError || failed
+    ? t('orch.serverUnknown')
+    : !status
+      ? t('cluster.checking')
+      : serverReady ? t('orch.ready') : t('orch.waiting');
   const servingPort = mlxStatus?.serving?.port;
 
   // 서빙 활성 포트가 바뀌면 평가 폼의 포트를 자동으로 맞춘다(수동 입력은 계속 허용).
@@ -137,12 +144,12 @@ export const OrchestrationCard: React.FC = () => {
       {/* ① 서버 상태 */}
       <div className="flex items-center gap-1.5 text-caption text-inkMuted mb-1.5">
         <span className={`w-2 h-2 rounded-full shrink-0 ${serverReady ? 'bg-success' : 'bg-inkFaint'}`} />
-        <span>{t('orch.prefectServer')} {serverError ? t('orch.serverUnknown') : serverReady ? t('orch.ready') : t('orch.waiting')}</span>
+        <span>{t('orch.prefectServer')} {serverText}</span>
       </div>
 
       {!serverReady ? (
         <div className="text-caption text-inkFaint">
-          {serverError ? errorText(serverError, t) : t('orch.serverNotice')}
+          {serverError ? errorText(serverError, t) : status ? t('orch.serverNotice') : null}
         </div>
       ) : (
         <div className="space-y-3 mt-3">

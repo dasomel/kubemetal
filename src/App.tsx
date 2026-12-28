@@ -24,6 +24,7 @@ import { useServiceAccess } from './hooks/useServiceAccess';
 import { useExternalTarget } from './hooks/useDeployTarget';
 import { useForwards } from './hooks/useForwards';
 import { forwardStateText, forwardSummary } from './lib/forwards';
+import { clusterView } from './lib/clusterView';
 import { useKagentDiagnosticsSnapshot } from './state/kagentDiagnosticsStore';
 import { useTranslation } from './i18n/i18nContext';
 import { Shield, Sparkles, Terminal } from 'lucide-react';
@@ -40,7 +41,7 @@ export const App: React.FC = () => {
 
   // 각 카드가 이미 자체적으로 같은 훅을 구독하므로 새 폴링 루프를 추가하지 않고
   // 훅이 내부에서 도는 주기를 그대로 따른다.
-  const { status } = useColima();
+  const { status, failed: statusFailed } = useColima();
   const deploy = useProvisionError();
   const { mlxStatus } = useMlx();
   const access = useServiceAccess();
@@ -53,7 +54,8 @@ export const App: React.FC = () => {
     refresh: refreshForwards,
   } = useForwards();
 
-  const clusterRunning = status?.is_running ?? false;
+  const view = clusterView(status, statusFailed);
+  const clusterRunning = view === 'running';
   const k8sActive = status?.kubernetes_active ?? false;
   const stackReady = (status?.mlflow_ready ?? false) && (status?.seaweedfs_ready ?? false);
   const integrationWired = status?.artifact_store_wired ?? false;
@@ -147,7 +149,7 @@ export const App: React.FC = () => {
 
   // Bottom Dock 로그 — 이미 구독 중인 실제 상태에서만 파생한다(가짜 로그 문자열 금지).
   const dockLines: { tone: 'success' | 'warning' | 'danger' | 'muted'; text: string }[] = [];
-  if (status && !status.status_probe_error) {
+  if (view === 'running' || view === 'stopped') {
     dockLines.push(
       clusterRunning
         ? {
@@ -157,7 +159,10 @@ export const App: React.FC = () => {
         : { tone: 'warning', text: t('dock.clusterStopped') },
     );
   } else {
-    dockLines.push({ tone: 'muted', text: t('dock.clusterUnknown') });
+    dockLines.push({
+      tone: 'muted',
+      text: t(view === 'checking' ? 'dock.clusterChecking' : 'dock.clusterUnknown'),
+    });
   }
   if (access.error) {
     dockLines.push({ tone: 'danger', text: t('access.fetchError', { error: access.error }) });
@@ -213,7 +218,9 @@ export const App: React.FC = () => {
                     <div>
                       <h2 className="text-heading text-ink">{t('dashboard.bannerTitle')}</h2>
                       <p className="text-caption text-inkMuted mt-0.5">{/* D63: an unread VM or stack is not "stopped" or "not provisioned". */}
-                        {status?.status_probe_error
+                        {view === 'checking'
+                          ? t('dashboard.bannerChecking')
+                          : view === 'unread'
                           ? t('dashboard.bannerStatusUnknown')
                           : status?.stack_probe_error
                             ? t('dashboard.bannerStackUnknown')
@@ -232,49 +239,31 @@ export const App: React.FC = () => {
                     colima를 먼저 띄워야 한다면 그 선택 자체가 불가능해진다(D26). */}
                 <DeployTargetCard />
 
-                {journeyStage === 'bootstrap' && (
-                  <>
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                      <MetricsPanel />
-                      <ClusterControl />
-                    </div>
-                    {/* #387: forwards must stay stoppable while Colima is stopped. */}
-                    {/* One wrapper either way, so a change does not remount the panel (#394). */}
-                    <LockedPreview
-                      locked={forwards.length === 0 && !forwardsFailed}
-                      caption={t('dashboard.lockedBootstrap')}
-                    >
-                      <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
-                    </LockedPreview>
-                  </>
-                )}
-
-                {journeyStage === 'provision' && (
-                  <>
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                      <ClusterControl compact />
-                      <MetricsPanel compact />
-                    </div>
-                    <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
-                  </>
-                )}
-
                 {journeyStage === 'ready' && (
-                  <>
-                    <StatusSummaryStrip
-                      cluster={clusterRunning && k8sActive}
-                      stack={stackReady}
-                      integration={integrationWired}
-                      forwarding={forwardingActive}
-                      externalTarget={externalTarget}
-                    />
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                      <ClusterControl compact />
-                      <MetricsPanel compact />
-                    </div>
-                    <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
-                  </>
+                  <StatusSummaryStrip
+                    cluster={clusterRunning && k8sActive}
+                    stack={stackReady}
+                    integration={integrationWired}
+                    forwarding={forwardingActive}
+                    externalTarget={externalTarget}
+                  />
                 )}
+
+                {/* #412: the same elements in every stage, so a status that arrives or is
+                    forgotten never remounts the cards. */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {journeyStage === 'bootstrap'
+                    ? [<MetricsPanel key="metrics" />, <ClusterControl key="cluster" />]
+                    : [<ClusterControl key="cluster" compact />, <MetricsPanel key="metrics" compact />]}
+                </div>
+                {/* Locked only when Colima is known to be stopped. #387: forwards must stay
+                    stoppable then. */}
+                <LockedPreview
+                  locked={view === 'stopped' && forwards.length === 0 && !forwardsFailed}
+                  caption={t('dashboard.lockedBootstrap')}
+                >
+                  <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
+                </LockedPreview>
               </>
             ) : activeTab === 'kagent' ? (
               <KagentOpsView />

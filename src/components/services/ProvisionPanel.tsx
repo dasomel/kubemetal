@@ -6,6 +6,7 @@ import { useHostPorts } from '../../hooks/useHostPorts';
 import { usePrefect } from '../../hooks/usePrefect';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
 import { useForwards } from '../../hooks/useForwards';
+import { clusterView } from '../../lib/clusterView';
 import { useTranslation } from '../../i18n/i18nContext';
 import { errorText } from '../../lib/forwardRefusal';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
@@ -23,6 +24,7 @@ export const ProvisionPanel: React.FC<{
 }> = ({ deployError, onDeployError }) => {
   const {
     status,
+    failed: statusFailed,
     loading,
     provisionStack,
     startPortForward,
@@ -78,7 +80,8 @@ export const ProvisionPanel: React.FC<{
 
   const { target, managedContext, isColima } = useDeployTarget();
 
-  const isRunning = status?.is_running ?? false;
+  const view = clusterView(status, statusFailed);
+  const isRunning = view === 'running';
   const k8sActive = status?.kubernetes_active ?? false;
 
   // colima 대상일 때만 VM 기동을 전제로 한다. 외부 클러스터는 이 앱이 수명주기를
@@ -96,16 +99,17 @@ export const ProvisionPanel: React.FC<{
   const mlflowReady = status?.mlflow_ready ?? false;
   const seaweedfsReady = status?.seaweedfs_ready ?? false;
   const artifactStoreWired = status?.artifact_store_wired ?? false;
-  // D63: a stack that was not read is not "not ready".
+  // D63, #412: a stack that was not read (yet) is not "not ready".
   const stackError = status?.stack_probe_error ?? null;
-  const stackUnread = !!(stackError || status?.status_probe_error);
+  const stackUnread = !!stackError || view === 'unread';
+  const stackUnknownText = view === 'checking' ? t('cluster.checking') : stackUnread ? t('provision.stackUnknown') : null;
 
   // 상태 카드의 MLflow/SeaweedFS는 항상 colima의 것이고 배포 버튼은 저장된 대상에 작동한다(#374).
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
   const showColimaStatusNote = isExternalTarget(target, managedContext);
 
   // 파이프라인 탭이 아닌 대시보드 카드이므로 5초 폴링 없이 마운트(탭 진입) 시 1회만 조회한다.
-  const { status: prefectStatus, refresh: refreshPrefect } = usePrefect(false);
+  const { status: prefectStatus, failed: prefectFailed, refresh: refreshPrefect } = usePrefect(false);
   const prefectReady = prefectStatus?.server_ready ?? false;
   const prefectForward = forwards.find((forward) => forward.service === 'prefect');
   const prefectElsewhere = prefectForward && prefectForward.state !== 'saved'
@@ -114,6 +118,11 @@ export const ProvisionPanel: React.FC<{
   // A probe of the default port says nothing about the saved target without a forward to it.
   const prefectUp = prefectReady && prefectForward?.state === 'saved';
   const prefectError = prefectStatus?.server_probe_error ?? null;
+  const prefectText = prefectError || prefectFailed
+    ? t('provision.stackUnknown')
+    : !prefectStatus
+      ? t('cluster.checking')
+      : prefectUp ? t('provision.prefectReady') : t('provision.prefectNotReady');
 
   // #403: one read at mount would keep an error that the cluster has since left behind.
   // `forwards` is new on every read of them, which is when an external target may be back.
@@ -173,12 +182,15 @@ export const ProvisionPanel: React.FC<{
           <div className="flex flex-col items-end gap-1">
             <div className="flex items-center gap-1.5 text-caption text-inkMuted">
               <span className={`w-2 h-2 rounded-full ${mlflowReady ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{stackUnread ? t('provision.stackUnknown') : mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
+              <span>{stackUnknownText ? stackUnknownText : mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
             </div>
-            <div className={`flex items-center gap-1.5 text-caption ${artifactStoreWired ? 'text-success' : 'text-inkFaint'}`}>
-              <span className={`w-2 h-2 rounded-full ${artifactStoreWired ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{stackUnread ? t('provision.stackUnknown') : artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
-            </div>
+            {/* One line says that neither was read. */}
+            {!stackUnknownText && (
+              <div className={`flex items-center gap-1.5 text-caption ${artifactStoreWired ? 'text-success' : 'text-inkFaint'}`}>
+                <span className={`w-2 h-2 rounded-full ${artifactStoreWired ? 'bg-success' : 'bg-inkFaint'}`} />
+                <span>{artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -190,7 +202,7 @@ export const ProvisionPanel: React.FC<{
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
             <span className={`w-2 h-2 rounded-full ${seaweedfsReady ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{stackUnread ? t('provision.stackUnknown') : seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
+            <span>{stackUnknownText ? stackUnknownText : seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
           </div>
         </div>
 
@@ -219,7 +231,7 @@ export const ProvisionPanel: React.FC<{
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
             <span className={`w-2 h-2 rounded-full ${prefectElsewhere ? 'bg-warning' : prefectUp ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{prefectElsewhere ?? (prefectError ? t('provision.stackUnknown') : prefectUp ? t('provision.prefectReady') : t('provision.prefectNotReady'))}</span>
+            <span>{prefectElsewhere ?? prefectText}</span>
           </div>
         </div>
       </div>
