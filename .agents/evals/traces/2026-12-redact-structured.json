@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-redact-structured",
+  "task": "Fix #406: support bundles hide secrets in structured values after sensitive names (D71)",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-redact-structured.json",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "scripts/support/structured_cases.json",
+      "scripts/support/structured_leaks.py",
+      "scripts/support/test_verify_support_bundle.py",
+      "scripts/support/userinfo_leaks.py",
+      "scripts/support/verify_support_bundle.py",
+      "src-tauri/src/services/support_bundle.rs",
+      "src-tauri/src/services/support_bundle/redact.rs",
+      "src-tauri/src/services/support_bundle/structured.rs",
+      "src-tauri/src/services/support_bundle/structured_tests.rs",
+      "src-tauri/src/services/support_bundle/userinfo.rs",
+      "src-tauri/src/services/support_bundle/userinfo_tests.rs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #406 and the low items left from #405. The existing key rule is unchanged; a second rule only adds ranges. No app start, no cluster, nothing read under ~/.kubemetal or ~/.kube."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "On main 6cd52b2 the shared matrix (names x value forms x passwords x contexts) leaked in 5691 of 23870 lines, and a whole JSON line could be left invalid. Review of the first commit found glued quoted tails, verifier blind spots for JSON objects, mask prefixes and an address exception; each failed a test before the fix.",
+      "evidence": [
+        "test:glued forms before the fix: 700 of 23870 matrix lines leaked",
+        "test:verifier before the fix: 770 partly masked lines not reported, 4 Python tests failed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "structured.rs adds value ranges (escaped quotes, brackets, glued shell words, Go containers, text glued to a mask) to the union; ranges in a whole JSON line stay inside strings and a touched scalar becomes a quoted mask; structured_leaks.py applies the same rule and walks JSON objects; rules version 5."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Ran every part of make verify on the final code commit 77a3f61, independent parts in parallel, tests/rag apart from cargo and test_simulated_gpu.sh in its own call. Only this trace changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1042 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: ok",
+        "test:unittest rag 203, mlx 89, support 46 (1 skipped), cumetal 60, kagent 22, airgap 4: OK",
+        "test:pnpm test:frontend 264 passed; tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build: exit 0",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Comparison with main, writer/verifier agreement, mutation and bundle checks.",
+      "scope": "Synthetic lines and logs on the same host",
+      "evidence": [
+        "test:3 x 300000 random lines against a copy of main's redactor: 0 markers hidden by main became visible, 0 JSON lines broken, 0 span differences between writer and verifier; the verifier flagged 1.7k of the writer's outputs per run (random noise, 0 on the shared matrix)",
+        "test:13640 partly masked matrix lines: verifier misses 0, false alarms on writer output 0",
+        "test:mutations of the new conditions in both copies, run on a copied tree: each remaining condition failed a test",
+        "runtime:bundle of 1012 synthetic lines written by generate_support_bundle passed verify_support_bundle.py; with 7 planted leaks appended all 7 were reported and the nginx line was not"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Structured values are hidden on the tested forms. Not verified: the running app and real logs. Unquoted values with a space, a ,name= tail, values over several lines, base64 and key => value pairs are documented limits.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #406 on branch fix/redact-nested-keys; not pushed.",
+      "state": "A"
+    }
+  ]
+}

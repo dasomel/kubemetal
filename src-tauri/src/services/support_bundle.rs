@@ -23,7 +23,7 @@ use health_snapshot::HealthSnapshot;
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const MAX_SCANNABLE_BYTES: usize = 10 * 1024 * 1024; // 10 MiB limit
-pub const REDACTION_RULES_VERSION: u32 = 4;
+pub const REDACTION_RULES_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(specta::Type))]
@@ -232,6 +232,7 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 }
 
 mod redact;
+mod structured;
 mod userinfo;
 pub use redact::redact_text;
 
@@ -1623,6 +1624,10 @@ mod verification_tests;
 #[cfg(test)]
 #[path = "support_bundle/redaction_e2e_tests.rs"]
 mod redaction_e2e_tests;
+
+#[cfg(test)]
+#[path = "support_bundle/structured_tests.rs"]
+mod structured_tests;
 
 #[cfg(test)]
 #[path = "support_bundle/userinfo_tests.rs"]
