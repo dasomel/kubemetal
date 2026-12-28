@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-status-first-read",
+  "task": "Fix #412 parts A-C: unread cluster state shown as unread, one shared status poll, bounded runs ended at quit",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-status-first-read.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "src-tauri/src/commands/colima.rs",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/services/bounded.rs",
+      "src-tauri/src/services/bounded/tests.rs",
+      "src/App.tsx",
+      "src/components/dashboard/ClusterControl.tsx",
+      "src/components/pipeline/OrchestrationCard.tsx",
+      "src/components/pipeline/PipelineView.tsx",
+      "src/components/services/ProvisionPanel.tsx",
+      "src/hooks/useColima.ts",
+      "src/hooks/usePrefect.ts",
+      "src/i18n/translations.ts",
+      "src/lib/clusterView.ts",
+      "src/lib/latestOnly.ts",
+      "src/lib/sharedRead.ts",
+      "tests/frontend/action-errors.test.mjs",
+      "tests/frontend/bridge-hooks.test.mjs",
+      "tests/frontend/cluster-read.test.mjs",
+      "tests/frontend/cluster-view.test.mjs",
+      "tests/frontend/unread-states.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Screens, the shared read hooks, the bounded runner, the exit arm, and colima status because a shared read without an end would stop all polling. helm, docker load, other colima calls and error text (parts D and E) are left for a second change. No app start, no cluster or colima, nothing in ~/.kubemetal or ~/.kube."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Tests failed before the fix on stand-ins.",
+      "evidence": [
+        "test:pnpm test:frontend with the old useColima: three mounted views and ten poll ticks against a hung backend made 33 reads instead of 1",
+        "test:with a no-op end_all, three new bounded tests failed",
+        "test:a hanging colima status never returned within the test limit",
+        "test:the new view tests failed before the translations and views existed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "One clusterView derivation for every reader; sharedRead with a poll that skips while a read runs or the window is hidden; a record of running process groups ended at RunEvent::Exit (SIGTERM, SIGKILL after 500 ms, reaped groups left alone); the 20 s read limit on colima status."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Every part of make verify and test_repair_k3s_cred_port on commit e4dfaa3; only this trace changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1105 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy -D warnings: exit 0",
+        "test:pnpm test:frontend 320 passed; tsc, design.md lint, pnpm build: exit 0",
+        "test:unittest rag 212, mlx 89, support 46 (1 skipped), cumetal 60, kagent 22, bundle manifests 4: OK",
+        "test:ci checks, license self-test and check, sbom, digest lock, simulated GPU, k3s cred port repair: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutations of the new conditions each failed a test: the busy skip, the hidden skip, the poll stop, forget and changed, the failed-read view, the deploy panel lock, the disabled start button, and at quit no SIGTERM, no SIGKILL, signalling a reaped group, ignoring the closed flag and not recording.",
+      "scope": "Stand-in processes and static component renders; the running app, a real cluster and colima were not observed",
+      "evidence": [
+        "test:13 mutations each made a test fail"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Parts A to C hold in tests. Not verified: the running Tauri app, its screens and Cmd+Q, a real hung cluster, a real colima status that hangs, window visibility in WKWebView.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "#412 parts A-C done on branch fix/unknown-first-read; in-app observation and parts D-E remain.",
+      "state": "A"
+    }
+  ]
+}
