@@ -199,3 +199,139 @@ async fn a_backup_sends_nothing_unless_the_secret_was_read_or_does_not_exist() {
         assert_eq!(used, keys);
     }
 }
+
+/// Stderr as kubectl prints it, the code and the one line kept as detail. Help, HTML and retry
+/// lines surround the error that says what happened.
+const MULTILINE: [(&str, &str, &str); 6] = [
+    (
+        "unauthorized",
+        "E1228 13:00:00.1 1 memcache.go:381] \"Unhandled Error\" err=\"refused\"\nUnable to connect to the server: getting credentials: exec: executable nope not found\n\nIt looks like you are trying to use a client-go credential plugin that is not installed.\n\nTo learn more about this feature, consult the documentation available at:\n      https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins",
+        "Unable to connect to the server: getting credentials: exec: executable nope not found",
+    ),
+    (
+        "forbidden",
+        "Error from server (Forbidden): <html>\n<head><title>403 Forbidden</title></head>\n</html> (get secrets seaweedfs-s3-credentials)",
+        "Error from server (Forbidden): <html>",
+    ),
+    (
+        "timeout",
+        "E1228 13:16:24.9 1 request.go:1205] \"Unexpected error\"\nerror: unexpected error when reading response body. Please retry. Original error: net/http: request canceled (Client.Timeout or context cancellation while reading body)",
+        "error: unexpected error when reading response body. Please retry. Original error: net/http: request canceled (Client.Timeout or context cancellation while reading body)",
+    ),
+    (
+        "timeout",
+        "error: unexpected error when reading response body. Please retry. Original error: context deadline exceeded",
+        "error: unexpected error when reading response body. Please retry. Original error: context deadline exceeded",
+    ),
+    // Only the exact answer as the very last line allows a backup to continue.
+    (
+        "failed",
+        "Error from server (NotFound): secrets \"seaweedfs-s3-credentials\" not found\nplease",
+        "Error from server (NotFound): secrets \"seaweedfs-s3-credentials\" not found",
+    ),
+    (
+        "unreachable",
+        "Error from server (NotFound): secrets \"seaweedfs-s3-credentials\" not found\nThe connection to the server h was refused\nplease",
+        "The connection to the server h was refused",
+    ),
+];
+
+#[tokio::test]
+async fn the_line_that_says_what_happened_is_classified_and_kept() {
+    for (code, stderr, detail) in MULTILINE {
+        let error = Kubectl::new(&says(stderr)).read(HANG_LIMIT).await;
+        let error = error.expect_err(stderr);
+        assert_eq!((error.code, &*error.detail), (code, detail), "{stderr}");
+    }
+}
+
+#[tokio::test]
+async fn passwords_in_urls_are_masked_before_the_detail_is_cut() {
+    let short =
+        "Unable to connect to the server: proxyconnect: Get \"http://alice:p@ss/w@proxy:1/x\": no";
+    let long = format!(
+        "error: {} http://alice:{}@proxy:1",
+        "x".repeat(270),
+        "S".repeat(100)
+    );
+    for stderr in [short.to_string(), long] {
+        let error = Kubectl::new(&says(&stderr)).read(HANG_LIMIT).await;
+        let detail = error.expect_err(&stderr).detail;
+        for secret in ["alice", "p@ss", "w@", "SSS"] {
+            assert!(!detail.contains(secret), "{detail}");
+        }
+        assert!(detail.chars().count() <= 300, "{detail}");
+        assert!(detail.contains("http://***@"), "{detail}");
+    }
+}
+
+/// Starts `script` and waits for its `plugin.pid`, retrying with a longer limit on a busy host.
+async fn read_until_started(script: &str) -> (Kubectl, SecretError, u32) {
+    let kubectl = Kubectl::new(script);
+    let mut limit = Duration::from_millis(500);
+    loop {
+        let error = kubectl.read(limit).await.expect_err("a hang is an error");
+        if let Some(plugin) = kubectl.pid("plugin.pid") {
+            return (kubectl, error, plugin);
+        }
+        limit *= 2;
+        assert!(limit < HANG_LIMIT);
+    }
+}
+
+/// A plugin that is saving a rotated token is told to stop and given time to finish.
+#[tokio::test]
+async fn at_the_limit_the_group_is_asked_to_stop_first() {
+    let (kubectl, error, plugin) = read_until_started(
+        "sh -c 'trap \"sleep 0.2; : > \\\"$0/saved\\\"; exit\" TERM; echo $$ > \"$0/plugin.pid\"; while :; do sleep 0.05; done' \"$DIR\" &\nwait",
+    )
+    .await;
+    assert_eq!(error.code, "timeout");
+    assert!(kubectl.0.join("saved").exists(), "killed while saving");
+    eventually("the plugin ends", || (!pid_is_alive(plugin)).then_some(())).await;
+}
+
+#[tokio::test]
+async fn a_plugin_that_ignores_the_request_to_stop_is_killed() {
+    let (_kubectl, _, plugin) = read_until_started(
+        "sh -c 'trap \"\" TERM; echo $$ > \"$0/plugin.pid\"; exec sleep 300' \"$DIR\" &\nwait",
+    )
+    .await;
+    eventually("the plugin ends", || (!pid_is_alive(plugin)).then_some(())).await;
+}
+
+/// The command can be dropped before the limit; nothing of it may stay.
+#[tokio::test]
+async fn a_dropped_read_leaves_no_process() {
+    let kubectl = Kubectl::new("sleep 300 &\necho $! > \"$DIR/plugin.pid\"\nwait");
+    let plugin = tokio::select! {
+        _ = kubectl.read(HANG_LIMIT) => panic!("the read ended"),
+        plugin = eventually("the plugin starts", || kubectl.pid("plugin.pid")) => plugin,
+    };
+    eventually("the plugin ends", || (!pid_is_alive(plugin)).then_some(())).await;
+}
+
+/// A process a login plugin leaves behind holds the pipes: it does not turn a finished read
+/// into a failure, and it is not ended.
+#[tokio::test]
+async fn a_process_left_holding_the_pipes_changes_nothing() {
+    // It waits for `go`, then shows that it is still there.
+    let left = "(while [ -d \"$DIR\" ] && [ ! -f \"$DIR/go\" ]; do sleep 0.05; done; : > \"$DIR/alive\") &";
+    for (answer, code) in [
+        (FOUND.to_string(), None),
+        (
+            "printf '{\"data\":{\"access-key-id\":'".to_string(),
+            Some("unreadable"),
+        ),
+        (says(FAILURES[1].1), Some("forbidden")),
+    ] {
+        let kubectl = Kubectl::new(&format!("{left}\n{answer}"));
+        let read = kubectl.read(HANG_LIMIT).await;
+        assert_eq!(read.as_ref().err().map(|e| e.code), code, "{answer}");
+        std::fs::write(kubectl.0.join("go"), "").unwrap();
+        eventually("the process left behind goes on", || {
+            kubectl.0.join("alive").exists().then_some(())
+        })
+        .await;
+    }
+}
