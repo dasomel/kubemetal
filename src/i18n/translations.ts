@@ -454,6 +454,11 @@ export const translations: Record<Language, Record<string, string>> = {
     'dvc.title': 'DVC 데이터셋 버저닝',
     'dvc.connected': 'DVC 연동됨',
     'dvc.uninitialized': '미초기화',
+    'dvc.lastBackup': '마지막으로 확인된 백업: {source} · {time}',
+    'dvc.partialBackup': '데이터 저장소 전체가 아니라 위 경로만 백업한 것입니다. 전체: {dataset}',
+    'dvc.needsNewBackup': '데이터 폴더에 이전 버전의 DVC 설정(.dvc)이 있습니다. 이전 버전은 폴더가 원격에 올라가지 않아도 성공으로 표시할 수 있었고 확인 기록을 남기지 않았습니다. 전체 백업을 다시 실행하세요.',
+    'dvc.lastError': 'DVC 상태 오류: {error}',
+    'dvc.backupAllBtn': '전체 백업 실행',
     'dvc.desc': 'Git 커밋과 연동하여 파인튜닝 데이터셋의 버전을 관리하고 SeaweedFS S3 remote 스토리지에 동기화합니다.',
     'dvc.initRepoTitle': 'DVC 저장소 초기화',
     'dvc.initRepoDesc': 'SeaweedFS S3 스토리지 remote 기반 DVC 파이프라인을 구성합니다.',
@@ -964,7 +969,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'dvc.err.statusLoad': 'DVC 상태 로드 오류:',
     'dvc.toast.initDone': 'DVC 저장소가 초기화되었습니다.',
     'dvc.toast.initFailed': 'DVC 초기화 실패: {error}',
-    'dvc.toast.tagDone': "DVC 데이터셋 버전 '{tag}' 커밋 완료",
+    'dvc.toast.tagDone': 'DVC 백업 완료 (태그는 저장되지 않음)',
     'dvc.toast.tagFailed': 'DVC 버전 생성 실패: {error}',
 
     // RAG toasts/errors (hooks/useRAG)
@@ -1843,6 +1848,11 @@ export const translations: Record<Language, Record<string, string>> = {
     'dvc.title': 'DVC Dataset Versioning',
     'dvc.connected': 'DVC Connected',
     'dvc.uninitialized': 'Uninitialized',
+    'dvc.lastBackup': 'Last verified backup: {source} · {time}',
+    'dvc.partialBackup': 'Only the path above was backed up, not the whole data store: {dataset}',
+    'dvc.needsNewBackup': 'The data folder has a DVC setup (.dvc) from an earlier version. That version could report success without uploading a folder, and kept no proof. Run a full backup again.',
+    'dvc.lastError': 'DVC status error: {error}',
+    'dvc.backupAllBtn': 'Back up whole store',
     'dvc.desc': 'Version fine-tuning datasets linked with Git commits and sync with SeaweedFS S3 remote storage.',
     'dvc.initRepoTitle': 'Initialize DVC Repository',
     'dvc.initRepoDesc': 'Configure DVC pipeline backed by SeaweedFS S3 remote storage.',
@@ -2360,7 +2370,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'dvc.err.statusLoad': 'DVC status load error:',
     'dvc.toast.initDone': 'DVC repository has been initialized.',
     'dvc.toast.initFailed': 'DVC initialization failed: {error}',
-    'dvc.toast.tagDone': "DVC dataset version '{tag}' committed",
+    'dvc.toast.tagDone': 'DVC backup finished (no tag was saved)',
     'dvc.toast.tagFailed': 'DVC version creation failed: {error}',
 
     // RAG toasts/errors (hooks/useRAG)

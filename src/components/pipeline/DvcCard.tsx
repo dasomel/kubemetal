@@ -1,11 +1,35 @@
 import React, { useState } from 'react';
 import { Tag, GitBranch, Loader2, Plus, Server } from 'lucide-react';
 import { useDVC } from '../../hooks/useDVC';
+import type { DvcStatus } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
 
 const inputClass =
   'w-full px-3.5 py-2 rounded-md bg-surfaceRaised text-ink text-body placeholder:text-inkFaint border border-hairline/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 const labelClass = 'text-label uppercase text-inkFaint mb-1 block';
+
+export const DvcBackupState: React.FC<{ status: DvcStatus }> = ({ status }) => {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-1 mb-4 text-caption break-all">
+      {status.backup_source && status.backed_up_at && (
+        <div className="text-inkMuted">
+          {t('dvc.lastBackup', {
+            source: status.backup_source,
+            time: new Date(status.backed_up_at).toLocaleString(),
+          })}
+        </div>
+      )}
+      {status.backup_source && !status.covers_dataset && (
+        <div className="text-warning">{t('dvc.partialBackup', { dataset: status.dataset_path ?? '' })}</div>
+      )}
+      {status.needs_new_backup && <div className="text-warning">{t('dvc.needsNewBackup')}</div>}
+      {status.last_error && (
+        <div className="text-danger">{t('dvc.lastError', { error: status.last_error })}</div>
+      )}
+    </div>
+  );
+};
 
 export const DvcCard: React.FC = () => {
   const { status, initializing, creatingTag, initDvc, createTag } = useDVC(true);
@@ -48,8 +72,10 @@ export const DvcCard: React.FC = () => {
         {t('dvc.desc')}
       </p>
 
-      {/* DVC 미초기화 시 초기화 버튼 */}
-      {!isInitialized ? (
+      {status && <DvcBackupState status={status} />}
+
+      {/* 저장소 전체의 검증된 백업이 마지막이 아니면 전체 백업 버튼 */}
+      {!status?.covers_dataset && (
         <div className="p-3 rounded-lg bg-surfaceRaised flex items-center justify-between gap-3 mb-4">
           <div>
             <div className="text-bodyStrong text-ink">{t('dvc.initRepoTitle')}</div>
@@ -64,10 +90,15 @@ export const DvcCard: React.FC = () => {
             className="py-2 px-3.5 bg-primaryStrong hover:brightness-110 disabled:opacity-50 text-inverse text-bodyStrong rounded-md transition-all flex items-center gap-1.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             {initializing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Server className="w-3.5 h-3.5" />}
-            <span>{initializing ? t('dvc.initializingBtn') : t('dvc.initBtn')}</span>
+            <span>
+              {initializing
+                ? t('dvc.initializingBtn')
+                : t(isInitialized || status?.needs_new_backup ? 'dvc.backupAllBtn' : 'dvc.initBtn')}
+            </span>
           </button>
         </div>
-      ) : (
+      )}
+      {isInitialized && (
         <div className="p-3 rounded-lg bg-surfaceRaised mb-4 flex items-center justify-between text-caption">
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-primary" />

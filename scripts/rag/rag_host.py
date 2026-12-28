@@ -11,10 +11,8 @@ import json
 import math
 import os
 import re
-import shutil
 import socket
 import sys
-import subprocess
 import sqlite3
 import tempfile
 import time
@@ -23,6 +21,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dvc_backup
 
 RRF_K = 60
 HYBRID_CANDIDATE_COUNT = 50
@@ -674,18 +675,6 @@ def rrf_fuse(lexical_results, dense_results, top_k, k=RRF_K):
         },
     } for item in ranked[:top_k]]
 
-def get_dvc_bin() -> str:
-    """
-    Find dvc binary path in current Python environment or system PATH.
-    """
-    venv_bin = Path(sys.executable).parent / "dvc"
-    if venv_bin.is_file():
-        return str(venv_bin)
-    found = shutil.which("dvc")
-    if found:
-        return found
-    return "dvc"
-
 def get_embedding_model(model_name: str):
     """
     Load embedding model using sentence-transformers.
@@ -971,59 +960,25 @@ def cmd_query(args, rewrite_http_client=None, rewrite_clock=None):
     }))
 
 def cmd_dvc_commit(args):
-    data_dir = Path(args.data_dir).expanduser().resolve()
-    remote_url = args.remote_url
-    bucket = args.bucket
     # D13/D21: S3 크리덴셜은 CLI 인자로 받지 않는다(ps 노출 방지) — Rust 스폰 시
     # KUBEMETAL_S3_ACCESS_KEY/KUBEMETAL_S3_SECRET_KEY 환경변수로 주입된다. 기본값은
     # seaweedfs-s3-credentials.yaml의 stringData(SeaweedFS 무인증 모드 더미값)와 동일하게
     # 맞춰 Rust 없이 단독 실행해도 동작한다.
     access_key = os.environ.get("KUBEMETAL_S3_ACCESS_KEY", "kubemetal")
     secret_key = os.environ.get("KUBEMETAL_S3_SECRET_KEY", "kubemetal-local")
-
-    if not data_dir.exists():
-        print(json.dumps({"status": "error", "error": f"데이터 경로가 존재하지 않습니다: {data_dir}"}))
-        sys.exit(1)
-
-    dvc_bin = get_dvc_bin()
-    work_dir = data_dir if data_dir.is_dir() else data_dir.parent
-
-    # Check / init DVC
-    dvc_dir = work_dir / ".dvc"
-    if not dvc_dir.exists():
-        res = subprocess.run([dvc_bin, "init", "--no-scm"], cwd=work_dir, capture_output=True, text=True)
-        if res.returncode != 0:
-            res = subprocess.run([dvc_bin, "init"], cwd=work_dir, capture_output=True, text=True)
-
-    # Add S3 remote
-    remote_name = "seaweedfs"
-    s3_uri = f"s3://{bucket}"
-    
-    subprocess.run([dvc_bin, "remote", "add", "-f", "-d", remote_name, s3_uri], cwd=work_dir, capture_output=True)
-    subprocess.run([dvc_bin, "remote", "modify", remote_name, "endpointurl", remote_url], cwd=work_dir, capture_output=True)
-    subprocess.run([dvc_bin, "remote", "modify", remote_name, "access_key_id", access_key], cwd=work_dir, capture_output=True)
-    subprocess.run([dvc_bin, "remote", "modify", remote_name, "secret_access_key", secret_key], cwd=work_dir, capture_output=True)
-    subprocess.run([dvc_bin, "remote", "modify", remote_name, "use_ssl", "false"], cwd=work_dir, capture_output=True)
-
-    target_rel = data_dir.name if data_dir != work_dir else "."
-    
-    # dvc add
-    subprocess.run([dvc_bin, "add", target_rel], cwd=work_dir, capture_output=True, text=True)
-
-    # dvc push
-    push_res = subprocess.run([dvc_bin, "push", "-r", remote_name], cwd=work_dir, capture_output=True, text=True)
-    if push_res.returncode != 0:
-        print(json.dumps({
-            "status": "error",
-            "error": f"DVC push 실패: {push_res.stderr.strip() or push_res.stdout.strip()}"
-        }))
+    try:
+        result = dvc_backup.backup(
+            args.data_dir, args.remote_url, args.bucket, access_key, secret_key
+        )
+    except dvc_backup.BackupError as e:
+        print(json.dumps({"status": "error", "error": str(e)}))
         sys.exit(1)
 
     print(json.dumps({
         "status": "ok",
-        "message": f"DVC push 성공: {target_rel} -> {s3_uri} ({remote_url})",
-        "remote": remote_name,
-        "s3_uri": s3_uri
+        "message": dvc_backup.describe(result),
+        "remote": dvc_backup.REMOTE_NAME,
+        "s3_uri": result["s3_uri"],
     }))
 
 def main():
