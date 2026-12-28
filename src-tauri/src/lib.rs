@@ -21,8 +21,8 @@ use commands::data_ingest::{
     get_ingest_status, list_ingested_datasets, run_data_ingest, DataIngestState,
 };
 use commands::deploy_target::{
-    describe_deploy_operation, detect_host_bridge, get_deploy_target, get_managed_colima_context,
-    preflight_deploy_target, save_deploy_target,
+    create_target_namespace, describe_deploy_operation, detect_host_bridge, get_deploy_target,
+    get_managed_colima_context, preflight_deploy_target, save_deploy_target,
 };
 use commands::guardrails::{
     get_guardrail_events, get_guardrail_status, pause_mlx_training, resume_mlx_training,
@@ -121,6 +121,7 @@ pub fn run() {
             save_deploy_target,
             preflight_deploy_target,
             detect_host_bridge,
+            create_target_namespace,
             describe_deploy_operation,
             get_kagent_diagnostics,
             toggle_kagent_agent,

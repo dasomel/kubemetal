@@ -12,8 +12,11 @@ use std::time::Duration;
 use tauri::Manager;
 
 use crate::commands::kagent::{resolve_kagent_install_context, KAGENT_NAMESPACE};
+use crate::commands::provision::ensure_namespace;
 use crate::services::deploy_operation::{
-    build_kagent_install_summary, build_operation_summary, DeployAction, OperationSummary,
+    acquire_deploy_guard, build_kagent_install_summary, build_namespace_summary,
+    build_operation_summary, ensure_confirmed_target, ConfirmedOperationTarget, DeployAction,
+    DeployGuardOutcome, OperationSummary,
 };
 use crate::services::deploy_target::{
     bridge_candidates, colima_context, parse_ifconfig, set_active, BridgeState, DeployTarget,
@@ -25,6 +28,8 @@ const TARGET_FILE: &str = "deploy-target.json";
 /// 브리지 프로브에 쓰는 이미지. mlflow initContainer가 이미 쓰는 이미지라 폐쇄망 번들에
 /// 별도 항목을 추가하지 않아도 된다.
 const PROBE_IMAGE: &str = "docker.io/curlimages/curl:8.21.0";
+
+const PROBE_SCRIPT: &str = r#"curl -sf -m 10 -o /dev/null "$1"; rc=$?; echo "$2:$rc"; exit "$rc""#;
 
 fn target_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
@@ -88,6 +93,9 @@ pub async fn save_deploy_target(
 /// 쓰인다** — `resolve_kagent_install_context`로 install_kagent과 정확히 같은 규칙으로
 /// 해석해, 두 경로가 서로 다른 컨텍스트/네임스페이스를 보여주는 일을 막는다(#18 리뷰:
 /// 이전에는 요약이 항상 저장된 `DeployTarget`을 보여줘 드롭다운에서 고른 값과 어긋났다).
+/// `create_namespace`(#413)는 `context`와 `namespace`가 모두 필요하다 — 카드에서 고른, 아직
+/// 저장하지 않았을 수 있는 대상이다.
+///
 /// 그 외 액션(`provision_mlops_stack`/`start_cluster`/`stop_cluster`)은 이 인자를 무시하고
 /// 기존 `get_deploy_target`(D26)/colima 고정 해석을 그대로 쓴다 — 네임스페이스·컨텍스트를
 /// 여기서 새로 하드코딩하지 않는다. 확인 다이얼로그 UI 자체는 이 커맨드의 스코프 밖.
@@ -96,6 +104,7 @@ pub async fn describe_deploy_operation(
     app: tauri::AppHandle,
     action: String,
     context: Option<String>,
+    namespace: Option<String>,
 ) -> Result<OperationSummary, String> {
     match DeployAction::parse(&action)? {
         DeployAction::StartCluster | DeployAction::StopCluster => {
@@ -109,7 +118,47 @@ pub async fn describe_deploy_operation(
             let resolved_context = resolve_kagent_install_context(app, context).await?;
             build_kagent_install_summary(&resolved_context, KAGENT_NAMESPACE)
         }
+        DeployAction::CreateNamespace => build_namespace_summary(
+            context.as_deref().unwrap_or_default(),
+            namespace.as_deref().unwrap_or_default(),
+        ),
     }
+}
+
+/// #413: makes the namespace the bridge probe needs, after the user confirmed that context and
+/// namespace (`describe_deploy_operation`). The saved target is not read: the card may not be
+/// saved yet, and what is made is what was confirmed.
+#[tauri::command]
+pub async fn create_target_namespace(
+    context: String,
+    namespace: String,
+    expected_target: ConfirmedOperationTarget,
+) -> Result<(), String> {
+    create_namespace_with(&Kubectl::find()?, &context, &namespace, &expected_target).await
+}
+
+async fn create_namespace_with(
+    kubectl: &Kubectl,
+    context: &str,
+    namespace: &str,
+    expected: &ConfirmedOperationTarget,
+) -> Result<(), String> {
+    ensure_confirmed_target(expected, context, namespace)?;
+    // Refuses an empty context or a name the cluster would not take, before anything runs.
+    build_namespace_summary(context, namespace)?;
+    let guard = match acquire_deploy_guard(
+        DeployAction::CreateNamespace,
+        &[],
+        context,
+        namespace,
+        expected.operation_id.as_deref(),
+    )? {
+        DeployGuardOutcome::AlreadyCompleted(_) => return Ok(()),
+        DeployGuardOutcome::Acquired(guard) => guard,
+    };
+    ensure_namespace(kubectl, context, namespace).await?;
+    guard.complete(String::new());
+    Ok(())
 }
 
 pub(crate) async fn kubectl_json(
@@ -393,46 +442,163 @@ async fn probe_candidates(
     namespace: &str,
     candidates: Vec<String>,
 ) -> BridgeState {
-    let mut failures = Vec::new();
+    let unverified = |candidates, reason: &str, detail| BridgeState::Unverified {
+        candidates,
+        reason_code: reason.into(),
+        detail: Some(detail),
+    };
+    if namespace_is_missing(kubectl, limits.1, context, namespace).await {
+        return unverified(candidates, "namespace_missing", namespace.to_string());
+    }
+
+    let mut results = Vec::new();
+    let mut all_ran = true;
     for candidate in &candidates {
         match probe_candidate(kubectl, limits, context, namespace, candidate).await {
-            Ok(true) => {
+            Ok(Probe::Reached) => {
                 return BridgeState::Verified {
                     host: candidate.clone(),
                 }
             }
-            Ok(false) => failures.push(format!("{candidate}: unreachable from cluster")),
+            Ok(Probe::Unreachable(code)) => results.push(format!("{candidate}: curl exit {code}")),
+            // The next address would fail the same way.
+            Ok(Probe::NotRun {
+                reason,
+                detail,
+                every_address: true,
+            }) => {
+                let detail = if reason == "namespace_missing" {
+                    namespace.to_string()
+                } else {
+                    detail
+                };
+                return unverified(candidates, reason, detail);
+            }
+            Ok(Probe::NotRun { detail, .. }) => {
+                all_ran = false;
+                results.push(format!("{candidate}: {detail}"));
+            }
             // The cluster did not finish a probe: nothing is known about this address, and the
             // next one would wait just as long.
-            Err(e) if is_timeout(&e) => {
-                return BridgeState::Unverified {
-                    candidates,
-                    reason_code: "probe_timeout".into(),
-                    detail: Some(e),
-                }
+            Err(e) if is_timeout(&e) => return unverified(candidates, "probe_timeout", e),
+            Err(e) => {
+                all_ran = false;
+                results.push(format!("{candidate}: {e}"));
             }
-            Err(e) => failures.push(format!("{candidate}: {e}")),
         }
     }
 
-    BridgeState::Unverified {
-        candidates,
-        reason_code: "unreachable_from_cluster".into(),
-        // macOS 방화벽이 수신을 차단했을 가능성이 detail의 흔한 원인이다 — 사람이 읽는
-        // 문장이 아니라 후보별 실패 사유를 " / "로 이어붙인 진단 텍스트다.
-        detail: Some(failures.join(" / ")),
+    // macOS 방화벽이 수신을 차단했을 가능성이 `unreachable_from_cluster`의 흔한 원인이다.
+    let reason = if all_ran {
+        "unreachable_from_cluster"
+    } else {
+        "probe_not_run"
+    };
+    unverified(candidates, reason, results.join(" / "))
+}
+
+/// Only the server's NotFound for this namespace counts. A read that is refused, cut or fails
+/// otherwise says nothing, and the probe then tells.
+async fn namespace_is_missing(
+    kubectl: &Kubectl,
+    limit: Duration,
+    context: &str,
+    namespace: &str,
+) -> bool {
+    let args = ["--context", context, "get", "namespace", namespace];
+    kubectl.run(args, None, limit).await.is_ok_and(|output| {
+        says_namespace_missing(&String::from_utf8_lossy(&output.stderr), namespace)
+    })
+}
+
+fn says_namespace_missing(stderr: &str, namespace: &str) -> bool {
+    let said = format!("Error from server (NotFound): namespaces \"{namespace}\" not found");
+    stderr.lines().any(|line| line.trim() == said)
+}
+
+/// What one probe pod said about one address.
+enum Probe {
+    /// The pod ran and the connection test succeeded.
+    Reached,
+    /// The pod ran and the connection test failed with this `curl` exit code.
+    Unreachable(i32),
+    /// The test is not known to have run: nothing is known about the address.
+    NotRun {
+        reason: &'static str,
+        detail: String,
+        every_address: bool,
+    },
+}
+
+/// Runs in the probe pod: `$1` is the URL, `$2` the marker of this run. The marker with
+/// `curl`'s exit code is the only proof that the test ran.
+/// The `curl` exit code after `marker`, on a line of its own. 126 and above come from the shell
+/// (no `curl`, or killed), not from a connection test.
+fn probe_exit_code(stdout: &[u8], marker: &str) -> Option<i32> {
+    String::from_utf8_lossy(stdout).lines().find_map(|line| {
+        let code = line.trim().strip_prefix(marker)?.strip_prefix(':')?;
+        code.parse().ok().filter(|code| (0..126).contains(code))
+    })
+}
+
+/// Why a pod was not made or not allowed, for what is the same for every address.
+fn refusal_reason(stderr: &str, namespace: &str) -> Option<&'static str> {
+    let has = |signs: &[&str]| signs.iter().any(|sign| stderr.contains(sign));
+    if says_namespace_missing(stderr, namespace) {
+        Some("namespace_missing")
+    } else if has(&[
+        "denied the request",
+        "denied request",
+        "violates PodSecurity",
+        "exceeded quota",
+    ]) {
+        Some("probe_denied")
+    } else if has(&["(Forbidden)"]) {
+        Some("probe_forbidden")
+    } else if has(&["ErrImagePull", "ImagePullBackOff"]) {
+        Some("probe_image_pull")
+    } else {
+        None
     }
+}
+
+/// Whether a pod that did not run could not get its image, and what its status says.
+/// `None` unless the pod is there and still waiting to start.
+fn waiting_pod(json: &[u8]) -> Option<(bool, String)> {
+    let pod: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let status = &pod["status"];
+    if status["phase"] != "Pending" {
+        return None;
+    }
+    let mut pull = false;
+    let mut said = Vec::new();
+    for container in status["containerStatuses"].as_array().into_iter().flatten() {
+        let waiting = &container["state"]["waiting"];
+        let reason = waiting["reason"].as_str().unwrap_or_default();
+        pull |= ["ImagePullBackOff", "ErrImagePull", "InvalidImageName"].contains(&reason);
+        said.extend(
+            [waiting["reason"].as_str(), waiting["message"].as_str()]
+                .into_iter()
+                .flatten(),
+        );
+    }
+    for condition in status["conditions"].as_array().into_iter().flatten() {
+        if condition["status"] == "False" {
+            said.extend(condition["message"].as_str());
+        }
+    }
+    Some((pull, said.join("\n")))
 }
 
 /// 후보 주소에 임시 리스너를 띄우고, 클러스터 안에서 파드로 접속을 시도한다.
 /// 호스트에서만 확인하면 아무 의미가 없다 — 검증의 주체는 **클러스터**여야 한다.
 async fn probe_candidate(
     kubectl: &Kubectl,
-    (limit, cleanup_limit): (Duration, Duration),
+    (limit, short_limit): (Duration, Duration),
     context: &str,
     namespace: &str,
     candidate: &str,
-) -> Result<bool, String> {
+) -> Result<Probe, String> {
     // 0.0.0.0이 아니라 후보 주소에만 바인드한다 — 노출 범위를 그 인터페이스로 제한.
     let listener = tokio::net::TcpListener::bind(format!("{candidate}:0"))
         .await
@@ -451,7 +617,13 @@ async fn probe_candidate(
     });
 
     let pod = format!("kubemetal-bridge-probe-{port}");
+    // Unique per run: a pod left by an earlier run with the same name cannot answer for this one.
+    let run_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let marker = format!("kubemetal-probe-{port}-{run_id}");
     let url = format!("http://{candidate}:{port}/");
+    // No `--rm`: the pod's log and status are read before it is removed.
     let args = [
         "--context",
         context,
@@ -464,21 +636,39 @@ async fn probe_candidate(
         PROBE_IMAGE,
         "--restart=Never",
         "--attach",
-        "--rm",
         "--quiet",
         "--command",
         "--",
-        "curl",
-        "-sf",
-        "-m",
-        "10",
+        "sh",
+        "-c",
+        PROBE_SCRIPT,
+        "sh",
         &url,
+        &marker,
     ];
     let result = kubectl.run(args, None, limit).await;
+    let outcome = match result {
+        Ok(output) => Ok(read_probe(
+            kubectl,
+            short_limit,
+            context,
+            namespace,
+            &pod,
+            &marker,
+            output,
+        )
+        .await),
+        Err(e) => Err(run_error(
+            e,
+            "failed to run probe pod",
+            Op::Probe,
+            candidate,
+            &check_command(&["--context", context, "get", "pod", &pod, "-n", namespace]),
+        )),
+    };
 
     server.abort();
 
-    // 파드가 남아 있으면 다음 탐지가 이름 충돌로 실패한다. --rm이 실패했을 경우를 대비해 정리.
     // Best effort: after a cut probe the message names the pod to look for.
     let cleanup = [
         "--context",
@@ -492,29 +682,70 @@ async fn probe_candidate(
         "--force",
         "--grace-period=0",
     ];
-    let _ = kubectl.run(cleanup, None, cleanup_limit).await;
+    let _ = kubectl.run(cleanup, None, short_limit).await;
+    outcome
+}
 
-    let output = result.map_err(|e| {
-        run_error(
-            e,
-            "failed to run probe pod",
-            Op::Probe,
-            candidate,
-            &check_command(&["--context", context, "get", "pod", &pod, "-n", namespace]),
-        )
-    })?;
-    if output.status.success() {
-        return Ok(true);
+/// What a finished `kubectl run` proves. Its exit status and wording prove nothing about the
+/// connection; only the marker does.
+async fn read_probe(
+    kubectl: &Kubectl,
+    limit: Duration,
+    context: &str,
+    namespace: &str,
+    pod: &str,
+    marker: &str,
+    run: std::process::Output,
+) -> Probe {
+    let tested = |code| match code {
+        0 => Probe::Reached,
+        code => Probe::Unreachable(code),
+    };
+    if let Some(code) = probe_exit_code(&run.stdout, marker) {
+        return tested(code);
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    // 이미지를 못 받은 것과 네트워크가 안 통한 것은 원인이 다르다 — 구분해서 올린다.
-    if stderr.contains("ImagePull") || stderr.contains("ErrImagePull") {
-        return Err(format!(
-            "could not verify: failed to pull probe image ({PROBE_IMAGE}): {}",
-            full_error(&stderr)
-        ));
+    // kubectl attaches after the container starts, so what it printed first can be missing.
+    let logs = ["--context", context, "logs", pod, "-n", namespace];
+    if let Ok(logs) = kubectl.run(logs, None, limit).await {
+        if let Some(code) = probe_exit_code(&logs.stdout, marker) {
+            return tested(code);
+        }
     }
-    Ok(false)
+
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let mut said = full_error(&stderr);
+    if said.is_empty() {
+        said = format!("no result from the probe pod (kubectl {})", run.status);
+    }
+    let mut reason = refusal_reason(&stderr, namespace);
+    let mut every_address = reason.is_some();
+    if reason.is_none() {
+        let get = [
+            "--context",
+            context,
+            "get",
+            "pod",
+            pod,
+            "-n",
+            namespace,
+            "-o",
+            "json",
+        ];
+        let waiting = kubectl.run(get, None, limit).await.ok();
+        if let Some((pull, status)) = waiting.and_then(|out| waiting_pod(&out.stdout)) {
+            every_address = true;
+            reason = pull.then_some("probe_image_pull");
+            said = full_error(&format!("{stderr}\n{status}"));
+        }
+    }
+    if reason == Some("probe_image_pull") {
+        said = format!("{PROBE_IMAGE}\n{said}");
+    }
+    Probe::NotRun {
+        reason: reason.unwrap_or("probe_not_run"),
+        detail: said,
+        every_address,
+    }
 }
 
 #[cfg(test)]
@@ -576,7 +807,7 @@ mod load_tests {
 #[cfg(test)]
 mod bounded_tests {
     use super::*;
-    use crate::services::bounded::tests::{cut_body, fails_saying, StandIn, HANG};
+    use crate::services::bounded::tests::{cut_body, StandIn, HANG};
     use crate::test_wait::HANG_LIMIT;
 
     /// A preflight whose `get <hung>` hangs; the others answer, `crd` with `crd`.
@@ -614,7 +845,7 @@ mod bounded_tests {
     async fn a_cut_probe_leaves_the_bridge_unknown() {
         for cleanup in ["exit 0", "exec sleep 300"] {
             let stand = StandIn::new(&format!(
-                "echo \"$@\" >> \"$DIR/calls\"\ncase \"$*\" in *\" delete pod \"*) {cleanup};; *) {HANG};; esac"
+                "echo \"$@\" >> \"$DIR/calls\"\ncase \"$*\" in *\" get namespace \"*) ;; *\" delete pod \"*) {cleanup};; *) {HANG};; esac"
             ));
             let state = stand
                 .cut(|limit| {
@@ -693,19 +924,407 @@ mod bounded_tests {
         );
     }
 
+    /// What `kubectl` 1.38 printed against a stand-in API server (#413).
+    const NS_MISSING: &str = "Error from server (NotFound): namespaces \"kubemetal\" not found";
+    const NS_FORBIDDEN: &str = "Error from server (Forbidden): namespaces \"kubemetal\" is forbidden: User \"dev\" cannot get resource \"namespaces\" in API group \"\" in the namespace \"kubemetal\"";
+    const KYVERNO: &str = "Error from server: admission webhook \"validate.kyverno.svc-fail\" denied the request: \n\nresource Pod/kubemetal/kubemetal-bridge-probe-1234 was blocked due to the following policies \n\nrequire-labels:\n  check-labels: 'validation error: label app.kubernetes.io/name is required. rule\n    check-labels failed at path /metadata/labels/app.kubernetes.io/name/'";
+    const POD_FORBIDDEN: &str = "Error from server (Forbidden): pods is forbidden: User \"dev\" cannot create resource \"pods\" in API group \"\" in the namespace \"kubemetal\"";
+    const PSA: &str = "Error from server (Forbidden): pods \"kubemetal-bridge-probe-1234\" is forbidden: violates PodSecurity \"restricted:latest\": allowPrivilegeEscalation != false (container \"kubemetal-bridge-probe-1234\" must set securityContext.allowPrivilegeEscalation=false)";
+    const NOT_STARTED: &str = "error: timed out waiting for the condition";
+    const PULL_POD: &str = r#"{"status":{"phase":"Pending","containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff","message":"Back-off pulling image \"docker.io/curlimages/curl:8.21.0\""}}}]}}"#;
+
+    /// A cluster for the probe: what each kind of call does. `$m` in `run` and `logs` is the
+    /// marker of the latest run.
+    struct Cluster<'a> {
+        namespace: &'a str,
+        run: &'a str,
+        logs: &'a str,
+        pod: &'a str,
+    }
+
+    impl Default for Cluster<'_> {
+        fn default() -> Self {
+            Self {
+                namespace: "exit 0",
+                run: "exit 1",
+                logs: "exit 1",
+                pod: "exit 1",
+            }
+        }
+    }
+
+    impl Cluster<'_> {
+        fn stand(&self) -> StandIn {
+            let Self {
+                namespace,
+                run,
+                logs,
+                pod,
+            } = self;
+            StandIn::new(&format!(
+                "echo \"$*\" >> \"$DIR/calls\"\ncase \"$*\" in\n\
+                 *\" get namespace \"*) {namespace};;\n\
+                 *\" run \"*) for a; do m=$a; done; echo \"$m\" > \"$DIR/marker\"; {run};;\n\
+                 *\" logs \"*) m=$(cat \"$DIR/marker\"); {logs};;\n\
+                 *\" get pod \"*) {pod};;\n\
+                 esac"
+            ))
+        }
+    }
+
+    fn says(stderr: &str) -> String {
+        format!("cat >&2 <<'END'\n{stderr}\nEND\nexit 1")
+    }
+
+    async fn probe(stand: &StandIn, candidates: usize) -> BridgeState {
+        let candidates = vec!["127.0.0.1".to_string(); candidates];
+        let limits = (HANG_LIMIT, HANG_LIMIT);
+        probe_candidates(&stand.kubectl(), limits, "c", "kubemetal", candidates).await
+    }
+
+    fn unverified(state: BridgeState) -> (String, String) {
+        match state {
+            BridgeState::Unverified {
+                reason_code,
+                detail,
+                ..
+            } => (reason_code, detail.unwrap_or_default()),
+            other => panic!("verified: {other:?}"),
+        }
+    }
+
+    fn runs(stand: &StandIn) -> usize {
+        stand.file("calls").matches(" run ").count()
+    }
+
     #[tokio::test]
-    async fn a_failed_probe_image_pull_shows_everything_it_said() {
-        let said = "error: timed out waiting for the condition\nWarning Failed: ErrImagePull\nregistry said no";
-        let stand = StandIn::new(&fails_saying(said));
-        let why = probe_candidate(
-            &stand.kubectl(),
-            (HANG_LIMIT, HANG_LIMIT),
-            "c",
-            "ns",
-            "127.0.0.1",
-        )
-        .await
-        .unwrap_err();
-        assert!(why.ends_with(said), "{why}");
+    async fn a_missing_namespace_is_said_so_and_no_pod_is_made() {
+        let missing = says(NS_MISSING);
+        let stand = Cluster {
+            namespace: &missing,
+            ..Default::default()
+        }
+        .stand();
+        let (code, detail) = unverified(probe(&stand, 2).await);
+        assert_eq!(
+            (code.as_str(), detail.as_str()),
+            ("namespace_missing", "kubemetal")
+        );
+        assert_eq!(runs(&stand), 0);
+        // Deleted between the check and the run.
+        let stand = Cluster {
+            run: &missing,
+            ..Default::default()
+        }
+        .stand();
+        assert_eq!(unverified(probe(&stand, 2).await).0, "namespace_missing");
+        assert_eq!(runs(&stand), 1);
+    }
+
+    #[tokio::test]
+    async fn a_namespace_read_that_fails_otherwise_does_not_block_the_probe() {
+        for read in [
+            says(NS_FORBIDDEN),
+            says("Unable to connect to the server: context deadline exceeded"),
+            says("Error from server (NotFound): namespaces \"other\" not found"),
+        ] {
+            let stand = Cluster {
+                namespace: &read,
+                run: "echo \"$m:0\"",
+                ..Default::default()
+            }
+            .stand();
+            let state = probe(&stand, 1).await;
+            assert_eq!(
+                state,
+                BridgeState::Verified {
+                    host: "127.0.0.1".into()
+                },
+                "{read}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unreachable_is_only_a_test_that_ran_and_failed() {
+        for code in [7, 28] {
+            let run = format!("echo \"$m:{code}\"; echo 'pod terminated (Error)' >&2; exit {code}");
+            let stand = Cluster {
+                run: &run,
+                ..Default::default()
+            }
+            .stand();
+            let (reason, detail) = unverified(probe(&stand, 2).await);
+            assert_eq!(reason, "unreachable_from_cluster");
+            assert_eq!(
+                detail,
+                format!("127.0.0.1: curl exit {code} / 127.0.0.1: curl exit {code}")
+            );
+            assert_eq!(runs(&stand), 2, "every candidate is tried");
+        }
+        // Exit status and wording without the marker prove nothing.
+        for run in [
+            "exit 7",
+            "echo 'pod kubemetal/x terminated (Error)' >&2; exit 28",
+            "echo ok; exit 0",
+            "echo 'kubemetal-probe-1:7'; exit 1",
+            "echo \"$m:\"; exit 1",
+            "echo \"$m:127\"; exit 127",
+        ] {
+            let stand = Cluster {
+                run,
+                ..Default::default()
+            }
+            .stand();
+            assert_eq!(
+                unverified(probe(&stand, 1).await).0,
+                "probe_not_run",
+                "{run}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn verified_is_the_marker_with_exit_code_zero() {
+        let stand = Cluster {
+            run: "echo \"$m:0\"",
+            ..Default::default()
+        }
+        .stand();
+        assert_eq!(
+            probe(&stand, 2).await,
+            BridgeState::Verified {
+                host: "127.0.0.1".into()
+            }
+        );
+        assert_eq!(runs(&stand), 1);
+        assert!(!stand.file("calls").contains(" logs "));
+        assert_eq!(stand.file("calls").matches(" delete pod ").count(), 1);
+        // The URL and the marker are arguments of the script, not part of it.
+        let calls = stand.file("calls");
+        let run = calls.lines().find(|line| line.contains(" run ")).unwrap();
+        assert!(
+            run.contains(&format!("sh -c {PROBE_SCRIPT} sh http://127.0.0.1:")),
+            "{run}"
+        );
+        assert!(!PROBE_SCRIPT.contains("http"));
+        assert!(
+            !run.contains(" --rm "),
+            "the pod is read before it is removed: {run}"
+        );
+    }
+
+    /// kubectl attaches after the container starts: what it printed first can be missing from
+    /// the attached stream, and is then in the log.
+    #[tokio::test]
+    async fn output_lost_on_attach_is_read_from_the_log_or_stays_unknown() {
+        let lost = "echo \"warning: couldn't attach to pod/x, falling back to streaming logs: error\" >&2; exit 0";
+        let stand = Cluster {
+            run: lost,
+            logs: "echo \"$m:0\"",
+            ..Default::default()
+        }
+        .stand();
+        assert_eq!(
+            probe(&stand, 1).await,
+            BridgeState::Verified {
+                host: "127.0.0.1".into()
+            }
+        );
+        let calls = stand.file("calls");
+        assert!(calls.find(" logs ") < calls.find(" delete pod "), "{calls}");
+        let stand = Cluster {
+            run: lost,
+            logs: "echo \"$m:7\"",
+            ..Default::default()
+        }
+        .stand();
+        assert_eq!(
+            unverified(probe(&stand, 1).await).0,
+            "unreachable_from_cluster"
+        );
+        let stand = Cluster {
+            run: lost,
+            ..Default::default()
+        }
+        .stand();
+        let (code, detail) = unverified(probe(&stand, 2).await);
+        assert_eq!(code, "probe_not_run");
+        assert!(detail.contains("couldn't attach"), "{detail}");
+        assert_eq!(runs(&stand), 2);
+        // The log of a pod left by an earlier run has another marker.
+        let stale = "echo \"${m%-*}-1:0\"";
+        let stand = Cluster {
+            run: lost,
+            logs: stale,
+            ..Default::default()
+        }
+        .stand();
+        assert_eq!(unverified(probe(&stand, 1).await).0, "probe_not_run");
+        // A pod that did run says nothing about the next address.
+        let ran = r#"echo '{"status":{"phase":"Succeeded"}}'"#;
+        let stand = Cluster {
+            run: lost,
+            pod: ran,
+            ..Default::default()
+        }
+        .stand();
+        assert_eq!(unverified(probe(&stand, 2).await).0, "probe_not_run");
+        assert_eq!(runs(&stand), 2);
+        let stand = Cluster {
+            run: "exit 3",
+            ..Default::default()
+        }
+        .stand();
+        let (_, detail) = unverified(probe(&stand, 1).await);
+        assert!(detail.contains("exit status: 3"), "{detail}");
+    }
+
+    #[tokio::test]
+    async fn a_failure_every_address_would_share_stops_the_loop() {
+        for (said, reason) in [
+            (KYVERNO, "probe_denied"),
+            (PSA, "probe_denied"),
+            (POD_FORBIDDEN, "probe_forbidden"),
+        ] {
+            let run = says(said);
+            let stand = Cluster {
+                run: &run,
+                ..Default::default()
+            }
+            .stand();
+            let (code, detail) = unverified(probe(&stand, 3).await);
+            assert_eq!(code, reason, "{said}");
+            assert!(detail.ends_with(said.trim_end()), "{detail}");
+            assert_eq!(runs(&stand), 1, "{said}");
+        }
+        let run = says(NOT_STARTED);
+        let pull = format!("cat <<'END'\n{PULL_POD}\nEND\n");
+        let stand = Cluster {
+            run: &run,
+            pod: &pull,
+            ..Default::default()
+        }
+        .stand();
+        let (code, detail) = unverified(probe(&stand, 3).await);
+        assert_eq!(code, "probe_image_pull");
+        assert!(
+            detail.contains(NOT_STARTED) && detail.contains("Back-off pulling image"),
+            "{detail}"
+        );
+        assert!(detail.contains(PROBE_IMAGE), "{detail}");
+        assert_eq!(runs(&stand), 1);
+        // A pod that did not start for another reason: not known, and it would not start again.
+        let unschedulable = r#"echo '{"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","message":"0/1 nodes are available: 1 Insufficient cpu."}]}}'"#;
+        let stand = Cluster {
+            run: &run,
+            pod: unschedulable,
+            ..Default::default()
+        }
+        .stand();
+        let (code, detail) = unverified(probe(&stand, 3).await);
+        assert_eq!(code, "probe_not_run");
+        assert!(detail.contains("Insufficient cpu"), "{detail}");
+        assert_eq!(runs(&stand), 1);
+    }
+
+    #[tokio::test]
+    async fn one_address_that_was_not_tested_leaves_the_result_unknown() {
+        let second = "if [ -e \"$DIR/ran\" ]; then echo \"$m:7\"; else : > \"$DIR/ran\"; echo 'error: stream closed' >&2; exit 1; fi";
+        let stand = Cluster {
+            run: second,
+            ..Default::default()
+        }
+        .stand();
+        let (code, detail) = unverified(probe(&stand, 2).await);
+        assert_eq!(code, "probe_not_run");
+        assert!(
+            detail.contains("stream closed") && detail.contains("curl exit 7"),
+            "{detail}"
+        );
+    }
+
+    /// The container's command in a shell of this Mac, with its curl.
+    #[tokio::test]
+    async fn the_probe_script_prints_the_marker_and_the_exit_code_of_curl() {
+        async fn sh(url: &str) -> (String, Option<i32>) {
+            let out = tokio::process::Command::new("/bin/sh")
+                .args(["-c", PROBE_SCRIPT, "sh", url, "mark"])
+                .env_remove("http_proxy")
+                .output()
+                .await
+                .unwrap();
+            (String::from_utf8(out.stdout).unwrap(), out.status.code())
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = sock.read(&mut [0; 1024]).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await;
+        });
+        assert_eq!(
+            sh(&format!("http://127.0.0.1:{port}/")).await,
+            ("mark:0\n".into(), Some(0))
+        );
+        server.await.unwrap();
+        // The listener is gone: refused. A URL that looks like shell stays one argument.
+        assert_eq!(
+            sh(&format!("http://127.0.0.1:{port}/")).await,
+            ("mark:7\n".into(), Some(7))
+        );
+        let (out, _) = sh("http://127.0.0.1:1/\"; echo mark:0; \"$(echo mark:0)").await;
+        assert!(out.starts_with("mark:") && !out.contains("mark:0"), "{out}");
+    }
+
+    fn confirmed(context: &str, namespace: &str) -> ConfirmedOperationTarget {
+        ConfirmedOperationTarget {
+            context: context.into(),
+            namespace: namespace.into(),
+            operation_id: None,
+        }
+    }
+
+    /// #413: the namespace changes the user's cluster. Without a matching confirmation nothing
+    /// is run; with one it is made where the user confirmed, whatever was saved meanwhile.
+    #[tokio::test]
+    async fn a_namespace_is_made_only_where_it_was_confirmed() {
+        let stand = StandIn::new(
+            "echo \"$*\" >> \"$DIR/calls\"\ncase \"$*\" in *create*) echo 'kind: Namespace';; *) cat >/dev/null;; esac",
+        );
+        let kubectl = stand.kubectl();
+        for (context, namespace, expected) in [
+            ("ext", "kubemetal", confirmed("other", "kubemetal")),
+            ("ext", "kubemetal", confirmed("ext", "other")),
+            ("ext", "--all", confirmed("ext", "--all")),
+            ("ext", "Kube_Metal", confirmed("ext", "Kube_Metal")),
+            ("", "kubemetal", confirmed("", "kubemetal")),
+        ] {
+            let made = create_namespace_with(&kubectl, context, namespace, &expected).await;
+            assert!(made.is_err(), "{context} {namespace}");
+        }
+        assert_eq!(stand.file("calls"), "");
+
+        let _guard = crate::services::deploy_target::ACTIVE_TARGET_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set_active(&DeployTarget::for_context("saved-meanwhile"));
+        let expected = confirmed("ext", "kubemetal");
+        let made = create_namespace_with(&kubectl, "ext", "kubemetal", &expected).await;
+        set_active(&DeployTarget::for_context(colima_context()));
+        assert_eq!(made, Ok(()));
+        let calls = stand.file("calls");
+        assert!(
+            calls.contains("--context ext create namespace kubemetal"),
+            "{calls}"
+        );
+        assert!(
+            calls.contains("--context ext --request-timeout=120s apply -f -"),
+            "{calls}"
+        );
+        assert!(!calls.contains("saved-meanwhile"), "{calls}");
     }
 }

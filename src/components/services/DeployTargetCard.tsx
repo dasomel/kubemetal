@@ -26,6 +26,7 @@ export const DeployTargetCard: React.FC = () => {
     patchTarget,
     runPreflight,
     detectBridge,
+    createNamespace,
     save,
   } = useDeployTarget();
   const { t } = useTranslation();
@@ -205,6 +206,16 @@ export const DeployTargetCard: React.FC = () => {
                     {t(`deployTarget.bridgeReason.${bridge.reason_code}`)}
                     {bridge.detail ? ` — ${errorText(bridge.detail, t)}` : ''}
                   </div>
+                  {bridge.reason_code === 'namespace_missing' && (
+                    <button
+                      type="button"
+                      onClick={() => void createNamespace()}
+                      disabled={busy !== null}
+                      className="mt-1.5 py-1 px-2.5 bg-surface hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-ink text-caption rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      {busy === 'namespace' ? t('deployTarget.createNamespaceBusy') : t('deployTarget.createNamespace')}
+                    </button>
+                  )}
                   {bridge.candidates.length > 0 && (
                     <div className="text-inkFaint mt-0.5">
                       {t('deployTarget.bridgeCandidates', { list: bridge.candidates.join(', ') })}

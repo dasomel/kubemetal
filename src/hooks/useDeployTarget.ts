@@ -3,6 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { BridgeState, DeployTarget, PreflightReport } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { confirmDeployOperation } from '../lib/confirmDeployOperation';
+import { createNamespaceThenDetect } from '../lib/createNamespace';
 import { isExternalTarget } from '../lib/deployTargetScope';
 
 export function useManagedColimaContext() {
@@ -70,7 +72,7 @@ export function useDeployTarget() {
   const [contextsError, setContextsError] = useState<string | null>(null);
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
   const [preflightError, setPreflightError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<null | 'preflight' | 'bridge' | 'save'>(null);
+  const [busy, setBusy] = useState<null | 'preflight' | 'bridge' | 'namespace' | 'save'>(null);
 
   const loadContexts = useCallback(async () => {
     try {
@@ -127,6 +129,13 @@ export function useDeployTarget() {
     }
   }, [target]);
 
+  /** A result belongs to the context and namespace it was asked for, not to what was picked since. */
+  const setBridgeFor = useCallback((asked: DeployTarget, bridge: BridgeState) => {
+    setTarget((prev) =>
+      prev && prev.context === asked.context && prev.namespace === asked.namespace ? { ...prev, bridge } : prev,
+    );
+  }, [setTarget]);
+
   const detectBridge = useCallback(async () => {
     if (!target) return;
     setBusy('bridge');
@@ -135,15 +144,33 @@ export function useDeployTarget() {
         context: target.context,
         namespace: target.namespace,
       });
-      patchTarget({ bridge });
+      setBridgeFor(target, bridge);
     } catch (err) {
       // 탐지 자체가 실패한 경우도 미검증으로 남긴다 — 임의 주소를 채우지 않는다.
       // 실패 상세는 언어중립 detail로 전달한다(D31) — IPC 오류 문자열은 영문 기술 상세다.
-      patchTarget({ bridge: { kind: 'unverified', candidates: [], reason_code: 'not_probed', detail: String(err) } });
+      setBridgeFor(target, { kind: 'unverified', candidates: [], reason_code: 'not_probed', detail: String(err) });
     } finally {
       setBusy(null);
     }
-  }, [target, patchTarget]);
+  }, [target, setBridgeFor]);
+
+  /** #413: the bridge probe needs the namespace. It is created only after a confirmation. */
+  const createNamespace = useCallback(async () => {
+    if (!target) return;
+    setBusy('namespace');
+    try {
+      const error = await createNamespaceThenDetect(target, {
+        confirm: (context, namespace) => confirmDeployOperation(t, 'create_namespace', context, namespace),
+        create: (args) => invoke<void>('create_target_namespace', args),
+        detect: detectBridge,
+      });
+      if (error !== null) {
+        setBridgeFor(target, { kind: 'unverified', candidates: [], reason_code: 'namespace_missing', detail: error });
+      }
+    } finally {
+      setBusy(null);
+    }
+  }, [target, t, detectBridge, setBridgeFor]);
 
   const save = useCallback(async () => {
     if (!target) return;
@@ -193,6 +220,7 @@ export function useDeployTarget() {
     patchTarget,
     runPreflight,
     detectBridge,
+    createNamespace,
     save,
     reload,
   };
