@@ -5,13 +5,15 @@
   "task": "Fix #412 parts A-C: unread cluster state shown as unread, one shared status poll, bounded runs ended at quit",
   "changeContext": {
     "paths": [
-      "src-tauri/**",
       ".agents/**",
       ".agents/evals/traces/2026-12-status-first-read.json",
       "docs/02-requirements.md",
       "docs/03-mvp-design.md",
       "docs/mistakes-log.md",
+      "src-tauri/**",
       "src-tauri/src/commands/colima.rs",
+      "src-tauri/src/commands/port_forward/external.rs",
+      "src-tauri/src/commands/prefect.rs",
       "src-tauri/src/lib.rs",
       "src-tauri/src/services/bounded.rs",
       "src-tauri/src/services/bounded/tests.rs",
@@ -21,15 +23,20 @@
       "src/components/pipeline/PipelineView.tsx",
       "src/components/services/ProvisionPanel.tsx",
       "src/hooks/useColima.ts",
+      "src/hooks/useDeployTarget.ts",
       "src/hooks/usePrefect.ts",
       "src/i18n/translations.ts",
       "src/lib/clusterView.ts",
       "src/lib/latestOnly.ts",
       "src/lib/sharedRead.ts",
+      "src/types/ipc.ts",
       "tests/frontend/action-errors.test.mjs",
       "tests/frontend/bridge-hooks.test.mjs",
       "tests/frontend/cluster-read.test.mjs",
       "tests/frontend/cluster-view.test.mjs",
+      "tests/frontend/forward-state.test.mjs",
+      "tests/frontend/stale-forwards.test.mjs",
+      "tests/frontend/unread-pipeline.test.mjs",
       "tests/frontend/unread-states.test.mjs"
     ]
   },
@@ -80,18 +87,59 @@
       ]
     },
     {
-      "id": "e6",
-      "type": "completion_claim",
-      "summary": "Parts A to C hold in tests. Not verified: the running Tauri app, its screens and Cmd+Q, a real hung cluster, a real colima status that hangs, window visibility in WKWebView.",
+      "id": "e8",
+      "type": "scope_check",
+      "summary": "Review of PR #418 (429fe16): one MEDIUM (a hanging Prefect read froze the shared state) and the LOWs L1-L5, L7, L8, L10. L9 goes to a later issue; L6 was not described to this session."
+    },
+    {
+      "id": "e9",
+      "type": "reproduction",
+      "summary": "Tests failed first: the import check and ps never returned, and the new frontend tests failed.",
       "evidence": [
-        "e4",
-        "e5"
+        "test:two new Rust tests failed with 'never returned' before the limits",
+        "test:pnpm test:frontend before the change: 318 passed, 8 failed"
       ]
     },
     {
-      "id": "e7",
+      "id": "e10",
+      "type": "bug_fix",
+      "summary": "60 s import and 10 s ps limits, a cut import is null, a 180 s bound on shared reads, and the listed review fixes."
+    },
+    {
+      "id": "e11",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "On commit cba116f; only this trace changed afterwards. tests/rag and the simulated GPU script were not rerun: none of their inputs changed.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1107 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy -D warnings: exit 0",
+        "test:pnpm test:frontend 326 passed; tsc, design.md lint, pnpm build, CI checks, unittest mlx/support/cumetal/kagent, airgap tests, license check, k3s cred port repair: exit 0"
+      ]
+    },
+    {
+      "id": "e12",
+      "type": "verification",
+      "status": "passed",
+      "summary": "13 mutations of the new conditions each failed a test, the reviewer's four survivors among them.",
+      "scope": "Stand-in processes and component renders; the running app was not observed by this session",
+      "evidence": [
+        "test:13 mutations each made a test fail"
+      ]
+    },
+    {
+      "id": "e13",
+      "type": "completion_claim",
+      "summary": "Parts A to C and the review findings hold in tests. Not verified by this session: the running app, a real hung cluster, a real cold import of lm_eval against the 60 s limit, window visibility in WKWebView.",
+      "evidence": [
+        "e11",
+        "e12"
+      ]
+    },
+    {
+      "id": "e14",
       "type": "task_outcome",
-      "summary": "#412 parts A-C done on branch fix/unknown-first-read; in-app observation and parts D-E remain.",
+      "summary": "Review findings of PR #418 addressed on fix/unknown-first-read; parts D-E and L9 remain.",
       "state": "A"
     }
   ]
