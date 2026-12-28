@@ -615,7 +615,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'forward.refused.uploadFailed': '업로드 오류: {error}',
     'forward.refused.nothingDone': '작업하지 않았습니다.',
     'forward.refused.stopped': '작업을 중간에 멈췄습니다.',
-    'forward.refused.port_taken': '{service} 포트 {port}를 다른 프로그램이 사용 중입니다(저장된 배포 대상: {saved}). 그 포트를 비우거나 대시보드에서 포트포워딩을 시작하세요.',
+    'forward.refused.port_taken': '{service} 포트 {port}번을 다른 프로그램이 사용 중입니다(저장된 배포 대상: {saved}). 그 포트를 비우거나 대시보드에서 포트포워딩을 시작하세요.',
     'forward.refused.target_changed_during_upload': '백업을 올리는 동안 저장된 배포 대상이 바뀌었습니다. 업로드는 시작할 때 저장되어 있던 대상({target})으로 갔습니다. 지금 저장된 대상({saved})에 백업하려면 다시 실행하세요.',
     'pipeline.evalUnavailable': '저장된 대상에서 조회 불가',
     'forward.refused.partial': '중단 전에 {sent}건은 이전 주소로 이미 전송되었습니다.',
