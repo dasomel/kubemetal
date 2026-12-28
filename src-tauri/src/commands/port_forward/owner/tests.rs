@@ -16,6 +16,17 @@ const SOURCE: &str = r#"
 #include <sys/wait.h>
 #include <unistd.h>
 
+// Whether a socket inherited across the exec below is on `port`.
+static int inherited(int port) {
+    for (int fd = 3; fd < 16; fd++) {
+        struct sockaddr_storage a;
+        socklen_t n = sizeof a;
+        if (!getsockname(fd, (void *)&a, &n) && ntohs(((struct sockaddr_in *)&a)->sin_port) == port)
+            return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "--parent")) {
         if (fork() == 0) { execv(argv[2], argv + 2); _exit(1); }
@@ -24,9 +35,11 @@ int main(int argc, char **argv) {
     }
     const char *address = getenv("STAND_IN_ADDRESS");
     if (!address) address = "127.0.0.1";
+    int listened = 0;
     for (int i = 1; i < argc; i++) {
         if (!strchr(argv[i], ':') || !strcmp(address, "none")) continue;
         int port = atoi(argv[i]), v6 = strchr(address, ':') != NULL, s;
+        if (port && inherited(port)) { listened = port; continue; }
         struct sockaddr_in a = {0};
         struct sockaddr_in6 b = {0};
         a.sin_family = AF_INET; a.sin_port = htons(port);
@@ -38,8 +51,22 @@ int main(int argc, char **argv) {
         if (v6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
         if (bind(s, v6 ? (void *)&b : (void *)&a, v6 ? sizeof b : sizeof a) || listen(s, 4))
             return 1;
+        listened = port;
+        // Port 0: the kernel chose one while binding it, so no one else can take it first.
+        // The command line has to name it, so this process runs again with it: same pid,
+        // same socket, same environment.
+        if (!port) {
+            socklen_t n = v6 ? sizeof b : sizeof a;
+            static char word[64];
+            if (getsockname(s, v6 ? (void *)&b : (void *)&a, &n)) return 1;
+            int chosen = ntohs(v6 ? b.sin6_port : a.sin_port);
+            snprintf(word, sizeof word, "%d%s", chosen, strchr(argv[i], ':'));
+            argv[i] = word;
+            execv(argv[0], argv);
+            return 1;
+        }
     }
-    printf("ready %d\n", getpid());
+    printf("ready %d %d\n", getpid(), listened);
     fflush(stdout);
     for (;;) pause();
 }
@@ -77,7 +104,14 @@ impl Programs {
         format!("{program} --context c port-forward -n default svc/mlflow {port}:5000")
     }
 
-    fn start(&self, command: &str, envs: &[(&str, &str)]) -> (ChildGuard, i32) {
+    /// Starts `name` on a port of the kernel's choosing: the child, its pid, the port and the
+    /// command line that now names it.
+    fn listening(&self, name: &str, envs: &[(&str, &str)]) -> (ChildGuard, i32, u16, String) {
+        let (child, pid, port) = self.start(&self.command(name, 0), envs);
+        (child, pid, port, self.command(name, port))
+    }
+
+    fn start(&self, command: &str, envs: &[(&str, &str)]) -> (ChildGuard, i32, u16) {
         let mut words = command.split(' ');
         let mut child = Command::new(words.next().unwrap());
         child
@@ -86,8 +120,8 @@ impl Programs {
             .envs(envs.iter().copied())
             .stdout(Stdio::piped());
         let mut child = ChildGuard(child.spawn().unwrap());
-        let pid = ready(child.stdout.take().unwrap());
-        (child, pid)
+        let (pid, port) = ready(child.stdout.take().unwrap());
+        (child, pid, port)
     }
 }
 
@@ -97,14 +131,16 @@ impl Drop for Programs {
     }
 }
 
-fn ready(stdout: std::process::ChildStdout) -> i32 {
+/// (pid, the port it listens on or 0)
+fn ready(stdout: std::process::ChildStdout) -> (i32, u16) {
     let mut line = String::new();
     BufReader::new(stdout).read_line(&mut line).unwrap();
-    line.trim()
+    let (pid, port) = line
+        .trim()
         .strip_prefix("ready ")
-        .expect(&line)
-        .parse()
-        .unwrap()
+        .and_then(|rest| rest.split_once(' '))
+        .expect(&line);
+    (pid.parse().unwrap(), port.parse().unwrap())
 }
 
 fn me() -> Me {
@@ -114,17 +150,13 @@ fn me() -> Me {
     }
 }
 
-/// A port the stand-ins can bind on any address. One that is free on `127.0.0.1` alone can be
-/// the local port of another program's connection, which refuses a wildcard bind.
-fn free_port() -> u16 {
-    loop {
-        let v4 = TcpListener::bind(("0.0.0.0", 0)).unwrap();
-        let port = v4.local_addr().unwrap().port();
-        drop(v4);
-        if TcpListener::bind(("::", port)).is_ok() {
-            return port;
-        }
-    }
+/// A port number for a command line that no stand-in binds.
+fn unbound_port() -> u16 {
+    TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn running(child: &mut ChildGuard) -> bool {
@@ -139,9 +171,8 @@ async fn accepted(pid: i32, command: &str, port: u16, me: &Me) -> bool {
 async fn the_users_kubectl_that_listens_is_believed_and_ended() {
     let programs = Programs::new("own");
     for address in ["127.0.0.1", "0.0.0.0"] {
-        let port = free_port();
-        let command = programs.command("kubectl", port);
-        let (mut child, pid) = programs.start(&command, &[("STAND_IN_ADDRESS", address)]);
+        let (mut child, pid, port, command) =
+            programs.listening("kubectl", &[("STAND_IN_ADDRESS", address)]);
 
         let processes = [(pid, command.clone())];
         let held = verified(&processes, "c", &[], &me()).await;
@@ -166,8 +197,6 @@ type Case = (
 #[tokio::test]
 async fn a_process_that_is_not_all_of_that_is_neither_believed_nor_ended() {
     let programs = Programs::new("not");
-    let port = free_port();
-    let command = programs.command("kubectl", port);
     let cases: [Case; 5] = [
         ("another program", "other-tool", &[]),
         ("not listening", "kubectl", &[("STAND_IN_ADDRESS", "none")]),
@@ -180,14 +209,20 @@ async fn a_process_that_is_not_all_of_that_is_neither_believed_nor_ended() {
         ),
     ];
     for (case, program, envs) in cases {
-        let command = programs.command(program, port);
-        let (mut child, pid) = programs.start(&command, envs);
+        let (mut child, pid, port, command) = if case == "not listening" {
+            let port = unbound_port();
+            let command = programs.command(program, port);
+            let (child, pid, _) = programs.start(&command, envs);
+            (child, pid, port, command)
+        } else {
+            programs.listening(program, envs)
+        };
         assert!(!accepted(pid, &command, port, &me()).await, "{case}");
         assert_eq!(end_owned(&[(pid, &command)], &me()).await, 0, "{case}");
         assert!(running(&mut child), "{case}");
     }
 
-    let (mut child, pid) = programs.start(&command, &[]);
+    let (mut child, pid, port, command) = programs.listening("kubectl", &[]);
     let another_user = Me {
         uid: me().uid + 1,
         ..me()
@@ -197,19 +232,19 @@ async fn a_process_that_is_not_all_of_that_is_neither_believed_nor_ended() {
     let stale = command.replace("--context c", "--context d");
     assert!(!accepted(pid, &stale, port, &me()).await);
     // It listens on one of the two ports it names.
-    assert!(owned(pid, &command, &[port, free_port()], &me())
+    assert!(owned(pid, &command, &[port, unbound_port()], &me())
         .await
         .is_none());
     assert!(running(&mut child));
 
     // An environment that shows nothing does not show the kubeconfig either.
-    let port = free_port();
-    let command = programs.command("kubectl", port);
+    let command = programs.command("kubectl", 0);
     let mut words = command.split(' ');
     let mut bare = Command::new(words.next().unwrap());
     bare.args(words).env_clear().stdout(Stdio::piped());
     let mut bare = ChildGuard(bare.spawn().unwrap());
-    let pid = ready(bare.stdout.take().unwrap());
+    let (pid, port) = ready(bare.stdout.take().unwrap());
+    let command = programs.command("kubectl", port);
     assert!(!accepted(pid, &command, port, &me()).await);
 }
 
@@ -236,11 +271,11 @@ fn a_parent_that_cannot_be_named_is_taken_for_another_app() {
 #[tokio::test]
 async fn the_port_must_be_held_by_that_very_process() {
     let programs = Programs::new("pid");
-    let (held, other) = (free_port(), free_port());
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let other = listener.local_addr().unwrap().port();
     let command = programs.command("kubectl", other);
-    let (_quiet, pid) = programs.start(&command, &[("STAND_IN_ADDRESS", "none")]);
-    let _listener = TcpListener::bind(("127.0.0.1", other)).unwrap();
-    let (_elsewhere, _) = programs.start(&programs.command("kubectl", held), &[]);
+    let (_quiet, pid, _) = programs.start(&command, &[("STAND_IN_ADDRESS", "none")]);
+    let _elsewhere = programs.listening("kubectl", &[]);
 
     assert!(!accepted(pid, &command, other, &me()).await);
 }
@@ -248,7 +283,7 @@ async fn the_port_must_be_held_by_that_very_process() {
 #[test]
 fn a_pid_that_is_no_longer_the_checked_process_is_not_signaled() {
     let programs = Programs::new("start");
-    let (mut child, pid) = programs.start(&programs.command("kubectl", free_port()), &[]);
+    let (mut child, pid, ..) = programs.listening("kubectl", &[]);
     let mut earlier = process(pid).unwrap();
     earlier.started.1 ^= 1;
 
@@ -260,8 +295,7 @@ fn a_pid_that_is_no_longer_the_checked_process_is_not_signaled() {
 async fn a_forward_of_another_running_kubemetal_is_left_alone() {
     use std::os::unix::process::CommandExt;
     let programs = Programs::new("app");
-    let port = free_port();
-    let command = programs.command("kubectl", port);
+    let command = programs.command("kubectl", 0);
     let mut app = Command::new(programs.path("kubemetal"));
     app.arg("--parent")
         .args(command.split(' '))
@@ -270,7 +304,8 @@ async fn a_forward_of_another_running_kubemetal_is_left_alone() {
         .process_group(0);
     let mut app = ChildGuard(app.spawn().unwrap());
     let _group = GroupKill(app.id());
-    let pid = ready(app.stdout.take().unwrap());
+    let (pid, port) = ready(app.stdout.take().unwrap());
+    let command = programs.command("kubectl", port);
 
     assert!(accepted(pid, &command, port, &me()).await);
     assert_eq!(end_owned(&[(pid, &command)], &me()).await, 0);
