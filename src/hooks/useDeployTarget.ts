@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { BridgeState, DeployTarget, PreflightReport } from '../types/ipc';
@@ -16,6 +16,8 @@ export function useManagedColimaContext() {
   }, []);
   return { context, error };
 }
+
+const NOT_PROBED: BridgeState = { kind: 'unverified', candidates: [], reason_code: 'not_probed', detail: null };
 
 // 이 훅은 컴포넌트마다 독립 인스턴스다(DeployTargetCard와 ProvisionPanel이 각자 호출).
 // 한 인스턴스에서 저장해도 다른 인스턴스는 마운트 시점 복사본을 계속 렌더하므로 —
@@ -73,7 +75,10 @@ export function useDeployTarget() {
   const [contextsError, setContextsError] = useState<string | null>(null);
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
   const [preflightError, setPreflightError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<null | 'preflight' | 'bridge' | 'namespace' | 'save'>(null);
+  const [busy, setBusy] = useState<null | 'preflight' | 'bridge' | 'confirm' | 'namespace' | 'save'>(null);
+  // #415: moves when the target's context, namespace or registry does, so that a preflight
+  // asked before is not shown after.
+  const asks = useRef(0);
 
   const loadContexts = useCallback(async () => {
     try {
@@ -90,50 +95,66 @@ export function useDeployTarget() {
     void loadContexts();
   }, [loadContexts]);
 
-  /** 컨텍스트를 바꾸면 이전 대상의 사전점검·브리지 검증 결과는 무효다. */
-  const selectContext = useCallback((context: string) => {
+  const forgetPreflight = useCallback(() => {
+    asks.current += 1;
     setPreflight(null);
     setPreflightError(null);
+  }, []);
+
+  /** 컨텍스트를 바꾸면 이전 대상의 사전점검·브리지 검증 결과는 무효다. */
+  const selectContext = useCallback((context: string) => {
+    forgetPreflight();
     setTarget({
       context,
       namespace: context === managedContext ? 'default' : 'kubemetal',
       storage_class: null,
       image_registry: null,
-      bridge:
-        context === managedContext
-          ? { kind: 'keep_base' }
-          : { kind: 'unverified', candidates: [], reason_code: 'not_probed', detail: null },
+      bridge: context === managedContext ? { kind: 'keep_base' } : NOT_PROBED,
       integration_level: null,
     });
-  }, [managedContext, setTarget]);
+  }, [managedContext, setTarget, forgetPreflight]);
 
+  /** #415: the bridge result, verified or not, was found for one namespace and registry. */
   const patchTarget = useCallback((patch: Partial<DeployTarget>) => {
-    setTarget((prev) => (prev ? { ...prev, ...patch } : prev));
-  }, [setTarget]);
+    if ('namespace' in patch || 'image_registry' in patch) forgetPreflight();
+    setTarget((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...patch };
+      const moved = next.namespace !== prev.namespace || next.image_registry !== prev.image_registry;
+      return moved && next.bridge.kind !== 'keep_base' ? { ...next, bridge: NOT_PROBED } : next;
+    });
+  }, [setTarget, forgetPreflight]);
 
   const runPreflight = useCallback(async () => {
     if (!target) return;
     setBusy('preflight');
     setPreflightError(null);
+    const asked = asks.current;
     try {
-      setPreflight(
-        await invoke<PreflightReport>('preflight_deploy_target', {
-          context: target.context,
-          namespace: target.namespace,
-        }),
-      );
+      const report = await invoke<PreflightReport>('preflight_deploy_target', {
+        context: target.context,
+        namespace: target.namespace,
+      });
+      if (asked === asks.current) setPreflight(report);
     } catch (err) {
-      setPreflight(null);
-      setPreflightError(String(err));
+      if (asked === asks.current) {
+        setPreflight(null);
+        setPreflightError(String(err));
+      }
     } finally {
       setBusy(null);
     }
   }, [target]);
 
-  /** A result belongs to the context and namespace it was asked for, not to what was picked since. */
+  /** A result belongs to the context, namespace and registry it was asked for. */
   const setBridgeFor = useCallback((asked: DeployTarget, bridge: BridgeState) => {
     setTarget((prev) =>
-      prev && prev.context === asked.context && prev.namespace === asked.namespace ? { ...prev, bridge } : prev,
+      prev &&
+      prev.context === asked.context &&
+      prev.namespace === asked.namespace &&
+      prev.image_registry === asked.image_registry
+        ? { ...prev, bridge }
+        : prev,
     );
   }, [setTarget]);
 
@@ -144,6 +165,7 @@ export function useDeployTarget() {
       const bridge = await invoke<BridgeState>('detect_host_bridge', {
         context: target.context,
         namespace: target.namespace,
+        imageRegistry: target.image_registry,
       });
       setBridgeFor(target, bridge);
     } catch (err) {
@@ -158,10 +180,15 @@ export function useDeployTarget() {
   /** #413: the bridge probe needs the namespace. It is created only after a confirmation. */
   const createNamespace = useCallback(async () => {
     if (!target) return;
-    setBusy('namespace');
+    // #415: nothing is being made until the user agrees.
+    setBusy('confirm');
     try {
       const error = await createNamespaceThenDetect(target, {
-        confirm: (context, namespace) => confirmDeployOperation(t, 'create_namespace', context, namespace),
+        confirm: async (context, namespace) => {
+          const agreed = await confirmDeployOperation(t, 'create_namespace', context, namespace);
+          if (agreed) setBusy('namespace');
+          return agreed;
+        },
         create: (args) => invoke<void>('create_target_namespace', args),
         detect: detectBridge,
       });

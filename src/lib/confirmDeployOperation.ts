@@ -35,7 +35,12 @@ export async function confirmDeployOperation(
         riskClass: t(`deployOp.risk.${summary.risk_class}`),
         question: t(`deployOp.question.${action}`),
       }),
-      { title: t('deployOp.confirmationTitle'), kind: 'warning' },
+      {
+        title: t('deployOp.confirmationTitle'),
+        kind: 'warning',
+        okLabel: t('deployOp.confirm'),
+        cancelLabel: t('common.cancel'),
+      },
     );
     return confirmed ? summary : null;
   } catch (error) {
