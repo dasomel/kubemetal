@@ -30,7 +30,10 @@
       "src/lib/forwards.ts",
       "src/types/ipc.ts",
       "tests/frontend/colima-scope-labels.test.mjs",
-      "tests/frontend/stale-forwards.test.mjs"
+      "tests/frontend/stale-forwards.test.mjs",
+      "docs/03-mvp-design.md",
+      "src-tauri/src/commands/port_forward/owner.rs",
+      "src-tauri/src/commands/port_forward/owner/tests.rs"
     ]
   },
   "events": [
@@ -134,6 +137,53 @@
       "evidence": [
         "e10",
         "e11"
+      ]
+    },
+    {
+      "id": "e15",
+      "type": "reproduction",
+      "summary": "Points left by the approval review of 190d06b. New tests ran against seams that kept the old behaviour.",
+      "evidence": [
+        "test:cargo test --locked --lib port_forward with seams keeping the old behaviour: 44 passed, 11 failed",
+        "test:pnpm test:frontend with the new notice text against the old translations: 221 passed, 6 failed"
+      ]
+    },
+    {
+      "id": "e16",
+      "type": "bug_fix",
+      "summary": "An untracked forward is saved, or signaled, only when its pid is the user's own kubectl with the same command line and KUBECONFIG, listening itself on the ports, with the same start time at the signal; another running KubeMetal's children are skipped. Start and Stop state how many untracked forwards were ended, Stop keeps the lock, nothing starts once the app is closing, the notice and D1 are corrected. A one-port test that also failed on 4f0a3d1 (13 of 30 and 6 of 30 runs in two samples; a stand-in child had inherited a listening socket) now offers a range."
+    },
+    {
+      "id": "e17",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Every part of make verify, independent parts concurrently and test_simulated_gpu.sh in its own foreground call. clippy failed once on a test type and passed after the fix, with fmt and the library suite run again.",
+      "scope": "macOS Apple Silicon, isolated worktree; real processes were compiled stand-ins started by the tests",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 983 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:unittest rag 155, mlx 89, support 31 (1 skipped), cumetal 60, kagent 22, airgap bundle manifests 4: all OK",
+        "test:pnpm test:frontend: 227 passed, 0 failed",
+        "test:tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license self-test and check, pnpm build, test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0"
+      ]
+    },
+    {
+      "id": "e18",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutation check: each new condition was broken once and a test failed; sources restored. The one survivor, a redundant launchd guard, was removed.",
+      "scope": "Same host, port_forward tests",
+      "evidence": [
+        "test:Rust mutations of the user, executable, command line, KUBECONFIG, visible environment, per-port listen, lsof pid, IPv4 and wildcard, parent, start time, time limit and kill, status, message, lock and exit conditions"
+      ]
+    },
+    {
+      "id": "e19",
+      "type": "completion_claim",
+      "summary": "Stand-in tests show the review points handled. Not verified: the running app and UI for these changes, a real kubectl port-forward's lsof and environment output, make forward against the app, a second real app instance, a real app exit.",
+      "evidence": [
+        "e17",
+        "e18"
       ]
     },
     {

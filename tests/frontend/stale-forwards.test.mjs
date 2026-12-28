@@ -99,8 +99,9 @@ const texts = {
     stale: 'Port forwarding still goes to another target (old-ctx), not the saved deploy target. '
       + 'To end it, stop forwarding on the Dashboard; you can start it again once the saved '
       + 'target runs the service.',
-    external: 'A port-forward this app did not start goes to make-ctx, not the saved deploy '
-      + 'target. End it where it was started (for make forward: make forward-stop).',
+    external: 'A port-forward this session does not track goes to make-ctx, not the saved '
+      + 'deploy target. To end it, save that target again and stop forwarding on the Dashboard, '
+      + 'or end it where it was started.',
     unknown: 'A port-forward is running whose cluster cannot be determined. End it where it was '
       + 'started before relying on its address.',
     other: 'other target', unknownTarget: 'unknown target',
@@ -110,8 +111,9 @@ const texts = {
   ko: {
     stale: '포트포워딩이 저장된 배포 대상이 아니라 다른 대상(old-ctx)에 연결되어 있습니다. '
       + '끝내려면 대시보드에서 포워딩을 정지하세요. 저장된 대상에서 서비스가 실행 중이면 다시 시작할 수 있습니다.',
-    external: '앱이 시작하지 않은 port-forward가 저장된 배포 대상이 아니라 make-ctx에 연결되어 있습니다. '
-      + '시작한 곳에서 종료하세요(make forward라면 make forward-stop).',
+    external: '이번 실행에서 추적하지 않는 port-forward가 저장된 배포 대상이 아니라 make-ctx에 연결되어 '
+      + '있습니다. 끝내려면 그 대상을 다시 선택해 저장하고 대시보드에서 포워딩을 정지하거나, 시작한 곳에서 '
+      + '종료하세요.',
     unknown: '어느 클러스터로 연결되는지 확인할 수 없는 port-forward가 실행 중입니다. 이 주소를 사용하기 '
       + '전에 시작한 곳에서 종료하세요.',
     other: '다른 대상', unknownTarget: '대상 확인 불가',

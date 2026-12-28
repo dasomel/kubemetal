@@ -1,12 +1,14 @@
 use crate::services::ports;
 use crate::services::process::external_command;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::State;
 use tokio::process::Child;
 
 mod external;
+mod owner;
 mod proof;
 pub mod status;
 
@@ -41,11 +43,15 @@ pub struct PortForwardState {
     /// 일시적 선택값에 의존하면 보이지 않는 결합이 생긴다. `jobs`의 포워드가 같은 컨텍스트로
     /// 시작된 것이면 여기에 새로 만들지 않고 그것을 재사용한다.
     pub kagent_ui: Mutex<HashMap<String, Forward>>,
+    /// Set by `end_all`: nothing is started after it.
+    exiting: AtomicBool,
 }
 
 impl PortForwardState {
     /// The forwards belong to the app: a normal exit ends them. Synchronous, for the exit event.
     pub fn end_all(&self) {
+        // Before the maps are locked: `start_tracked` reads it under their lock.
+        self.exiting.store(true, Ordering::SeqCst);
         if let Ok(mut jobs) = self.jobs.lock() {
             for forward in jobs.values_mut() {
                 let _ = forward.child.start_kill();
@@ -79,6 +85,33 @@ fn confirm<K: std::hash::Hash + Eq + std::borrow::Borrow<Q>, Q: std::hash::Hash 
         forward.proven = forward.alive();
         forward.proven
     }))
+}
+
+/// Starts a child and tracks it in one step under the map's lock, so that an exit of the app
+/// either finds it or keeps it from being started.
+fn start_tracked<K: std::hash::Hash + Eq>(
+    state: &PortForwardState,
+    forwards: &Mutex<HashMap<K, Forward>>,
+    key: K,
+    (context, namespace, port): (&str, &str, u16),
+    spawn: impl FnOnce() -> Result<Child, String>,
+) -> Result<proof::Proof, String> {
+    // Held from before the child exists until it is in the map.
+    let mut forwards = forwards.lock().map_err(|e| e.to_string())?;
+    if state.exiting.load(Ordering::SeqCst) {
+        return Err("Port forwarding was not started: the app is closing".to_string());
+    }
+    let mut child = spawn()?;
+    let proof = proof::watch(&mut child, port);
+    let forward = Forward {
+        context: context.to_string(),
+        namespace: namespace.to_string(),
+        port,
+        child,
+        proven: false,
+    };
+    forwards.insert(key, forward);
+    Ok(proof)
 }
 
 /// (레지스트리 키, k8s 대상, 네임스페이스, 클러스터 쪽 포트).
@@ -166,17 +199,16 @@ fn spawn_kubectl(
 struct Launched {
     chosen: Vec<(&'static str, u16)>,
     failed: Vec<(&'static str, u16, String)>,
-    reaped: usize,
 }
 
 /// Replaces the dashboard forwards with ones to `context`. `prepare` runs once the old ones
-/// are gone and returns how many external forwards it ended.
+/// are gone.
 #[allow(clippy::too_many_arguments)]
 async fn launch_dashboard<F: std::future::Future<Output = bool>>(
     state: &PortForwardState,
     context: &str,
     namespace: &str,
-    prepare: impl std::future::Future<Output = Result<usize, String>>,
+    prepare: impl std::future::Future<Output = Result<(), String>>,
     assign: impl Fn(&str) -> Result<u16, String>,
     spawn: impl Fn(&str, &str, &str, u16, u16) -> Result<Child, String>,
     answers: impl Fn(u16) -> F,
@@ -186,7 +218,7 @@ async fn launch_dashboard<F: std::future::Future<Output = bool>>(
 
     // 1. 이전 세션에서 남은 우리 자식이 있으면 먼저 정리(재시작 케이스).
     end_jobs(state).await?;
-    let reaped = prepare.await?;
+    prepare.await?;
 
     // 3. 호스트 포트 배정 후 신규 spawn.
     //    배정은 반드시 위의 reap 이후다 — 우리 자신의 잔여 포워드를 정리하기 전에 검사하면
@@ -195,30 +227,17 @@ async fn launch_dashboard<F: std::future::Future<Output = bool>>(
     for (key, svc, job_ns, target_port) in JOBS {
         let ns = job_ns.unwrap_or(namespace);
         let launched = assign(key).and_then(|port| {
-            let child = spawn(context, ns, svc, port, target_port)?;
-            Ok((port, child))
+            let spawn = || spawn(context, ns, svc, port, target_port);
+            let proof = start_tracked(state, &state.jobs, key, (context, ns, port), spawn)?;
+            Ok((key, port, proof))
         });
-        let (port, mut child) = match launched {
-            Ok(launched) => launched,
+        match launched {
+            Ok(launched) => started.push(launched),
             Err(e) => {
                 end_jobs(state).await?;
                 return Err(e);
             }
-        };
-        let proof = proof::watch(&mut child, port);
-        let forward = Forward {
-            context: context.to_string(),
-            namespace: ns.to_string(),
-            port,
-            child,
-            proven: false,
-        };
-        state
-            .jobs
-            .lock()
-            .map_err(|e| e.to_string())?
-            .insert(key, forward);
-        started.push((key, port, proof));
+        }
     }
 
     // 4. 성공 검증: 각 자식이 스스로 "Forwarding from"을 말한 뒤에만 포트를 확인한다.
@@ -251,11 +270,7 @@ async fn launch_dashboard<F: std::future::Future<Output = bool>>(
     for mut child in dead {
         let _ = child.kill().await;
     }
-    Ok(Launched {
-        chosen,
-        failed,
-        reaped,
-    })
+    Ok(Launched { chosen, failed })
 }
 
 async fn end_jobs(state: &PortForwardState) -> Result<usize, String> {
@@ -271,20 +286,87 @@ async fn end_jobs(state: &PortForwardState) -> Result<usize, String> {
 }
 
 /// 외부(셸 nohup, `make forward`, 앱 crash)에서 남은 포워드 중 앱이 대신해도 되는 것만
-/// 끝낸다 — 기준은 `external::reap`.
+/// 끝낸다 — 기준은 `external::candidates`와 `owner::end_owned`.
 async fn reap_external_port_forwards(
     state: &PortForwardState,
     context: &str,
     namespace: &str,
 ) -> Result<usize, String> {
     let processes = external::processes().await?;
-    Ok(external::reap(
-        &processes,
-        context,
-        namespace,
-        &state.tracked_pids()?,
-        external::terminate,
-    ))
+    let candidates = external::candidates(&processes, context, namespace, &state.tracked_pids()?);
+    Ok(owner::end_owned(&candidates, &owner::Me::this()).await)
+}
+
+/// The end of a Start or Stop message when it ended forwards the app did not track, such as
+/// `make forward`.
+fn ended_note(untracked: usize) -> String {
+    match untracked {
+        0 => String::new(),
+        n => format!(" ({n} port-forward(s) this app did not track were ended)"),
+    }
+}
+
+/// What Start did, in words, and whether MLflow's forward passed. `prepare` returns how many
+/// forwards this app did not track it ended: every outcome after that says so.
+#[allow(clippy::too_many_arguments)]
+async fn start_dashboard<F: std::future::Future<Output = bool>>(
+    state: &PortForwardState,
+    context: &str,
+    namespace: &str,
+    prepare: impl std::future::Future<Output = Result<usize, String>>,
+    assign: impl Fn(&str) -> Result<u16, String>,
+    spawn: impl Fn(&str, &str, &str, u16, u16) -> Result<Child, String>,
+    answers: impl Fn(u16) -> F,
+    limit: Duration,
+) -> (Result<String, String>, bool) {
+    let ended = AtomicUsize::new(0);
+    let prepare = async {
+        ended.store(prepare.await?, Ordering::Relaxed);
+        Ok(())
+    };
+    let launched = launch_dashboard(
+        state, context, namespace, prepare, assign, spawn, answers, limit,
+    )
+    .await;
+
+    let mut mlflow = false;
+    let outcome = launched.and_then(|Launched { chosen, failed }| {
+        let failed_ports: Vec<(&str, u16)> = failed.iter().map(|(k, p, _)| (*k, *p)).collect();
+        mlflow = mlflow_answers(&chosen, &failed_ports);
+
+        if !failed.is_empty() {
+            let detail = failed
+                .iter()
+                .map(|(key, port, reason)| format!("{key}(:{port}) not responding ({reason})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "Port forwarding partially failed: {detail} (remaining ports started normally)"
+            ));
+        }
+
+        // 대체 포트가 선택됐으면 조용히 넘어가지 않는다 — 사용자의 북마크나 레포에 박힌
+        // `.dvc/config`는 D1 포트를 가정하고 있을 수 있다.
+        let moved: Vec<String> = chosen
+            .iter()
+            .filter(|(key, port)| *port != ports::preferred_for(key))
+            .map(|(key, port)| format!("{key}: {} → {port}", ports::preferred_for(key)))
+            .collect();
+
+        let mut msg = "Port forwarding started.".to_string();
+        if !moved.is_empty() {
+            msg.push_str(&format!(
+                " Host port(s) in use, moved: {}.",
+                moved.join(", ")
+            ));
+        }
+        Ok(msg)
+    });
+    let note = ended_note(ended.load(Ordering::Relaxed));
+    let outcome = outcome
+        .map(|msg| msg + &note)
+        .map_err(|error| error + &note);
+    (outcome, mlflow)
 }
 
 #[tauri::command]
@@ -315,11 +397,7 @@ pub async fn start_port_forward(
         }
         Ok(reaped)
     };
-    let Launched {
-        chosen,
-        failed,
-        reaped: reaped_external,
-    } = launch_dashboard(
+    let (outcome, mlflow) = start_dashboard(
         &state,
         &target.context,
         &target.namespace,
@@ -329,46 +407,13 @@ pub async fn start_port_forward(
         |port| async move { check_port_alive(&port.to_string()).await },
         proof::READY_LIMIT,
     )
-    .await?;
+    .await;
 
-    // D69: also when another service failed below.
-    let failed_ports: Vec<(&str, u16)> = failed.iter().map(|(k, p, _)| (*k, *p)).collect();
-    if mlflow_answers(&chosen, &failed_ports) {
+    // D69: also when another service failed.
+    if mlflow {
         crate::services::mlx_lifecycle::mlflow_convergence::spawn(app);
     }
-
-    if !failed.is_empty() {
-        let detail = failed
-            .iter()
-            .map(|(key, port, reason)| format!("{key}(:{port}) not responding ({reason})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "Port forwarding partially failed: {detail} (remaining ports started normally)"
-        ));
-    }
-
-    // 대체 포트가 선택됐으면 조용히 넘어가지 않는다 — 사용자의 북마크나 레포에 박힌
-    // `.dvc/config`는 D1 포트를 가정하고 있을 수 있다.
-    let moved: Vec<String> = chosen
-        .iter()
-        .filter(|(key, port)| *port != ports::preferred_for(key))
-        .map(|(key, port)| format!("{key}: {} → {port}", ports::preferred_for(key)))
-        .collect();
-
-    let mut msg = "Port forwarding started.".to_string();
-    if !moved.is_empty() {
-        msg.push_str(&format!(
-            " Host port(s) in use, moved: {}.",
-            moved.join(", ")
-        ));
-    }
-    if reaped_external > 0 {
-        msg.push_str(&format!(
-            " (took over {reaped_external} leftover external forward(s))"
-        ));
-    }
-    Ok(msg)
+    outcome
 }
 
 /// kagent 패널이 보고 있는 컨텍스트의 kagent UI로 포워딩하고 그 URL을 돌려준다.
@@ -444,20 +489,13 @@ async fn kagent_ui_url<F: std::future::Future<Output = bool>>(
     let (preferred, range_end) = range;
     let port = ports::find_free_port(preferred, range_end)?;
 
-    let mut child = spawn(&context, port)?;
-    let proof = proof::watch(&mut child, port);
-    let forward = Forward {
-        context: context.clone(),
-        namespace: "kagent".into(),
-        port,
-        child,
-        proven: false,
-    };
-    state
-        .kagent_ui
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert(context.clone(), forward);
+    let proof = start_tracked(
+        state,
+        &state.kagent_ui,
+        context.clone(),
+        (&context, "kagent", port),
+        || spawn(&context, port),
+    )?;
 
     // 기동 확인 — 그 자식이 직접 말하고, 응답하고, 살아 있어야 한다(D22).
     let reason = match proof.wait(limit).await {
@@ -492,9 +530,13 @@ async fn end_temporary(state: &PortForwardState, context: &str) -> Result<(), St
     Ok(())
 }
 
-/// Kills every forward this app tracks, whatever context it was started for. Waits for a
-/// start in progress, so that nothing it starts is left behind.
-async fn stop_tracked(state: &PortForwardState) -> Result<usize, String> {
+/// Kills every forward this app tracks, whatever context it was started for, then runs
+/// `untracked`, which ends others. Returns both counts. Waits for a start in progress, so that
+/// nothing it starts is left behind.
+async fn stop_forwards(
+    state: &PortForwardState,
+    untracked: impl std::future::Future<Output = Result<usize, String>>,
+) -> Result<(usize, usize), String> {
     let _launch = state.launch.lock().await;
     let jobs = end_jobs(state).await?;
     // kagent 패널이 다른 컨텍스트로 띄운 임시 포워드도 함께 정리한다 — 수명주기는 분리돼
@@ -508,7 +550,13 @@ async fn stop_tracked(state: &PortForwardState) -> Result<usize, String> {
     for mut child in ad_hoc {
         let _ = child.kill().await;
     }
-    Ok(count)
+    Ok((count, untracked.await?))
+}
+
+fn stopped_message(tracked: usize, untracked: usize) -> String {
+    let total = tracked + untracked;
+    let note = ended_note(untracked);
+    format!("Port forwarding stopped. ({total} process(es) cleaned up){note}")
 }
 
 #[tauri::command]
@@ -516,18 +564,14 @@ pub async fn stop_port_forward(
     app: tauri::AppHandle,
     state: State<'_, PortForwardState>,
 ) -> Result<String, String> {
-    let tracked_count = stop_tracked(&state).await?;
-
     // "정지는 항상 통한다" — 우리가 추적하지 못한 외부 매칭 포워드도 함께 정리하되,
     // 배포 대상 컨텍스트로 한정한다(kagent 패널이 다른 클러스터로 띄운 UI 포워드는 별도 관리).
-    let target = crate::commands::deploy_target::load_deploy_target(&app)?;
-    let reaped_external =
-        reap_external_port_forwards(&state, &target.context, &target.namespace).await?;
-
-    let total = tracked_count + reaped_external;
-    Ok(format!(
-        "Port forwarding stopped. ({total} process(es) cleaned up)"
-    ))
+    let untracked = async {
+        let target = crate::commands::deploy_target::load_deploy_target(&app)?;
+        reap_external_port_forwards(&state, &target.context, &target.namespace).await
+    };
+    let (tracked, untracked) = stop_forwards(&state, untracked).await?;
+    Ok(stopped_message(tracked, untracked))
 }
 
 #[cfg(test)]

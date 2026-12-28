@@ -177,7 +177,7 @@ impl Cluster {
             state,
             context,
             namespace,
-            async { Ok(0) },
+            async { Ok(()) },
             |_| Ok(free_port()),
             |context, ns, service, port, _| self.spawn(context, ns, service, port),
             |port| self.answers(port),
@@ -376,9 +376,11 @@ async fn a_child_that_dies_after_saying_it_forwards_is_not_accepted() {
 async fn a_new_forward_whose_port_does_not_answer_is_ended() {
     let (state, cluster) = (State::default(), Cluster::default());
     let port = free_port();
-    cluster.deaf.lock().unwrap().insert(port);
+    // A range: a child of another test can inherit a socket and keep one port taken.
+    let range = (port, port.saturating_add(20));
+    cluster.deaf.lock().unwrap().extend(range.0..=range.1);
 
-    let got = cluster.open_in(&state, "a", (port, port)).await;
+    let got = cluster.open_in(&state, "a", range).await;
 
     assert!(got.unwrap_err().contains("does not answer"));
     gone(cluster.started()[0].pid).await;
@@ -419,7 +421,7 @@ async fn a_start_ends_forwards_that_do_not_answer_or_die_while_probed() {
         &state,
         "a",
         "ns",
-        async { Ok(0) },
+        async { Ok(()) },
         |_| Ok(free_port()),
         |context, ns, service, port, _| cluster.spawn(context, ns, service, port),
         |port| {
@@ -573,7 +575,7 @@ async fn an_open_during_a_start_does_not_take_its_port() {
         &state,
         "a",
         "ns",
-        async { Ok(0) },
+        async { Ok(()) },
         |key| {
             Ok(if key == "kagent-ui" {
                 port
@@ -595,14 +597,14 @@ async fn an_open_during_a_start_does_not_take_its_port() {
 async fn stop_waits_for_a_start_in_progress() {
     let state = State::default();
     let starting = state.launch.lock().await;
-    let mut stop = std::pin::pin!(stop_tracked(&state));
+    let mut stop = std::pin::pin!(stop_forwards(&state, async { Ok(0) }));
     tokio::select! {
         biased;
         _ = &mut stop => panic!("stopped while a start was in progress"),
         _ = tokio::task::yield_now() => {}
     }
     drop(starting);
-    assert_eq!(stop.await, Ok(0));
+    assert_eq!(stop.await, Ok((0, 0)));
 }
 
 #[tokio::test]
@@ -612,7 +614,7 @@ async fn stop_ends_the_forwards_of_every_context() {
     cluster.open(&state, "b").await;
     cluster.open(&state, "c").await;
 
-    assert_eq!(stop_tracked(&state).await.unwrap(), 3);
+    assert_eq!(stop_forwards(&state, async { Ok(0) }).await, Ok((3, 0)));
 
     assert!(!pid_is_alive(job));
     for started in cluster.started() {
@@ -648,6 +650,103 @@ fn the_exit_event_ends_the_forwards() {
     let lib = include_str!("../../lib.rs");
     let exit = lib.split("tauri::RunEvent::Exit").nth(1).expect("exit arm");
     assert!(exit.contains("app.state::<PortForwardState>().end_all();"));
+}
+
+#[tokio::test]
+async fn stop_keeps_the_lock_while_it_ends_untracked_forwards() {
+    let state = State::default();
+    let untracked = async {
+        assert!(
+            state.launch.try_lock().is_err(),
+            "a forward can be started now"
+        );
+        Ok(2)
+    };
+    assert_eq!(stop_forwards(&state, untracked).await, Ok((0, 2)));
+}
+
+#[test]
+fn stop_says_how_many_untracked_forwards_it_ended() {
+    assert_eq!(
+        stopped_message(3, 0),
+        "Port forwarding stopped. (3 process(es) cleaned up)"
+    );
+    assert_eq!(
+        stopped_message(3, 2),
+        "Port forwarding stopped. (5 process(es) cleaned up) \
+         (2 port-forward(s) this app did not track were ended)"
+    );
+}
+
+/// Start with `ended` untracked forwards ended on the way.
+async fn start_after(
+    cluster: &Cluster,
+    ended: usize,
+    answer: bool,
+    spawn_fails: bool,
+) -> Result<String, String> {
+    let state = State::default();
+    start_dashboard(
+        &state,
+        "a",
+        "ns",
+        async { Ok(ended) },
+        |key| Ok(ports::preferred_for(key)),
+        |context, ns, service, port, _| {
+            if spawn_fails {
+                return Err("no kubectl".to_string());
+            }
+            cluster.spawn(context, ns, service, port)
+        },
+        |_| async move { answer },
+        HANG_LIMIT,
+    )
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn every_outcome_of_a_start_says_how_many_untracked_forwards_it_ended() {
+    let note = " (2 port-forward(s) this app did not track were ended)";
+    let cluster = Cluster::default();
+
+    let started = start_after(&cluster, 2, true, false).await.unwrap();
+    assert_eq!(started, format!("Port forwarding started.{note}"));
+    for (answer, spawn_fails) in [(false, false), (true, true)] {
+        let failed = start_after(&cluster, 2, answer, spawn_fails).await;
+        assert!(failed.as_ref().unwrap_err().ends_with(note), "{failed:?}");
+    }
+    let none = start_after(&cluster, 0, true, false).await.unwrap();
+    assert_eq!(none, "Port forwarding started.");
+}
+
+#[tokio::test]
+async fn nothing_is_started_once_the_app_is_closing() {
+    let (state, cluster) = (State::default(), Cluster::default());
+    state.end_all();
+
+    let port = free_port();
+    let opened = cluster
+        .open_in(&state, "a", (port, port.saturating_add(20)))
+        .await;
+    let started = cluster.start(&state, "a", "ns").await;
+
+    assert!(opened.is_err() && started.is_err());
+    assert!(cluster.started().is_empty());
+}
+
+#[tokio::test]
+async fn a_child_is_started_and_tracked_under_the_lock_an_exit_takes() {
+    let state = State::default();
+    start_tracked(&state, &state.jobs, "mlflow", ("a", "ns", 1), || {
+        assert!(
+            state.jobs.try_lock().is_err(),
+            "an exit would miss this child"
+        );
+        Ok(stand_in("exec sleep 300", 0))
+    })
+    .map(|_| ())
+    .unwrap();
 }
 
 /// Kills the process if the test fails before ending it.

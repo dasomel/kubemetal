@@ -143,25 +143,20 @@ fn replaceable(forward: &KubectlForward, context: &str, namespace: &str) -> bool
         })
 }
 
-/// Ends the replaceable forwards among `processes` and returns how many `end` reported ended.
-pub(super) fn reap(
-    processes: &[(i32, String)],
+/// The untracked forwards among `processes` whose command line allows ending them. Whether the
+/// process may be signaled is `owner::end_owned`'s to say.
+pub(super) fn candidates<'a>(
+    processes: &'a [(i32, String)],
     context: &str,
     namespace: &str,
     tracked: &[u32],
-    mut end: impl FnMut(i32) -> bool,
-) -> usize {
+) -> Vec<(i32, &'a str)> {
     processes
         .iter()
         .filter(|(pid, _)| !tracked.contains(&(*pid as u32)))
         .filter(|(_, command)| parse(command).is_some_and(|f| replaceable(&f, context, namespace)))
-        .filter(|(pid, _)| end(*pid))
-        .count()
-}
-
-/// SIGTERM: `kubectl` ends at once on it.
-pub(super) fn terminate(pid: i32) -> bool {
-    unsafe { libc::kill(pid, libc::SIGTERM) == 0 }
+        .map(|(pid, command)| (*pid, command.as_str()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -189,15 +184,12 @@ mod tests {
         (100..).zip(commands.iter().cloned()).collect()
     }
 
-    /// Nothing is signaled: the ending is recorded.
+    /// Nothing is signaled: these are only selected.
     fn reaped(commands: &[String], context: &str, namespace: &str) -> Vec<i32> {
-        let mut ended = Vec::new();
-        let count = reap(&listing(commands), context, namespace, &[], |pid| {
-            ended.push(pid);
-            true
-        });
-        assert_eq!(count, ended.len());
-        ended
+        candidates(&listing(commands), context, namespace, &[])
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect()
     }
 
     fn app(context: &str, rest: &str) -> String {
@@ -267,8 +259,7 @@ mod tests {
     #[test]
     fn a_tracked_child_is_not_reaped() {
         let commands = [app("c", "-n default svc/mlflow 5001:5000")];
-        let ended = reap(&listing(&commands), "c", "default", &[100], |_| true);
-        assert_eq!(ended, 0);
+        assert!(candidates(&listing(&commands), "c", "default", &[100]).is_empty());
     }
 
     #[test]

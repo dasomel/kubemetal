@@ -3,7 +3,7 @@
 //! nothing.
 use tauri::State;
 
-use super::{external, PortForwardState, JOBS};
+use super::{external, owner, PortForwardState, JOBS};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(test, derive(specta::Type))]
@@ -44,6 +44,8 @@ pub(crate) fn forward_statuses(
     processes: &[(i32, String)],
     context: &str,
     namespace: &str,
+    // Whether this pid was verified as the user's own kubectl listening on this port.
+    holds: impl Fn(i32, u16) -> bool,
 ) -> Result<Vec<ForwardStatus>, String> {
     let saved = (context, namespace);
     let status = |service: &str, leads: (&str, Option<String>), port, tracked| ForwardStatus {
@@ -78,7 +80,7 @@ pub(crate) fn forward_statuses(
     }
     // A port a tracked child has said it holds is not anyone else's.
     let held: Vec<u16> = found.iter().map(|f| f.port).collect();
-    let mut outside: Vec<ForwardStatus> = Vec::new();
+    let mut outside: Vec<(i32, ForwardStatus)> = Vec::new();
     for (pid, command) in processes {
         if pids.contains(&(*pid as u32)) {
             continue;
@@ -96,20 +98,26 @@ pub(crate) fn forward_statuses(
                 forward.namespace.as_deref(),
                 saved,
             );
-            outside.push(status(key, at, *port, false));
+            outside.push((*pid, status(key, at, *port, false)));
         }
     }
     // Two processes naming one port and different places: which one answers is not known.
     let claims = outside.clone();
-    for forward in &mut outside {
-        if claims.iter().any(|c| {
+    for (_, forward) in &mut outside {
+        if claims.iter().any(|(_, c)| {
             c.port == forward.port && (&c.state, &c.target) != (&forward.state, &forward.target)
         }) {
             forward.state = "unknown".into();
             forward.target = None;
         }
     }
-    found.extend(outside);
+    found.extend(outside.into_iter().map(|(pid, mut forward)| {
+        // A command line alone does not make links and credentials appear.
+        if forward.state == "saved" && !holds(pid, forward.port) {
+            forward.state = "unknown".into();
+        }
+        forward
+    }));
     let rank = |f: &ForwardStatus| match (f.state.as_str(), f.tracked) {
         ("saved", true) => 0,
         ("saved", false) => 1,
@@ -136,7 +144,16 @@ pub async fn get_forwards(
 ) -> Result<Vec<ForwardStatus>, String> {
     let target = crate::commands::deploy_target::load_deploy_target(&app)?;
     let processes = external::processes().await?;
-    forward_statuses(&state, &processes, &target.context, &target.namespace)
+    let tracked = state.tracked_pids()?;
+    let me = owner::Me::this();
+    let held = owner::verified(&processes, &target.context, &tracked, &me).await;
+    forward_statuses(
+        &state,
+        &processes,
+        &target.context,
+        &target.namespace,
+        |pid, port| held.contains(&(pid, port)),
+    )
 }
 
 #[cfg(test)]
@@ -175,7 +192,7 @@ mod tests {
         context: &str,
         ns: &str,
     ) -> Vec<Row> {
-        forward_statuses(state, commands, context, ns)
+        forward_statuses(state, commands, context, ns, |_, _| true)
             .unwrap()
             .into_iter()
             .map(|f| (f.service, f.state, f.port, f.target, f.tracked))
@@ -331,6 +348,38 @@ mod tests {
         assert_eq!(
             rows(&state, &commands, "a", "default"),
             [row("mlflow", "saved", 5002, None, false)]
+        );
+    }
+
+    #[test]
+    fn an_unverified_untracked_forward_is_not_the_saved_targets() {
+        let state = PortForwardState::default();
+        let claim = |pid, context: &str, port: u16| {
+            let rest = "-n default port-forward svc/mlflow";
+            (
+                pid,
+                outside(&format!("--context {context} {rest} {port}:5000")),
+            )
+        };
+        let shown = |commands: &[(i32, String)], holds: i32| -> Vec<(String, u16)> {
+            forward_statuses(&state, commands, "a", "default", |pid, _| pid == holds)
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.state, f.port))
+                .collect()
+        };
+
+        assert_eq!(shown(&[claim(1, "a", 5001)], 0), [("unknown".into(), 5001)]);
+        assert_eq!(shown(&[claim(1, "a", 5001)], 1), [("saved".into(), 5001)]);
+        // Another target's forward needs no proof to be reported.
+        assert_eq!(
+            shown(&[claim(1, "b", 5001)], 0),
+            [("other_target".into(), 5001)]
+        );
+        // The verified one is shown, not the lower port that is only claimed.
+        assert_eq!(
+            shown(&[claim(1, "a", 5001), claim(2, "a", 5002)], 2),
+            [("saved".into(), 5002)]
         );
     }
 }
