@@ -531,6 +531,10 @@ export interface DvcStatus {
   dataset_path: string | null;
   tags: DvcVersionTag[];
   last_error: string | null;
+  backup_source: string | null;
+  backed_up_at: string | null;
+  covers_dataset: boolean;
+  needs_new_backup: boolean;
 }
 
 export type DataIngestSourceType = 'web' | 'file' | 'huggingface';

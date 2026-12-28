@@ -18,9 +18,7 @@ import ipaddress
 import json
 import os
 import re
-import shutil
 import socket
-import subprocess
 import sys
 import time
 import urllib.request
@@ -30,6 +28,8 @@ from pathlib import Path
 from typing import Dict, List, Any, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "rag"))
+import dvc_backup
 from dataset_manifest import (
     compute_document_entries,
     compute_dataset_version,
@@ -39,17 +39,6 @@ from dataset_manifest import (
     CollectionOverwriteError,
     get_lancedb_table_names,
 )
-
-
-def get_dvc_bin() -> str:
-    """Find dvc binary path in current Python environment or system PATH."""
-    venv_bin = Path(sys.executable).parent / "dvc"
-    if venv_bin.is_file():
-        return str(venv_bin)
-    found = shutil.which("dvc")
-    if found:
-        return found
-    return "dvc"
 
 
 # D21: scheme allowlist + private-network denylist (SSRF guard). Mirrored in
@@ -635,43 +624,23 @@ def main():
     dvc_backed_up = False
 
     if args.dvc_backup and n3_status == "completed":
+        # D22: the whole store when the collection has no table of its own (JSON fallback).
+        target = db_path / f"{args.collection}.lance"
+        if not target.exists():
+            target = db_path
         try:
-            dvc_bin = get_dvc_bin()
-            work_dir = db_path
-
-            # Check / init DVC
-            dvc_dir = work_dir / ".dvc"
-            if not dvc_dir.exists():
-                res = subprocess.run([dvc_bin, "init", "--no-scm"], cwd=work_dir, capture_output=True, text=True)
-                if res.returncode != 0:
-                    subprocess.run([dvc_bin, "init"], cwd=work_dir, capture_output=True, text=True)
-
-            remote_name = "seaweedfs"
-            s3_uri = f"s3://{args.bucket}"
-            subprocess.run([dvc_bin, "remote", "add", "-f", "-d", remote_name, s3_uri], cwd=work_dir, capture_output=True)
-            subprocess.run([dvc_bin, "remote", "modify", remote_name, "endpointurl", args.remote_url], cwd=work_dir, capture_output=True)
-            subprocess.run([dvc_bin, "remote", "modify", remote_name, "access_key_id", args.access_key], cwd=work_dir, capture_output=True)
-            subprocess.run([dvc_bin, "remote", "modify", remote_name, "secret_access_key", args.secret_key], cwd=work_dir, capture_output=True)
-            subprocess.run([dvc_bin, "remote", "modify", remote_name, "use_ssl", "false"], cwd=work_dir, capture_output=True)
-
-            # dvc add table folder if exists
-            target_item = f"{args.collection}.lance"
-            if not (work_dir / target_item).exists():
-                target_item = "."
-
-            subprocess.run([dvc_bin, "add", target_item], cwd=work_dir, capture_output=True, text=True)
-            push_res = subprocess.run([dvc_bin, "push", "-r", remote_name], cwd=work_dir, capture_output=True, text=True)
-
-            if push_res.returncode == 0:
-                n4_status = "completed"
-                dvc_backed_up = True
-                n4_details = f"DVC backed up '{target_item}' to {s3_uri} ({args.remote_url})"
-            else:
-                n4_status = "failed"
-                n4_details = f"DVC push failed: {push_res.stderr.strip() or push_res.stdout.strip()}"
-        except Exception as e:
+            # A table that is a link out of the store is not part of this collection's data.
+            if not target.resolve().is_relative_to(db_path.resolve()):
+                raise dvc_backup.BackupError("source check", f"{target} is a link to outside {db_path}")
+            result = dvc_backup.backup(
+                target, args.remote_url, args.bucket, args.access_key, args.secret_key
+            )
+            n4_status = "completed"
+            dvc_backed_up = True
+            n4_details = dvc_backup.describe(result)
+        except dvc_backup.BackupError as e:
             n4_status = "failed"
-            n4_details = f"DVC backup exception: {e}"
+            n4_details = str(e)
 
     n4_duration = round(time.time() - n4_start, 3)
     dag_nodes.append({
