@@ -4,8 +4,10 @@
 //! Read with `ps`, not `pgrep`: `pgrep -f "--context …"` takes the pattern as an option on
 //! macOS and fails, and a regular expression cannot tell context `a` from `a.b`.
 use super::JOBS;
+use crate::services::bounded::{run, RunError};
 use crate::services::ports;
 use crate::services::process::external_command;
+use std::time::Duration;
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct KubectlForward {
@@ -104,11 +106,23 @@ pub(super) fn parse(command: &str) -> Option<KubectlForward> {
 
 /// (pid, command line) of every process.
 pub(super) async fn processes() -> Result<Vec<(i32, String)>, String> {
-    let output = external_command("ps")?
-        .args(["-axww", "-o", "pid=,command="])
-        .output()
-        .await
-        .map_err(|e| format!("failed to list processes: {e}"))?;
+    processes_with(external_command("ps")?, PS_LIMIT).await
+}
+
+const PS_LIMIT: Duration = Duration::from_secs(10);
+
+async fn processes_with(
+    mut ps: tokio::process::Command,
+    limit: Duration,
+) -> Result<Vec<(i32, String)>, String> {
+    ps.args(["-axww", "-o", "pid=,command="]);
+    let output = run(ps, None, limit).await.map_err(|e| match e {
+        RunError::Io(e) => format!("failed to list processes: {e}"),
+        RunError::TimedOut { limit, .. } => format!(
+            "failed to list processes: ps did not answer within {} s",
+            limit.as_secs()
+        ),
+    })?;
     if !output.status.success() {
         return Err(format!(
             "failed to list processes: {}",
@@ -316,5 +330,18 @@ mod tests {
         assert!(found
             .iter()
             .any(|(p, c)| *p == pid && c.ends_with(&format!("stand-in --context {name}"))));
+    }
+
+    /// #412: every forward read starts with `ps`.
+    #[tokio::test]
+    async fn a_process_list_that_does_not_answer_is_an_error() {
+        use crate::services::bounded::tests::StandIn;
+        use crate::test_wait::HANG_LIMIT;
+        let stand = StandIn::new("exec sleep 300");
+        let ps = crate::services::process::external_command_at(&stand.0.join("kubectl"), None);
+        let listed = processes_with(ps, Duration::from_millis(200));
+        let listed = tokio::time::timeout(HANG_LIMIT, listed).await;
+        let why = listed.expect("never returned").expect_err("cut");
+        assert!(why.contains("did not answer"), "{why}");
     }
 }
