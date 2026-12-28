@@ -7,6 +7,7 @@ import { usePrefect } from '../../hooks/usePrefect';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
 import { useForwards } from '../../hooks/useForwards';
 import { useTranslation } from '../../i18n/i18nContext';
+import { errorText } from '../../lib/forwardRefusal';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
 import { dashboardEndpoints } from '../../lib/dashboardEndpoints';
 import { isExternalTarget } from '../../lib/deployTargetScope';
@@ -15,7 +16,11 @@ import { openEndpoint } from '../../lib/openEndpoint';
 import { ForwardNotice } from '../common/ForwardNotice';
 import type { OperationSummary } from '../../types/ipc';
 
-export const ProvisionPanel: React.FC = () => {
+export const ProvisionPanel: React.FC<{
+  /** Why the last deploy failed (`useProvisionError`, held by `App`). */
+  deployError?: string | null;
+  onDeployError?: (error: string | null) => void;
+}> = ({ deployError, onDeployError }) => {
   const {
     status,
     loading,
@@ -23,7 +28,7 @@ export const ProvisionPanel: React.FC = () => {
     startPortForward,
     stopPortForward,
     refresh,
-  } = useColima();
+  } = useColima(onDeployError);
   const { t } = useTranslation();
   const [confirmingProvision, setConfirmingProvision] = React.useState(false);
 
@@ -91,13 +96,16 @@ export const ProvisionPanel: React.FC = () => {
   const mlflowReady = status?.mlflow_ready ?? false;
   const seaweedfsReady = status?.seaweedfs_ready ?? false;
   const artifactStoreWired = status?.artifact_store_wired ?? false;
+  // D63: a stack that was not read is not "not ready".
+  const stackError = status?.stack_probe_error ?? null;
+  const stackUnread = !!(stackError || status?.status_probe_error);
 
   // 상태 카드의 MLflow/SeaweedFS는 항상 colima의 것이고 배포 버튼은 저장된 대상에 작동한다(#374).
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
   const showColimaStatusNote = isExternalTarget(target, managedContext);
 
   // 파이프라인 탭이 아닌 대시보드 카드이므로 5초 폴링 없이 마운트(탭 진입) 시 1회만 조회한다.
-  const { status: prefectStatus } = usePrefect(false);
+  const { status: prefectStatus, refresh: refreshPrefect } = usePrefect(false);
   const prefectReady = prefectStatus?.server_ready ?? false;
   const prefectForward = forwards.find((forward) => forward.service === 'prefect');
   const prefectElsewhere = prefectForward && prefectForward.state !== 'saved'
@@ -105,6 +113,14 @@ export const ProvisionPanel: React.FC = () => {
     : null;
   // A probe of the default port says nothing about the saved target without a forward to it.
   const prefectUp = prefectReady && prefectForward?.state === 'saved';
+  const prefectError = prefectStatus?.server_probe_error ?? null;
+
+  // #403: one read at mount would keep an error that the cluster has since left behind.
+  // `forwards` is new on every read of them, which is when an external target may be back.
+  const clusterSeen = status !== null;
+  React.useEffect(() => {
+    if (clusterSeen) void refreshPrefect();
+  }, [clusterSeen, status?.is_running, status?.kubernetes_active, stackUnread, forwards, refreshPrefect]);
 
   const handleProvision = async () => {
     setConfirmingProvision(true);
@@ -133,6 +149,7 @@ export const ProvisionPanel: React.FC = () => {
             void refresh();
             void refreshForwards();
             void refreshServices();
+            void refreshPrefect();
           }}
           className="p-1.5 rounded-md bg-surfaceRaised hover:brightness-95 text-inkMuted hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           title={t('provision.refreshTooltip')}
@@ -156,11 +173,11 @@ export const ProvisionPanel: React.FC = () => {
           <div className="flex flex-col items-end gap-1">
             <div className="flex items-center gap-1.5 text-caption text-inkMuted">
               <span className={`w-2 h-2 rounded-full ${mlflowReady ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
+              <span>{stackUnread ? t('provision.stackUnknown') : mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
             </div>
             <div className={`flex items-center gap-1.5 text-caption ${artifactStoreWired ? 'text-success' : 'text-inkFaint'}`}>
               <span className={`w-2 h-2 rounded-full ${artifactStoreWired ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
+              <span>{stackUnread ? t('provision.stackUnknown') : artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
             </div>
           </div>
         </div>
@@ -173,7 +190,7 @@ export const ProvisionPanel: React.FC = () => {
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
             <span className={`w-2 h-2 rounded-full ${seaweedfsReady ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
+            <span>{stackUnread ? t('provision.stackUnknown') : seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
           </div>
         </div>
 
@@ -202,10 +219,20 @@ export const ProvisionPanel: React.FC = () => {
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
             <span className={`w-2 h-2 rounded-full ${prefectElsewhere ? 'bg-warning' : prefectUp ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{prefectElsewhere ?? (prefectUp ? t('provision.prefectReady') : t('provision.prefectNotReady'))}</span>
+            <span>{prefectElsewhere ?? (prefectError ? t('provision.stackUnknown') : prefectUp ? t('provision.prefectReady') : t('provision.prefectNotReady'))}</span>
           </div>
         </div>
       </div>
+
+      {(stackError ?? prefectError) && (
+        <p className="text-caption text-warning mb-4 break-words">{errorText(stackError ?? prefectError, t)}</p>
+      )}
+
+      {deployError && (
+        <div role="alert" tabIndex={0} aria-label={t('provision.deployErrorLabel')} className="p-3 rounded-lg bg-danger/10 text-caption text-danger mb-4 whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto">
+          {deployError}
+        </div>
+      )}
 
       {/* 액션 버튼 */}
       <div className="flex flex-wrap gap-3 mb-4">

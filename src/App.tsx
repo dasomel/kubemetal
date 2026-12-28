@@ -18,6 +18,7 @@ import { AccessConsole } from './components/access/AccessConsole';
 import { KagentOpsView } from './components/kagent/KagentOpsView';
 import { AirgapManagerView } from './components/airgap/AirgapManagerView';
 import { useColima } from './hooks/useColima';
+import { useProvisionError } from './hooks/useProvisionError';
 import { useMlx } from './hooks/useMlx';
 import { useServiceAccess } from './hooks/useServiceAccess';
 import { useExternalTarget } from './hooks/useDeployTarget';
@@ -40,6 +41,7 @@ export const App: React.FC = () => {
   // 각 카드가 이미 자체적으로 같은 훅을 구독하므로 새 폴링 루프를 추가하지 않고
   // 훅이 내부에서 도는 주기를 그대로 따른다.
   const { status } = useColima();
+  const deploy = useProvisionError();
   const { mlxStatus } = useMlx();
   const access = useServiceAccess();
   const kagentSnapshot = useKagentDiagnosticsSnapshot();
@@ -145,7 +147,7 @@ export const App: React.FC = () => {
 
   // Bottom Dock 로그 — 이미 구독 중인 실제 상태에서만 파생한다(가짜 로그 문자열 금지).
   const dockLines: { tone: 'success' | 'warning' | 'danger' | 'muted'; text: string }[] = [];
-  if (status) {
+  if (status && !status.status_probe_error) {
     dockLines.push(
       clusterRunning
         ? {
@@ -210,7 +212,12 @@ export const App: React.FC = () => {
                     </div>
                     <div>
                       <h2 className="text-heading text-ink">{t('dashboard.bannerTitle')}</h2>
-                      <p className="text-caption text-inkMuted mt-0.5">{bannerCopy[journeyStage]}</p>
+                      <p className="text-caption text-inkMuted mt-0.5">{/* D63: an unread VM or stack is not "stopped" or "not provisioned". */}
+                        {status?.status_probe_error
+                          ? t('dashboard.bannerStatusUnknown')
+                          : status?.stack_probe_error
+                            ? t('dashboard.bannerStackUnknown')
+                            : bannerCopy[journeyStage]}</p>
                     </div>
                   </div>
                   <div className="hidden sm:flex items-center gap-2 text-caption text-inkMuted bg-surfaceRaised px-3 py-1.5 rounded-md">
@@ -237,7 +244,7 @@ export const App: React.FC = () => {
                       locked={forwards.length === 0 && !forwardsFailed}
                       caption={t('dashboard.lockedBootstrap')}
                     >
-                      <ProvisionPanel />
+                      <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
                     </LockedPreview>
                   </>
                 )}
@@ -248,7 +255,7 @@ export const App: React.FC = () => {
                       <ClusterControl compact />
                       <MetricsPanel compact />
                     </div>
-                    <ProvisionPanel />
+                    <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
                   </>
                 )}
 
@@ -265,7 +272,7 @@ export const App: React.FC = () => {
                       <ClusterControl compact />
                       <MetricsPanel compact />
                     </div>
-                    <ProvisionPanel />
+                    <ProvisionPanel deployError={deploy.error} onDeployError={deploy.report} />
                   </>
                 )}
               </>

@@ -103,6 +103,17 @@ export const PipelineView: React.FC = () => {
 
   // ① 인프라
   const infraStage: StageInfo = (() => {
+    // D63: what was not read is neither stopped nor "not ready".
+    if (cluster?.status_probe_error || cluster?.stack_probe_error) {
+      return {
+        key: 'infra',
+        icon: Server,
+        title: t('pipeline.infraTitle'),
+        dot: 'inkFaint',
+        statusText: t('pipeline.infraUnknown'),
+        detail: cluster.stack_probe_error ? errorText(cluster.stack_probe_error, t) : null,
+      };
+    }
     if (!cluster?.is_running) {
       return {
         key: 'infra',
@@ -338,7 +349,15 @@ export const PipelineView: React.FC = () => {
 
   // ⑦ kagent 에이전틱 운영 — 이 뷰는 kagent 파드를 조회하지 않으므로 Ready/버전을
   // 주장하지 않는다. 실제 상태는 kagent Ops 탭이 kubectl 실측으로 보여준다.
-  const kagentStage: StageInfo = cluster?.is_running
+  const kagentStage: StageInfo = cluster?.status_probe_error
+    ? {
+        key: 'kagent',
+        icon: Bot,
+        title: t('pipeline.kagentTitle'),
+        dot: 'inkFaint',
+        statusText: t('pipeline.infraUnknown'),
+      }
+    : cluster?.is_running
     ? {
         key: 'kagent',
         icon: Bot,

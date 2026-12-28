@@ -1,8 +1,4 @@
 //! #400: every kubectl here is a shell stand-in; no cluster or network beyond loopback.
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::commands::port_forward::target::tests::{reading, Stub};
@@ -10,46 +6,15 @@ use crate::commands::port_forward::target::{s3_upload, S3Remote};
 use crate::services::process::{external_command, pid_is_alive};
 use crate::test_wait::{eventually, HANG_LIMIT};
 
-/// A directory with a `kubectl` that runs `script`; `$DIR` in it is that directory.
-pub(crate) struct Kubectl(pub(crate) PathBuf);
+pub(crate) use crate::services::bounded::tests::StandIn as Kubectl;
 
 impl Kubectl {
-    pub(crate) fn new(script: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("km-secret-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o755)
-            .open(dir.join("kubectl"))
-            .unwrap();
-        write!(file, "#!/bin/sh\nDIR='{}'\n{script}\n", dir.display()).unwrap();
-        Self(dir)
-    }
-
     pub(crate) async fn read(&self, limit: Duration) -> Result<Vec<CredentialItem>, SecretError> {
-        let program = self.0.join("kubectl");
-        let read = read_with(&program, limit, "saved", "ns");
+        let kubectl = self.kubectl();
+        let read = read_with(&kubectl, limit, "saved", "ns");
         tokio::time::timeout(HANG_LIMIT, read)
             .await
             .expect("the read never returned")
-    }
-
-    fn pid(&self, file: &str) -> Option<u32> {
-        std::fs::read_to_string(self.0.join(file))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
-    }
-}
-
-impl Drop for Kubectl {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -5,6 +5,7 @@
 //! 있었다(`--context colima` 6곳, ns=default, ExternalName=host.lima.internal).
 //! 외부 클러스터에 배포하려면 이 값들이 대상마다 달라져야 한다.
 
+use crate::services::bounded::holds_timeout;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
@@ -41,7 +42,8 @@ pub enum BridgeState {
     /// 여기서 만들지 않는다. IP·개수 등 가변 값은 `detail`에 언어중립으로 담는다.
     /// 알려진 코드: `not_probed`(아직 탐지 전), `no_interface_candidates`(노드 서브넷과
     /// 겹치는 호스트 인터페이스 없음), `unreachable_from_cluster`(후보는 있으나 클러스터
-    /// 내부에서 도달 실패 — detail에 후보별 실패 사유).
+    /// 내부에서 도달 실패 — detail에 후보별 실패 사유), `probe_timeout`(프로브가 제한 시간 안에
+    /// 끝나지 않아 알 수 없음 — detail은 `kubectl_timeout:{json}`).
     Unverified {
         candidates: Vec<String>,
         reason_code: String,
@@ -154,6 +156,8 @@ impl DeployTarget {
                      {}, candidates: {}). Run host bridge detection first.",
                     detail
                         .as_deref()
+                        // A cut run's code is for the card, which translates it (#403).
+                        .filter(|d| !holds_timeout(d))
                         .map(|d| format!(" — {d}"))
                         .unwrap_or_default(),
                     if candidates.is_empty() {
@@ -551,5 +555,23 @@ en0: flags=8863<UP,BROADCAST>
         let t: DeployTarget = serde_json::from_str(json).expect("deserialization should succeed");
         assert_eq!(t.integration_level, None);
         assert_eq!(t.effective_integration_level(), IntegrationLevel::AgentOnly);
+    }
+
+    /// #403: a refusal is built from the stored detail; a cut run's code is not prose.
+    #[test]
+    fn a_stored_timeout_code_is_not_put_into_the_refusal() {
+        let cut = "kubectl_timeout:{\"op\":\"probe\"}";
+        let mut target = DeployTarget::for_context("ext");
+        target.bridge = BridgeState::Unverified {
+            candidates: vec!["10.0.0.1".into()],
+            reason_code: "probe_timeout".into(),
+            detail: Some(cut.into()),
+        };
+        let why = target.render_args().unwrap_err();
+        assert!(!why.contains("kubectl_timeout"), "{why}");
+        assert!(
+            why.contains("probe_timeout") && why.contains("10.0.0.1"),
+            "{why}"
+        );
     }
 }

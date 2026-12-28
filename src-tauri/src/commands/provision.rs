@@ -1,6 +1,10 @@
+use std::time::Duration;
 use tauri::Manager;
 
 use crate::commands::deploy_target::get_deploy_target;
+use crate::services::bounded::{
+    check_command, full_error, run_error, Kubectl, Op, READ_LIMIT, WRITE_LIMIT,
+};
 use crate::services::deploy_operation::{
     acquire_deploy_guard, ensure_confirmed_target, ConfirmedOperationTarget, DeployAction,
     DeployGuardOutcome,
@@ -41,7 +45,7 @@ pub async fn provision_mlops_stack(
     // 외부 클러스터는 전용 네임스페이스를 쓴다 — 없으면 만든다. 공유 클러스터의
     // default를 건드리지 않기 위한 D26 결정.
     if !target.is_colima() {
-        ensure_namespace(&target.context, &target.namespace).await?;
+        ensure_namespace(&Kubectl::find()?, &target.context, &target.namespace).await?;
     }
 
     let rendered = external_command("bash")?
@@ -58,7 +62,14 @@ pub async fn provision_mlops_stack(
         ));
     }
 
-    let applied = apply_stdin(&target.context, &rendered.stdout).await?;
+    let applied = apply_stack(
+        &Kubectl::find()?,
+        WRITE_LIMIT,
+        &target.context,
+        &target.namespace,
+        &rendered.stdout,
+    )
+    .await?;
 
     let res = format!(
         "[{}] applied MLOps stack to namespace {}.\n{}",
@@ -73,71 +84,108 @@ pub async fn provision_mlops_stack(
 /// `kagent.rs::install_kagent`도 같은 ns-생성 규약(Makefile `kagent-up`과 동일하게
 /// `--dry-run=client -o yaml` 렌더 후 apply)을 쓰므로 `pub(crate)`로 공유한다 — 네임스페이스
 /// 생성 로직을 두 곳에 따로 두지 않는다.
-pub(crate) async fn ensure_namespace(context: &str, namespace: &str) -> Result<(), String> {
-    let manifest = external_command("kubectl")?
-        .args([
-            "--context",
+pub(crate) async fn ensure_namespace(
+    kubectl: &Kubectl,
+    context: &str,
+    namespace: &str,
+) -> Result<(), String> {
+    ensure_namespace_within(kubectl, READ_LIMIT, WRITE_LIMIT, context, namespace).await
+}
+
+async fn ensure_namespace_within(
+    kubectl: &Kubectl,
+    read_limit: Duration,
+    write_limit: Duration,
+    context: &str,
+    namespace: &str,
+) -> Result<(), String> {
+    let check = check_command(&["--context", context, "get", "namespace", namespace]);
+    let args = [
+        "--context",
+        context,
+        "create",
+        "namespace",
+        namespace,
+        "--dry-run=client",
+        "-o",
+        "yaml",
+    ];
+    let manifest = kubectl.run(args, None, read_limit).await.map_err(|e| {
+        run_error(
+            e,
+            "failed to generate namespace manifest",
+            Op::Read,
             context,
-            "create",
-            "namespace",
-            namespace,
-            "--dry-run=client",
-            "-o",
-            "yaml",
-        ])
-        .output()
-        .await
-        .map_err(|e| format!("failed to generate namespace manifest: {e}"))?;
+            &check,
+        )
+    })?;
 
     if !manifest.status.success() {
         return Err(format!(
             "failed to generate namespace manifest: {}",
-            String::from_utf8_lossy(&manifest.stderr).trim()
+            full_error(&String::from_utf8_lossy(&manifest.stderr))
         ));
     }
     // ambient 메시 라벨은 붙이지 않는다 — Istio ambient에 편입되면 ztunnel HBONE이
     // plain-HTTP kubelet 프로브를 깬다(narwhal 실측: ambient는 ns opt-in이다).
-    apply_stdin(context, &manifest.stdout).await.map(|_| ())
+    apply_stdin(
+        kubectl,
+        write_limit,
+        context,
+        &manifest.stdout,
+        context,
+        &check,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn apply_stack(
+    kubectl: &Kubectl,
+    limit: Duration,
+    context: &str,
+    namespace: &str,
+    manifest: &[u8],
+) -> Result<String, String> {
+    let target = format!("{context}/{namespace}");
+    let check = check_command(&[
+        "--context",
+        context,
+        "get",
+        "deploy,svc,pvc",
+        "-n",
+        namespace,
+    ]);
+    apply_stdin(kubectl, limit, context, manifest, &target, &check).await
 }
 
 /// 렌더 결과를 파일로 떨구지 않고 stdin으로 흘린다 — 임시 파일이 남지 않고,
 /// 적용된 내용이 렌더된 내용과 어긋날 여지도 없다.
-async fn apply_stdin(context: &str, manifest: &[u8]) -> Result<String, String> {
-    use std::process::Stdio;
-    use tokio::io::AsyncWriteExt;
-
-    let mut child = external_command("kubectl")?
-        .args([
-            "--context",
-            context,
-            "--request-timeout=120s",
-            "apply",
-            "-f",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to run kubectl apply: {e}"))?;
-
-    child
-        .stdin
-        .take()
-        .ok_or("could not open kubectl stdin")?
-        .write_all(manifest)
+async fn apply_stdin(
+    kubectl: &Kubectl,
+    limit: Duration,
+    context: &str,
+    manifest: &[u8],
+    target: &str,
+    check: &str,
+) -> Result<String, String> {
+    let args = [
+        "--context",
+        context,
+        "--request-timeout=120s",
+        "apply",
+        "-f",
+        "-",
+    ];
+    let output = kubectl
+        .run(args, Some(manifest), limit)
         .await
-        .map_err(|e| format!("failed to write manifest: {e}"))?;
-
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| format!("failed waiting for kubectl apply: {e}"))?;
+        .map_err(|e| run_error(e, "failed to run kubectl apply", Op::Apply, target, check))?;
 
     if !output.status.success() {
         return Err(format!(
             "kubectl apply failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            full_error(&String::from_utf8_lossy(&output.stderr))
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
@@ -231,6 +279,141 @@ mod tests {
         assert!(
             checked > 0,
             "expected an ExternalName Service in mac-gpu-bridge.yaml"
+        );
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use crate::services::bounded::tests::{
+        cut_body, fails_saying, StandIn, DENIED, HANG, INVALID, REFUSED, RETRY, THREE_FORBIDDEN,
+    };
+    use crate::test_wait::HANG_LIMIT;
+
+    #[tokio::test]
+    async fn an_apply_cut_halfway_says_the_outcome_is_unknown() {
+        let stand = StandIn::new(&format!(
+            "head -c 10 >/dev/null\necho 'deployment.apps/mlflow configured'\n{HANG}"
+        ));
+        let applied = stand
+            .cut(|limit| {
+                let kubectl = stand.kubectl();
+                async move { apply_stack(&kubectl, limit, "c", "ns", &[b'x'; 100]).await }
+            })
+            .await;
+        let body = cut_body(&applied.unwrap_err());
+        assert_eq!(
+            (&body["op"], &body["target"], &body["reported"]),
+            (
+                &"apply".into(),
+                &"c/ns".into(),
+                &"deployment.apps/mlflow configured".into()
+            )
+        );
+        let slow = StandIn::new("sleep 0.3\ncat");
+        let applied = apply_stack(&slow.kubectl(), HANG_LIMIT, "c", "ns", b"all of it").await;
+        assert_eq!(applied, Ok("all of it".into()));
+    }
+
+    /// The namespace step: a local render, then the write.
+    #[tokio::test]
+    async fn each_half_of_the_namespace_step_is_cut() {
+        for (script, op) in [
+            (HANG.to_string(), "read"),
+            (
+                format!("case \"$*\" in *create*) echo 'kind: Namespace';; *) {HANG};; esac"),
+                "apply",
+            ),
+        ] {
+            let stand = StandIn::new(&script);
+            let made = stand
+                .cut(|limit| {
+                    let kubectl = stand.kubectl();
+                    async move {
+                        // Only the half under test gets the short limit.
+                        let (read, write) = match op {
+                            "read" => (limit, HANG_LIMIT),
+                            _ => (HANG_LIMIT, limit),
+                        };
+                        ensure_namespace_within(&kubectl, read, write, "c", "ns").await
+                    }
+                })
+                .await;
+            assert_eq!(cut_body(&made.unwrap_err())["op"], op);
+        }
+    }
+
+    /// Why a deploy failed is often several lines; all of them are shown.
+    #[tokio::test]
+    async fn a_failed_apply_shows_everything_it_said() {
+        let blank_runs = format!("{INVALID}\n\n\n\nmore");
+        let collapsed = format!("{INVALID}\n\nmore");
+        let refused = format!("{RETRY}\n{RETRY}\n{REFUSED}");
+        for (stderr, shown) in [
+            (DENIED, DENIED),
+            (THREE_FORBIDDEN, THREE_FORBIDDEN),
+            (INVALID, INVALID),
+            (&refused, REFUSED),
+            (&blank_runs, &collapsed),
+            // Nothing but retry lines: they are all there is to show.
+            (RETRY, RETRY),
+        ] {
+            let stand = StandIn::new(&fails_saying(stderr));
+            let why = apply_stack(&stand.kubectl(), HANG_LIMIT, "c", "ns", b"x")
+                .await
+                .unwrap_err();
+            assert_eq!(why, format!("kubectl apply failed: {shown}"));
+        }
+        let secret = format!("{DENIED}\n  token=Zq1\n  proxy http://alice:Zq2@proxy:3128\nlast");
+        let stand = StandIn::new(&fails_saying(&secret));
+        let why = apply_stack(&stand.kubectl(), HANG_LIMIT, "c", "ns", b"x")
+            .await
+            .unwrap_err();
+        assert!(!why.contains("Zq") && why.ends_with("\nlast"), "{why}");
+    }
+
+    /// Too long: the start and the end stay, and what was left out is said.
+    #[tokio::test]
+    async fn a_very_long_apply_error_keeps_its_start_and_end() {
+        let stderr = format!("first {}\n{} last", "가".repeat(1500), "é".repeat(1500));
+        let stand = StandIn::new(&fails_saying(&stderr));
+        let why = apply_stack(&stand.kubectl(), HANG_LIMIT, "c", "ns", b"x")
+            .await
+            .unwrap_err();
+        assert!(why.starts_with("kubectl apply failed: first 가"), "{why}");
+        assert!(why.ends_with("é last"), "{why}");
+        assert!(why.contains("characters left out"), "{why}");
+        assert!(why.chars().count() <= 2000 + "kubectl apply failed: ".len());
+    }
+
+    /// A cut falls at a line end when one is near: no object's line is shown half.
+    #[tokio::test]
+    async fn a_cut_apply_error_shows_whole_lines() {
+        let lines: Vec<String> = (0..60)
+            .map(|n| {
+                format!(
+                    "Error from server (Forbidden): object {n:02} {}",
+                    "x".repeat(60)
+                )
+            })
+            .collect();
+        let stand = StandIn::new(&fails_saying(&lines.join("\n")));
+        let why = apply_stack(&stand.kubectl(), HANG_LIMIT, "c", "ns", b"x")
+            .await
+            .unwrap_err();
+        let shown = why.strip_prefix("kubectl apply failed: ").unwrap();
+        let (notes, whole): (Vec<&str>, Vec<&str>) = shown
+            .lines()
+            .partition(|line| line.contains("characters left out"));
+        assert_eq!(notes.len(), 1, "{shown}");
+        assert!(
+            whole.iter().all(|line| lines.iter().any(|l| l == line)),
+            "{shown}"
+        );
+        assert_eq!(
+            (whole[0], *whole.last().unwrap()),
+            (&*lines[0], &*lines[59])
         );
     }
 }

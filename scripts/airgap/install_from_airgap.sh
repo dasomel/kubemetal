@@ -212,7 +212,7 @@ elif ! helm upgrade --install kagent "$CHART" \
 fi
 
 echo "[3/3] 오프라인 K8s 매니페스트 적용..."
-if ! kubectl --context "$KUBE_CONTEXT" apply -f "$STACK_MANIFEST"; then
+if ! kubectl --context "$KUBE_CONTEXT" --request-timeout=120s apply -f "$STACK_MANIFEST"; then
   FAILED+=("kubectl-apply")
 fi
 

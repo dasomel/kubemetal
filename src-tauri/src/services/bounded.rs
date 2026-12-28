@@ -1,0 +1,369 @@
+//! #403 (D72): how the app runs a `kubectl` it waits for. It always ends: the whole run, login
+//! plugin included, has a limit, and at the limit its process group is stopped and reaped.
+//! `--request-timeout` does not do that (measured with kubectl 1.38: a hanging login plugin was
+//! still running at 40 s with 3 s).
+use std::ffi::OsStr;
+use std::path::PathBuf;
+use std::process::{Output, Stdio};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+
+use crate::services::process::{external_command_at, process_group_is_empty, resolve_cli_path};
+use crate::services::support_bundle::redact_text;
+
+// kubectl asks for the server's API list first and tries five times before it gives up
+// (measured, kubectl 1.38: 15 s with `--request-timeout=3s`), so an unanswered server is
+// reported by kubectl only after five request timeouts. These limits are on the whole run.
+
+/// A read of one object or list that a screen waits for: short. A token refresh (seconds) and a
+/// few round trips over a slow VPN fit well inside.
+pub(crate) const READ_LIMIT: Duration = Duration::from_secs(20);
+/// A read whose requests carry `--request-timeout=30s`: above one such request, so that a slow
+/// one that is answered is kept. Silence would end in kubectl after about 150 s; this is first.
+pub(crate) const REQUEST_READ_LIMIT: Duration = Duration::from_secs(45);
+/// `apply` and `delete`. An apply's requests are allowed 120 s each: five tries for the API list
+/// take up to 600 s when only the last is answered, and the objects follow, so 300 s more. A
+/// delete also waits for finalizers. Cutting a write leaves its outcome unknown.
+pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(900);
+/// The bridge probe: kubectl waits up to 1 min for the pod to run (`--pod-running-timeout`),
+/// a request is allowed 120 s and `curl` 10 s. A cluster slower than this leaves the address
+/// unknown, which the user can detect again.
+pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(300);
+
+/// What a process group past its limit gets between SIGTERM and SIGKILL, so that a login plugin
+/// saving a rotated token can finish.
+const TERM_GRACE: Duration = Duration::from_secs(1);
+/// How long the pipes are still read once the command has ended and something else holds them.
+const PIPE_GRACE: Duration = Duration::from_secs(1);
+
+#[derive(Debug)]
+pub(crate) enum RunError {
+    /// Did not end within `limit`. `stdout` is what it had written by then.
+    TimedOut { limit: Duration, stdout: Vec<u8> },
+    /// Could not be started or its pipes not read.
+    Io(std::io::Error),
+}
+
+/// The process group of a command that has not ended by itself, so that a login plugin it
+/// started does not outlive it; `kill_on_drop` only reaches the command. It is signalled only
+/// while the command is not reaped, which keeps the group id its own.
+struct Group(Option<u32>);
+
+impl Group {
+    fn id(&self) -> Option<u32> {
+        self.0.filter(|p| *p > 1 && *p <= i32::MAX as u32)
+    }
+
+    fn signal(&self, signal: i32) {
+        if let Some(pid) = self.id() {
+            // SAFETY: plain syscall; `process_group(0)` made this child the group's leader.
+            unsafe { libc::killpg(pid as i32, signal) };
+        }
+    }
+
+    /// SIGTERM, then SIGKILL for what is still there after `TERM_GRACE`.
+    async fn end(&mut self) {
+        let Some(pid) = self.id() else { return };
+        self.signal(libc::SIGTERM);
+        let until = tokio::time::Instant::now() + TERM_GRACE;
+        while !process_group_is_empty(pid) && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !process_group_is_empty(pid) {
+            self.signal(libc::SIGKILL);
+        }
+        self.0 = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        // The run was abandoned: nothing waits, so nothing is given time.
+        self.signal(libc::SIGKILL);
+    }
+}
+
+async fn read_into(
+    pipe: Option<impl AsyncRead + Unpin>,
+    bytes: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(bytes).await?;
+    }
+    Ok(())
+}
+
+/// Runs `command` in its own process group and returns what it said, within `limit`. Its stdin
+/// is `input`, then closed; without `input` there is none.
+pub(crate) async fn run(
+    mut command: Command,
+    input: Option<&[u8]>,
+    limit: Duration,
+) -> Result<Output, RunError> {
+    let mut child = command
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(RunError::Io)?;
+    let mut group = Group(child.id());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let (to, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let mut pipes = Box::pin(async {
+        let write = async {
+            match (to, input) {
+                (Some(mut to), Some(input)) => to.write_all(input).await,
+                _ => Ok(()),
+            }
+        };
+        let (written, a, b) = tokio::join!(
+            write,
+            read_into(out, &mut stdout),
+            read_into(err, &mut stderr)
+        );
+        (written, a.and(b))
+    });
+    let mut piped = None;
+    let waited = tokio::time::timeout(limit, async {
+        loop {
+            tokio::select! {
+                status = child.wait() => break status,
+                done = &mut pipes, if piped.is_none() => piped = Some(done),
+            }
+        }
+    })
+    .await;
+    let Ok(status) = waited else {
+        // The pipes stay open meanwhile: a plugin that writes as it stops is not cut off.
+        group.end().await;
+        let _ = child.wait().await;
+        if piped.is_none() {
+            let _ = tokio::time::timeout(PIPE_GRACE, &mut pipes).await;
+        }
+        drop(pipes);
+        return Err(RunError::TimedOut { limit, stdout });
+    };
+    // It ended by itself: what a plugin deliberately left running is not ours to end.
+    group.0 = None;
+    if piped.is_none() {
+        // Something else may hold the pipes for good; what the command wrote is there by now.
+        piped = tokio::time::timeout(PIPE_GRACE, &mut pipes).await.ok();
+    }
+    drop(pipes);
+    let status = status.map_err(RunError::Io)?;
+    if let Some((written, read)) = piped {
+        read.map_err(RunError::Io)?;
+        // A command that failed says why itself; one that "succeeded" on part of its input
+        // did not do what was asked.
+        if status.success() {
+            written.map_err(RunError::Io)?;
+        }
+    }
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// The `kubectl` to run. Its path is private, so that it can only be run through [`run`].
+pub(crate) struct Kubectl(PathBuf);
+
+impl Kubectl {
+    pub(crate) fn find() -> Result<Self, String> {
+        resolve_cli_path("kubectl").map(Self)
+    }
+
+    /// A stand-in program.
+    #[cfg(test)]
+    pub(crate) fn at(program: impl Into<PathBuf>) -> Self {
+        Self(program.into())
+    }
+
+    pub(crate) async fn run(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        input: Option<&[u8]>,
+        limit: Duration,
+    ) -> Result<Output, RunError> {
+        let mut command = external_command_at(&self.0, None);
+        command.args(args);
+        run(command, input, limit).await
+    }
+}
+
+/// External text as it may be shown: the support bundle's redactor (addresses, tokens, home
+/// path).
+pub(crate) fn redacted(text: &str) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    redact_text(text, home.as_deref())
+}
+
+/// The line of `kubectl`'s stderr that states what happened: the last one that starts like an
+/// error, else the last one. Retry, help and HTML lines surround it.
+pub(crate) fn error_line(stderr: &str) -> &str {
+    let lines = || {
+        stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+    };
+    let states_error = [
+        "Unable to connect to the server",
+        "The connection to the server",
+        "Error from server",
+        "error:",
+    ];
+    lines()
+        .rfind(|line| states_error.iter().any(|start| line.starts_with(start)))
+        .or_else(|| lines().next_back())
+        .unwrap_or_default()
+}
+
+/// [`error_line`] as it may be shown: redacted, then cut.
+pub(crate) fn shown_error(stderr: &str) -> String {
+    redacted(error_line(stderr)).chars().take(300).collect()
+}
+
+/// How much of a failed write's stderr is shown, and how much of that is its start.
+const ERROR_CHARS: usize = 2000;
+const ERROR_HEAD_CHARS: usize = 1200;
+const ERROR_TAIL_CHARS: usize = 700;
+/// How far from a cut a line break is looked for, so that no line is shown half.
+const LINE_NEAR_CUT: usize = 300;
+
+/// A log line of client-go, as its retries print: `E1229 01:38:12.4 90157 memcache.go:381] …`.
+fn is_log_line(line: &str) -> bool {
+    let start = line.as_bytes();
+    start.len() > 5
+        && start[0] == b'E'
+        && start[1..5].iter().all(u8::is_ascii_digit)
+        && start[5] == b' '
+        && line.split_once("] ").is_some_and(|(head, _)| {
+            head.rsplit_once(".go:")
+                .is_some_and(|(_, at)| at.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+/// Why a write failed, as it may be shown: all of stderr, since admission denials, several
+/// objects and field errors take several lines. Without client-go's log lines (unless there is
+/// nothing else), blank runs as one, redacted; past `ERROR_CHARS` the start and the end stay.
+pub(crate) fn full_error(stderr: &str) -> String {
+    let logs_only = stderr
+        .lines()
+        .all(|line| line.trim().is_empty() || is_log_line(line));
+    let mut kept: Vec<&str> = Vec::new();
+    for line in stderr
+        .lines()
+        .filter(|line| logs_only || !is_log_line(line))
+    {
+        let blank = line.trim().is_empty();
+        if !(blank && kept.last().is_none_or(|last| last.is_empty())) {
+            kept.push(if blank { "" } else { line });
+        }
+    }
+    let text = redacted(kept.join("\n").trim_end());
+    let chars = text.chars().count();
+    if chars <= ERROR_CHARS {
+        return text;
+    }
+    let mut head: String = text.chars().take(ERROR_HEAD_CHARS).collect();
+    if let Some(end) = head.rfind('\n') {
+        if head[end..].chars().count() <= LINE_NEAR_CUT {
+            head.truncate(end);
+        }
+    }
+    let mut tail: String = text.chars().skip(chars - ERROR_TAIL_CHARS).collect();
+    if let Some(end) = tail.find('\n') {
+        if tail[..end].chars().count() < LINE_NEAR_CUT {
+            tail.drain(..=end);
+        }
+    }
+    let left_out = chars - head.chars().count() - tail.chars().count();
+    format!("{head}\n… [{left_out} characters left out] …\n{tail}")
+}
+
+/// A `kubectl` command for the user to paste into a shell, every argument that needs it in
+/// POSIX single quotes.
+pub(crate) fn check_command(args: &[&str]) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c);
+    let words = args.iter().map(|arg| {
+        if !arg.is_empty() && arg.chars().all(plain) {
+            arg.to_string()
+        } else {
+            format!("'{}'", arg.replace('\'', r"'\''"))
+        }
+    });
+    std::iter::once("kubectl".to_string())
+        .chain(words)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What a `kubectl` that was cut was doing. It decides the sentence the user reads.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Op {
+    Read,
+    /// The kubeconfig's context list: no cluster is asked.
+    Contexts,
+    Apply,
+    Delete,
+    Probe,
+}
+
+const TIMEOUT_PREFIX: &str = "kubectl_timeout:";
+
+pub(crate) fn is_timeout(error: &str) -> bool {
+    error.starts_with(TIMEOUT_PREFIX)
+}
+
+/// Whether a cut run's code is anywhere in `text`, which then is not a sentence to show.
+pub(crate) fn holds_timeout(text: &str) -> bool {
+    text.contains(TIMEOUT_PREFIX)
+}
+
+/// The error a screen gets for a run that was cut, as a stable code the frontend translates
+/// (D31). `target` is what was asked, `check` the command that shows how things are now. After
+/// a write the outcome is unknown; `reported` is what kubectl had printed until then.
+pub(crate) fn timeout_error(
+    op: Op,
+    target: &str,
+    limit: Duration,
+    check: &str,
+    stdout: &[u8],
+) -> String {
+    let reported = match op {
+        Op::Apply | Op::Delete => {
+            let said = redacted(&String::from_utf8_lossy(stdout));
+            let said: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+            said.join("; ").chars().take(600).collect()
+        }
+        Op::Read | Op::Contexts | Op::Probe => String::new(),
+    };
+    let body = serde_json::json!({
+        "op": op,
+        "target": target,
+        "seconds": limit.as_secs(),
+        "check": check,
+        "reported": reported,
+    });
+    format!("{TIMEOUT_PREFIX}{body}")
+}
+
+/// [`RunError`] as the command's error string; `io` names what could not be run.
+pub(crate) fn run_error(error: RunError, io: &str, op: Op, target: &str, check: &str) -> String {
+    match error {
+        RunError::TimedOut { limit, stdout } => timeout_error(op, target, limit, check, &stdout),
+        RunError::Io(e) => format!("{io}: {e}"),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

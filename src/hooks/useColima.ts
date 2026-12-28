@@ -3,22 +3,27 @@ import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { ClusterStatus, OperationSummary } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { latestOnly } from '../lib/latestOnly';
 import { forwardsChanged } from './useForwards';
+import { errorText, isKubectlTimeout } from '../lib/forwardRefusal';
 
-export function useColima() {
+/** `report` is told why a deploy failed, and `null` when one starts or succeeds (#403). */
+export function useColima(report?: (error: string | null) => void) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<ClusterStatus | null>(null);
   const [loading, setLoading] = useState(false);
+  const [startRead] = useState(() => latestOnly());
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   const fetchStatus = useCallback(async () => {
+    const isLatest = startRead();
     try {
       const res = await invoke<ClusterStatus>('get_cluster_status');
-      setStatus(res);
+      if (isLatest()) setStatus(res);
     } catch (err) {
       console.error(t('cluster.err.statusLoad'), err);
     }
-  }, [t]);
+  }, [startRead, t]);
 
   const startCluster = useCallback(async (cpu: number, memory: number) => {
     setLoading(true);
@@ -53,6 +58,7 @@ export function useColima() {
   const provisionStack = useCallback(async (confirmed: OperationSummary) => {
     setLoading(true);
     setActionMessage(t('cluster.toast.provisioning'));
+    report?.(null);
     try {
       const res = await invoke<string>('provision_mlops_stack', {
         expectedTarget: {
@@ -61,15 +67,22 @@ export function useColima() {
           operation_id: confirmed.operation_id,
         },
       });
+      report?.(null);
       await message(res || t('cluster.toast.provisioned'), { title: 'KubeMetal', kind: 'info' });
       await fetchStatus();
     } catch (err) {
-      await message(t('cluster.toast.provisionFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+      // #403: a cut apply is neither success nor failure; show what is there now.
+      if (isKubectlTimeout(err)) void fetchStatus();
+      const cut = isKubectlTimeout(err);
+      const text = cut ? errorText(err, t) : t('cluster.toast.provisionFailed', { error: String(err) });
+      // The dialog is cut to a few lines; the panel keeps all of it.
+      report?.(text);
+      await message(text, { title: 'KubeMetal', kind: cut ? 'warning' : 'error' });
     } finally {
       setLoading(false);
       setActionMessage(null);
     }
-  }, [fetchStatus, t]);
+  }, [fetchStatus, report, t]);
 
   const startPortForward = useCallback(async () => {
     try {

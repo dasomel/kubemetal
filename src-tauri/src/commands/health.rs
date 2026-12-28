@@ -103,10 +103,10 @@ pub async fn get_system_health_summary(
 
     // 네 조회는 서로 무관하므로 동시에 실행한다(kagent.rs의 기존 tokio::join! 패턴과 동일).
     //
-    // 지연 비용: 외부 kubectl 조회는 `kubectl_json`의 `--request-timeout=30s`를 따른다.
-    // 동시에 돌기 때문에 합산되지는 않지만, 도달 불가능한 외부 클러스터는 요약 전체를
-    // 최대 ~30초 늦출 수 있다. 헬스 요약 전용의 더 짧은 타임아웃 경로는 따로 만들지
-    // 않기로 했다 — 같은 클러스터를 두 타임아웃으로 다르게 판정하는 갈래가 생기고,
+    // 지연 비용: 외부 kubectl 조회는 `kubectl_json`의 `--request-timeout=30s`를 따르고,
+    // 그 플래그가 막지 못하는 대기(로그인 플러그인)는 45초에 끊는다(#403). 동시에 돌기
+    // 때문에 합산되지는 않지만, 도달 불가능한 외부 클러스터는 요약 전체를 그만큼 늦춘다.
+    // 헬스 요약 전용의 더 짧은 타임아웃 경로는 따로 만들지 않기로 했다 — 같은 클러스터를 두 타임아웃으로 다르게 판정하는 갈래가 생기고,
     // 느린 외부 API를 "실패"로 잘라 degraded를 지어내는 것보다 실제 결과를 기다리는
     // 편이 D22에 맞다.
     let (colima_result, guardrails_result, kagent_result, target_kagent_result) = tokio::join!(
