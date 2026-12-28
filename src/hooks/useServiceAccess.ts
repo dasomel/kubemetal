@@ -1,6 +1,7 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ServiceAccess } from '../types/ipc';
+import { onDeployTargetSaved } from './useDeployTarget';
 
 export function useServiceAccess() {
   const [services, setServices] = useState<ServiceAccess[]>([]);
@@ -21,6 +22,9 @@ export function useServiceAccess() {
       setLoaded(true);
     }
   }, []);
+
+  // A saved target can turn a forward into one of the previous target (#387).
+  useEffect(() => onDeployTargetSaved(() => void refresh()), [refresh]);
 
   return { services, loading, error, loaded, refresh };
 }

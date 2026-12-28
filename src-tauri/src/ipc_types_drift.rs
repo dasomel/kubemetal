@@ -32,7 +32,7 @@ use specta::datatype::{DataType, Fields, NamedReferenceType, Primitive, Referenc
 
 use crate::commands::{
     access, colima, data_ingest, deploy_target, guardrails, health, kagent, metrics, mlx, modelhub,
-    prefect, rag,
+    port_forward, prefect, rag,
 };
 use crate::services::{
     cumetal, deploy_operation, health_classification, local_inference, mlx_lifecycle,
@@ -78,6 +78,7 @@ fn rust_types() -> specta::Types {
         .register::<modelhub::DownloadStatus>()
         .register::<modelhub::HfModel>()
         .register::<modelhub::LocalModel>()
+        .register::<port_forward::status::ForwardStatus>()
         .register::<modelhub::RegisteredModel>()
         .register::<prefect::EvalMetric>()
         .register::<prefect::FlowRunInfo>()
@@ -904,7 +905,7 @@ fn registered_rust_ipc_types_all_have_a_same_named_ts_twin() {
         .collect();
     assert_eq!(
         types.roots().len(),
-        64,
+        65,
         "root count changed — update the expectation with the list"
     );
     assert!(
