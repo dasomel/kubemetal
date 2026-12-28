@@ -70,12 +70,33 @@ def _scrub(text: str, secrets) -> str:
     return "/.kubemetal".join(pieces)
 
 
-def _md5(path) -> str:
+def _md5(path, tick=lambda: None) -> str:
     digest = hashlib.md5()
     with open(path, "rb") as stream:
         for chunk in iter(lambda: stream.read(_CHUNK), b""):
             digest.update(chunk)
+            tick()
     return digest.hexdigest()
+
+
+def _cpu_seconds(pid: int) -> int:
+    """Whole CPU seconds a process has used. dvc prints nothing while it hashes a large file."""
+    out = subprocess.run(["/bin/ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout
+    total = 0.0
+    for part in out.strip().replace("-", ":").split(":"):
+        total = total * 60 + float(part or 0)
+    return int(total)
+
+
+def _end_with(parent: int):
+    """End this process when ``parent`` is gone: it holds the credentials, and a silent remote
+    would keep it waiting with nobody left to stop it. Also right if the parent is gone already."""
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(1)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def _real(path) -> str:
@@ -107,7 +128,8 @@ def _scan(source: Path):
     root = _real(source)
 
     def add(path, rel, info):
-        files[rel] = (path, (info.st_ino, info.st_size, info.st_mtime_ns))
+        # st_ctime_ns: a rewrite that puts size and mtime back still moves it, a read or clone does not.
+        files[rel] = (path, (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
 
     if not source.is_dir():
         add(str(source), "", os.stat(source))
@@ -246,8 +268,8 @@ def _drop_damaged_cache(repo_dir: Path, manifest: dict):
             path.unlink()
 
 
-def _run(step: str, argv, cwd: Path, env: dict, stall: float, secrets, progress=lambda: None) -> str:
-    """Run a step, stopping it when neither its output nor ``progress()`` moves for ``stall`` s."""
+def _run(step: str, argv, cwd: Path, env: dict, stall: float, secrets, progress=lambda pid: None) -> str:
+    """Run a step, stopping it when neither its output nor ``progress(pid)`` moves for ``stall`` s."""
     stall = float(env.get("KUBEMETAL_DVC_STALL_SECONDS", stall))
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
@@ -265,14 +287,14 @@ def _run(step: str, argv, cwd: Path, env: dict, stall: float, secrets, progress=
     readers = [threading.Thread(target=read, args=(pipe,), daemon=True) for pipe in output]
     for reader in readers:
         reader.start()
-    seen = progress()
+    seen = progress(proc.pid)
     try:
         while True:
             try:
                 proc.wait(timeout=min(2.0, stall / 4))
                 break
             except subprocess.TimeoutExpired:
-                now = progress()
+                now = progress(proc.pid)
                 if now != seen:
                     seen, moved[0] = now, time.monotonic()
                 if time.monotonic() - moved[0] > stall:
@@ -299,7 +321,8 @@ def check_remote(repo_dir: Path, dvc_file: Path, manifest_file: Path, env: dict,
     that stops answering can be stopped together with it.
     """
     out = _run("upload and verification",
-               [sys.executable, str(Path(__file__).resolve()), str(repo_dir), str(dvc_file), str(manifest_file)],
+               [sys.executable, str(Path(__file__).resolve()), str(repo_dir), str(dvc_file), str(manifest_file),
+                str(os.getpid())],
                repo_dir, env, _TRANSFER_STALL, secrets)
     result = json.loads(out.strip().splitlines()[-1])
     if "cause" in result:
@@ -312,15 +335,18 @@ def _transfer(repo_dir: Path, dvc_file: Path, manifest_file: Path) -> dict:
     from dvc.repo import Repo
     from fsspec.callbacks import Callback
 
+    def dot():
+        print(".", flush=True)
+
     class Dots(Callback):
         def relative_update(self, inc=1):
-            print(".", flush=True)
+            dot()
 
     def checked_cache(oid):
         path = _cache_path(repo_dir, oid)
-        if not path.is_file() or _md5(path) != oid.removesuffix(".dir"):
+        if not path.is_file() or _md5(path, dot) != oid.removesuffix(".dir"):
             raise BackupError("cache check", f"the local copy of object {oid} is missing or damaged")
-        print(".", flush=True)
+        dot()
         return path
 
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
@@ -342,13 +368,12 @@ def _transfer(repo_dir: Path, dvc_file: Path, manifest_file: Path) -> dict:
 
         def state(item):
             """None, "missing" or "damaged": read the whole remote object back and hash it."""
-            # Through a file, chunk by chunk: fs.open() keeps megabytes per object it has
-            # read (measured: 9 GB for 3,000 one-KiB files).
+            # Through a file, chunk by chunk, so a large object is never held in memory.
             probe = scratch / item
             try:
                 fs.get_file(odb.oid_to_path(item), str(probe), callback=Dots(), max_concurrency=1)
-                print(".", flush=True)
-                return None if _md5(probe) == item.removesuffix(".dir") else "damaged"
+                dot()
+                return None if _md5(probe, dot) == item.removesuffix(".dir") else "damaged"
             except FileNotFoundError:
                 return "missing"
             finally:
@@ -365,6 +390,10 @@ def _transfer(repo_dir: Path, dvc_file: Path, manifest_file: Path) -> dict:
                                       f"object {item} is still missing or different after uploading it")
             return found
 
+        # One request before the threads start. s3fs 2026.4.0 takes a client that has not sent
+        # anything for a closed one and builds another, so concurrent first calls kept doing that
+        # (measured over 600 files: 9 to 30 clients and more, 225 MB to 1.7 GB).
+        fs.exists(odb.oid_to_path(oid))
         with ThreadPoolExecutor(8) as pool:
             found = list(pool.map(lambda pair: ensure(*pair), paths.items()))
         # The listing goes last: DVC takes it to mean that every file is there.
@@ -410,9 +439,13 @@ def _backup(step, secrets, source, remote_url, bucket, access_key, secret_key, d
         raise BackupError(step[0], "the remote URL must not contain credentials")
 
     # Credentials travel in the environment only: never on a command line, never in a config file.
-    env = {k: v for k, v in os.environ.items() if k not in ("AWS_SESSION_TOKEN", "AWS_PROFILE")}
-    env.update(AWS_ACCESS_KEY_ID=access_key, AWS_SECRET_ACCESS_KEY=secret_key,
-               DVC_NO_ANALYTICS="1", PYTHONDONTWRITEBYTECODE="1")
+    # Only the upload gets them: the dvc commands never reach the remote, and one of them can
+    # outlive this process.
+    local = {k: v for k, v in os.environ.items()
+             if not k.startswith("KUBEMETAL_S3_")
+             and k not in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE")}
+    local.update(DVC_NO_ANALYTICS="1", PYTHONDONTWRITEBYTECODE="1")
+    env = dict(local, AWS_ACCESS_KEY_ID=access_key, AWS_SECRET_ACCESS_KEY=secret_key)
 
     def cached():
         # Finished objects only: temporary files come and go while nothing gets done.
@@ -421,7 +454,8 @@ def _backup(step, secrets, source, remote_url, bucket, access_key, secret_key, d
 
     def dvc(name, *args):
         step[0] = name
-        return _run(name, [dvc_bin, *args], repo_dir, env, _DVC_STALL, secrets, cached)
+        return _run(name, [dvc_bin, *args], repo_dir, local, _DVC_STALL, secrets,
+                    lambda pid: (cached(), _cpu_seconds(pid)))
 
     step[0] = "preparing the backup directory"
     repo_dir.mkdir(parents=True, exist_ok=True)
@@ -511,6 +545,8 @@ def describe(result: dict) -> str:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 4:
+        _end_with(int(sys.argv[4]))
     try:
         outcome = _transfer(*map(Path, sys.argv[1:4]))
     except BackupError as e:

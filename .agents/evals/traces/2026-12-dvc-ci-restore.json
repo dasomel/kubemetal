@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-ci-dvc-restore-395",
+  "task": "Run the real-dvc backup and restore tests in CI with a hash-locked dvc[s3], and fail if they cannot run (issue #395)",
+  "changeContext": {
+    "paths": [
+      ".github/workflows/ci.yml",
+      ".agents/evals/traces/**"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "ci.yml gains one job, dvc-restore, on macos-15 with contents: read, no secrets, actions pinned by SHA (checkout and setup-python, both already used in this repository). The verify and supply-chain jobs are unchanged"
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "No workflow installs dvc, so find_real_dvc() returns nothing on a runner and the real dvc class is skipped while unittest still exits 0",
+      "evidence": [
+        "artifact:tests/rag/test_dvc_backup.py"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "The job installs tests/rag/requirements-dvc.lock with --require-hashes and runs make test-dvc, which sets KUBEMETAL_REQUIRE_DVC=1 and names the dvc to use"
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Local run of the job's two commands on macOS arm64 with Python 3.14 in a fresh venv: the locked install succeeded and make test-dvc ran 54 tests with none skipped. Naming a dvc that does not exist made the target exit 2. actionlint exited 0 on ci.yml. The job has not run on a GitHub runner",
+      "scope": ".github/workflows/ci.yml",
+      "evidence": [
+        "test:make-test-dvc-54-passed",
+        "artifact:.github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "completion_claim",
+      "summary": "The dvc-restore job's steps pass locally and fail when dvc is absent; the job itself is unexercised until the pull request's CI run",
+      "evidence": [
+        "e4"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "task_outcome",
+      "state": "A",
+      "summary": "Job added and its steps verified locally; the first GitHub runner execution is still to come"
+    }
+  ]
+}

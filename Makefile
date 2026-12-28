@@ -38,7 +38,7 @@ VITE_PORT := 5173
 .DEFAULT_GOAL := help
 
 .PHONY: help install dev free-dev-port build bin app install-app check test test-frontend test-e2e verify-airgap airgap-sbom verify-airgap-sbom verify-support-bundle \
-        lint fmt verify license-check dependency-diff runtime-license-inventory model-license-check vuln-check supply-chain-check clean-light cluster-up cluster-down cluster-repair sim-gpu-up sim-gpu-down sim-gpu-status sim-gpu-verify provision provision-all kagent-up \
+        test-dvc dvc-lock lint fmt verify license-check dependency-diff runtime-license-inventory model-license-check vuln-check supply-chain-check clean-light cluster-up cluster-down cluster-repair sim-gpu-up sim-gpu-down sim-gpu-status sim-gpu-verify provision provision-all kagent-up \
         preflight render export-gitops \
         forward forward-stop status index-code analyze-code serve-codegraph clean
 
@@ -116,6 +116,19 @@ test: test-frontend ## 프론트엔드·Rust·Python·Air-gap·시뮬레이션 G
 	bash scripts/airgap/test_digest_lock.sh
 	bash scripts/k8s/test_simulated_gpu.sh
 	bash scripts/k8s/test_repair_k3s_cred_port.sh
+
+# `make test` skips the real dvc tests where no dvc is installed; here that is a failure (#395).
+test-dvc: ## 실제 dvc 백업·복원 테스트 (dvc가 없으면 실패): make test-dvc [DVC_VENV=<venv>]
+	KUBEMETAL_REQUIRE_DVC=1 $(if $(DVC_VENV),KUBEMETAL_TEST_DVC="$(DVC_VENV)/bin/dvc") \
+	  python3 -B -m unittest discover -s tests/rag -p test_dvc_backup.py -v
+
+# The CI job's pin, hashes included. --python-version is the one ci.yml sets up.
+dvc-lock: ## CI용 dvc[s3] 잠금 파일 갱신 (네트워크·uv 필요): make dvc-lock DVC_VERSION=x.y.z
+	@test -n "$(DVC_VERSION)" || { echo "DVC_VERSION=x.y.z가 필요합니다" >&2; exit 2; }
+	@lock=tests/rag/requirements-dvc.lock; tmp=$$(mktemp) && \
+	  printf 'dvc[s3]==%s\n' '$(DVC_VERSION)' | uv pip compile - --generate-hashes --no-header --no-annotate \
+	    --python-version 3.14 --python-platform aarch64-apple-darwin -q -o "$$tmp" && \
+	  { sed -n '/^#/p' $$lock; cat "$$tmp"; } > "$$tmp.new" && mv "$$tmp.new" $$lock && rm -f "$$tmp"
 
 # Standalone opt-in measurement; verify runs its unit tests, never this workload.
 .PHONY: storage-benchmark

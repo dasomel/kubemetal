@@ -22,6 +22,8 @@ class S3Stub:
         self.drop_puts = False  # answer 200 and keep nothing
         self.hang = threading.Event()  # set: accept connections and never answer
         self.multiparts = 0
+        self.delay = 0  # seconds before each request is handled, like a remote that is not next door
+        self.events = []  # "start" and "end" of the requests, in order
         self.closing = threading.Event()
         stub = self
 
@@ -32,8 +34,11 @@ class S3Stub:
                 pass
 
             def _target(self):
+                stub.events.append("start")
                 if stub.hang.is_set():
                     stub.closing.wait()
+                if stub.delay:
+                    stub.closing.wait(stub.delay)
                 url = urlsplit(self.path)
                 auth = self.headers.get("Authorization", "")
                 if "Credential=" in auth:
@@ -41,6 +46,7 @@ class S3Stub:
                 return unquote(url.path).lstrip("/"), parse_qs(url.query, keep_blank_values=True)
 
             def _reply(self, status, body=b"", headers=()):
+                stub.events.append("end")
                 self.send_response(status)
                 for key, value in headers:
                     self.send_header(key, value)

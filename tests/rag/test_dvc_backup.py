@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -59,7 +60,14 @@ STAND_IN = """
             print("working", flush=True)
             time.sleep(0.25)
     if os.environ.get("FAKE_DVC_FAIL") == step:
-        sys.exit("boom in " + step + " key=" + os.environ.get("AWS_SECRET_ACCESS_KEY", ""))
+        sys.exit("boom in " + step + " key=s3cr3t-Value-386")
+    with open(os.environ["FAKE_DVC_LOG"] + ".env", "a") as log:
+        log.write("".join(k + "=" + v + "\\n" for k, v in os.environ.items()))
+    if os.environ.get("FAKE_DVC_HASHING") == step:  # silent and busy, like md5 of a large file
+        import time
+        block, end = bytes(1 << 20), time.monotonic() + 7
+        while time.monotonic() < end:
+            hashlib.md5(block)
     if args[0] == "init":
         Path(".dvc").mkdir(exist_ok=True)
         Path(".dvc/config").write_text("[core]\\n    no_scm = True\\n")
@@ -189,6 +197,12 @@ class StandInTest(unittest.TestCase):
         for secret in (SECRET, "AKID386"):
             self.assertNotIn(secret, calls)
             self.assertNotIn(secret, result["message"])
+
+    def test_dvc_commands_are_not_given_the_credentials(self):
+        self.assertEqual(self.commit()[0], 0)
+        seen = Path(f"{self.log}.env").read_text()
+        self.assertNotIn(SECRET, seen)
+        self.assertNotIn("AKID386", seen)
 
     def test_url_with_credentials_is_refused_without_echo(self):
         code, result = self.commit(url=f"http://u:{SECRET}@127.0.0.1:1")
@@ -356,13 +370,17 @@ class StandInTest(unittest.TestCase):
 
     def test_data_changing_during_the_copy_fails(self):
         real_copy = dvc_backup._copy
-        for change in ("rewrite", "add", "remove"):
+        for change in ("rewrite", "add", "remove", "rewrite, same size and time"):
             with self.subTest(change=change):
                 (self.data / "x.json").write_text("{}")
                 def copy_then_change(path, target, root):
                     real_copy(path, target, root)
                     if change == "rewrite":
                         (self.data / "x.json").write_text("changed")
+                    elif change == "rewrite, same size and time":
+                        before = os.stat(self.data / "x.json")
+                        (self.data / "x.json").write_text("[]")
+                        os.utime(self.data / "x.json", ns=(before.st_atime_ns, before.st_mtime_ns))
                     elif change == "add":
                         (self.data / "late").write_text("late")
                     else:
@@ -406,6 +424,11 @@ class StandInTest(unittest.TestCase):
 
     def test_slow_step_that_makes_progress_is_not_stopped(self):
         with patch.dict(os.environ, {"FAKE_DVC_SLOW": "add", "KUBEMETAL_DVC_STALL_SECONDS": "1"}):
+            code, result = self.commit()
+        self.assertEqual(code, 0, result)
+
+    def test_silent_step_that_is_computing_is_not_stopped(self):
+        with patch.dict(os.environ, {"FAKE_DVC_HASHING": "add", "KUBEMETAL_DVC_STALL_SECONDS": "4"}):
             code, result = self.commit()
         self.assertEqual(code, 0, result)
 
@@ -541,8 +564,8 @@ class StandInTest(unittest.TestCase):
 
 def find_real_dvc():
     """(python, dvc) with S3 support, or (None, reason). Looked up before tests change HOME."""
-    candidates = [os.environ.get("KUBEMETAL_TEST_DVC"),
-                  str(Path.home() / ".kubemetal/venv/bin/dvc"), shutil.which("dvc")]
+    named = os.environ.get("KUBEMETAL_TEST_DVC")  # when set, no other dvc stands in for it
+    candidates = [named] if named else [str(Path.home() / ".kubemetal/venv/bin/dvc"), shutil.which("dvc")]
     for dvc in filter(None, candidates):
         python = Path(dvc).parent / "python"
         if Path(dvc).is_file() and python.is_file() and subprocess.run(
@@ -552,6 +575,8 @@ def find_real_dvc():
 
 
 REAL_PYTHON, REAL_DVC = find_real_dvc()
+if REAL_PYTHON is None and os.environ.get("KUBEMETAL_REQUIRE_DVC") == "1":
+    raise RuntimeError(f"KUBEMETAL_REQUIRE_DVC=1 and the real dvc tests cannot run: {REAL_DVC}")
 if REAL_PYTHON is None:
     print(f"NOTE: the DVC round-trip and content-corruption tests are SKIPPED, {REAL_DVC}. "
           "This run does not show that a backup can be restored.", file=sys.stderr)
@@ -746,6 +771,105 @@ class RealDvcRoundTripTest(unittest.TestCase):
         left = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
         self.assertNotIn(str(self.tmp), left)
 
+    def upload_pids(self):
+        """Upload children of this test's backups."""
+        listed = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        return [int(line.split()[0]) for line in listed.splitlines()
+                if "dvc_backup.py" in line and str(self.tmp) in line]
+
+    def wait_for(self, found, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if found():
+                return True
+            time.sleep(0.2)
+        return False
+
+    def kill_uploads(self):
+        for pid in self.upload_pids():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    def test_upload_ends_when_its_parent_is_killed_and_the_remote_is_silent(self):
+        self.stub.hang.set()
+        self.addCleanup(self.kill_uploads)
+        parent = subprocess.Popen(
+            [REAL_PYTHON, str(REPO / "scripts/rag/rag_host.py"), "dvc-commit", "--data-dir",
+             str(self.directory()), "--remote-url", self.stub.url, "--bucket", "dvc-repo"],
+            env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(parent.wait)
+        self.addCleanup(parent.kill)
+        self.assertTrue(self.wait_for(self.upload_pids, 60), "the upload never started")
+        time.sleep(3)  # let it get as far as waiting for the remote
+        self.assertTrue(self.upload_pids())
+        parent.kill()
+        self.assertTrue(self.wait_for(lambda: not self.upload_pids(), 10), "the upload outlived its parent")
+
+    def test_upload_whose_parent_was_already_gone_ends(self):
+        data = self.directory()
+        self.assertEqual(self.commit(data)["status"], "ok")
+        repo = next((self.tmp / ".kubemetal/dvc-backup").glob("lance db-*"))
+        manifest = self.tmp / "manifest.json"
+        manifest.write_text(json.dumps({rel: hashlib.md5(body).hexdigest()
+                                        for rel, body in contents(data).items()}))
+        gone = subprocess.Popen(["/usr/bin/true"])
+        gone.wait()
+        self.stub.hang.set()
+        env = dict(self.env, AWS_ACCESS_KEY_ID="AKID386", AWS_SECRET_ACCESS_KEY=SECRET)
+        run = subprocess.run([REAL_PYTHON, str(REPO / "scripts/rag/dvc_backup.py"), str(repo),
+                              str(repo / "lance db.dvc"), str(manifest), str(gone.pid)],
+                             env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 1, run.stdout)
+
+    def customized(self, code):
+        """Environment in which every Python process runs ``code`` as it starts."""
+        place = Path(tempfile.mkdtemp(dir=self.tmp))
+        (place / "sitecustomize.py").write_text(textwrap.dedent(code))
+        return {"PYTHONPATH": str(place)}
+
+    def test_hashing_a_large_object_counts_as_progress(self):
+        data = self.tmp / "large"
+        data.write_bytes(os.urandom(12 << 20))
+        self.assertEqual(self.commit(data)["status"], "ok")
+        repo = next((self.tmp / ".kubemetal/dvc-backup").glob("large-*"))
+        manifest = self.tmp / "manifest.json"
+        manifest.write_text(json.dumps({"": hashlib.md5(data.read_bytes()).hexdigest()}))
+        slow = self.customized("""
+            import hashlib, time
+            real = hashlib.md5
+            class Slow:  # 0.7 s for each MiB, so 8 s for this object against a limit of 6
+                def __init__(self, *args, **kwargs):
+                    self.digest = real(*args, **kwargs)
+                def update(self, data):
+                    if len(data) >= 1 << 20:
+                        time.sleep(0.7)
+                    self.digest.update(data)
+                def __getattr__(self, name):
+                    return getattr(self.digest, name)
+            hashlib.md5 = Slow
+            """)
+        env = dict(self.env, AWS_ACCESS_KEY_ID="AKID386", AWS_SECRET_ACCESS_KEY=SECRET,
+                   KUBEMETAL_DVC_STALL_SECONDS="6", **slow)
+        probe = ("import sys, os, json; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+                 "import dvc_backup; print(json.dumps(dvc_backup.check_remote("
+                 "*map(Path, sys.argv[2:5]), dict(os.environ), [])))")
+        run = subprocess.run([REAL_PYTHON, "-c", probe, str(REPO / "scripts/rag"), str(repo),
+                              str(repo / "large.dvc"), str(manifest)],
+                             env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout)["objects"], 1)
+
+    def test_one_request_is_finished_before_the_concurrent_ones_start(self):
+        # s3fs 2026.4.0 builds another client, about 13 MB, for each request made while the
+        # newest one has not sent anything: 9 to over 100 of them when eight threads start at once.
+        data = self.tmp / "many small"
+        data.mkdir()
+        for n in range(40):
+            (data / f"f{n}").write_text(str(n))
+        self.stub.delay = 0.2
+        self.assertEqual(self.commit(data)["status"], "ok")
+        self.assertEqual(self.stub.events[:2], ["start", "end"])
+
     def test_links_and_awkward_names_round_trip(self):
         data = self.tmp / "a:b"
         data.mkdir()
@@ -772,7 +896,8 @@ class RealDvcRoundTripTest(unittest.TestCase):
         data.mkdir()
         for n in range(600):
             (data / f"f{n}").write_bytes(os.urandom(1024))
-        self.assertLess(self.peak_mb(data), 700)  # fs.open() per object took over 1 GB here
+        # About 130 MB. A new S3 client per request took 1.7 GB here, and 9.6 GB with fs.open().
+        self.assertLess(self.peak_mb(data), 700)
 
     def test_memory_does_not_grow_with_the_size_of_a_file(self):
         data = self.tmp / "large"
