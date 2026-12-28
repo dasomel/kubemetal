@@ -58,6 +58,7 @@ export const OrchestrationCard: React.FC = () => {
   const prefectUrl = savedForwardUrl(forwards, 'prefect');
   const {
     status,
+    failed,
     installing,
     setupEnv,
     startingRunner,
@@ -81,7 +82,16 @@ export const OrchestrationCard: React.FC = () => {
 
   const serverReady = status?.server_ready ?? false;
   const serverError = status?.server_probe_error ?? null;
+  // #412: before the first answer nothing is waiting, missing or to be deployed.
+  const serverText = serverError || failed
+    ? t('orch.serverUnknown')
+    : !status
+      ? t('cluster.checking')
+      : serverReady ? t('orch.ready') : t('orch.waiting');
   const servingPort = mlxStatus?.serving?.port;
+  // `null`: the import check did not answer. Nothing is offered to be installed then.
+  const envInstalled = status?.env_installed;
+  const evalEnvInstalled = status?.eval_env_installed;
 
   // 서빙 활성 포트가 바뀌면 평가 폼의 포트를 자동으로 맞춘다(수동 입력은 계속 허용).
   useEffect(() => {
@@ -137,12 +147,12 @@ export const OrchestrationCard: React.FC = () => {
       {/* ① 서버 상태 */}
       <div className="flex items-center gap-1.5 text-caption text-inkMuted mb-1.5">
         <span className={`w-2 h-2 rounded-full shrink-0 ${serverReady ? 'bg-success' : 'bg-inkFaint'}`} />
-        <span>{t('orch.prefectServer')} {serverError ? t('orch.serverUnknown') : serverReady ? t('orch.ready') : t('orch.waiting')}</span>
+        <span>{t('orch.prefectServer')} {serverText}</span>
       </div>
 
       {!serverReady ? (
         <div className="text-caption text-inkFaint">
-          {serverError ? errorText(serverError, t) : t('orch.serverNotice')}
+          {serverError ? errorText(serverError, t) : status ? t('orch.serverNotice') : null}
         </div>
       ) : (
         <div className="space-y-3 mt-3">
@@ -151,9 +161,9 @@ export const OrchestrationCard: React.FC = () => {
             <div className="flex items-center gap-6">
               <div className="flex items-center gap-2">
                 <span className="text-bodyStrong text-ink">{t('orch.envLabel')}</span>
-                <span className={`w-2 h-2 rounded-full shrink-0 ${status?.env_installed ? 'bg-success' : 'bg-inkFaint'}`} />
-                <span className="text-caption text-inkMuted">{status?.env_installed ? t('orch.installed') : t('orch.notInstalled')}</span>
-                {!status?.env_installed && (
+                <span className={`w-2 h-2 rounded-full shrink-0 ${envInstalled ? 'bg-success' : 'bg-inkFaint'}`} />
+                <span className="text-caption text-inkMuted">{envInstalled ? t('orch.installed') : envInstalled === false ? t('orch.notInstalled') : t('orch.serverUnknown')}</span>
+                {envInstalled === false && (
                   <button
                     type="button"
                     onClick={() => setupEnv()}
@@ -187,7 +197,7 @@ export const OrchestrationCard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => startRunner()}
-                disabled={startingRunner || !status?.env_installed}
+                disabled={startingRunner || !envInstalled}
                 className="py-1.5 px-3 bg-primaryStrong hover:brightness-110 disabled:opacity-50 text-inverse text-caption font-medium rounded-md transition-all flex items-center gap-1.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 {startingRunner ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
@@ -270,7 +280,9 @@ export const OrchestrationCard: React.FC = () => {
           {/* ⑥ 평가 */}
           <div className="pt-3 border-t border-hairline/8">
             <h3 className="text-label uppercase text-inkFaint mb-2">{t('orch.evalHeader')}</h3>
-            {!status?.eval_env_installed ? (
+            {evalEnvInstalled === null ? (
+              <div className="text-caption text-inkFaint">{t('orch.serverUnknown')}</div>
+            ) : !evalEnvInstalled ? (
               <button
                 type="button"
                 onClick={() => setupEvalEnv()}

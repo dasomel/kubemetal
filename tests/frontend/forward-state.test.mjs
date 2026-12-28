@@ -24,7 +24,7 @@ const stubs = {
   useMetrics: `export const useMetrics = () => ({ total_memory_gb: 128, used_memory_gb: 128,
     memory_usage_percentage: 100, cpu_usage_percentage: 100 });`,
   useDeployTarget: `export const useDeployTarget = () => ({ target: null, managedContext: 'c',
-    isColima: true }); export const useExternalTarget = () => false;
+    isColima: true }); export const useExternalTarget = () => false; export const useExternalFullStack = () => false;
     export const useManagedColimaContext = () => ({ context: 'c', error: null });
     export const onDeployTargetSaved = (fn) => { globalThis.saved.add(fn); return () => {}; };`,
   kagentDiagnosticsStore: `export const useKagentDiagnosticsSnapshot = () => null;
@@ -104,6 +104,9 @@ const services = (health) => NAMES.map((service) =>
   ({ service, health, url: '', credential_hint: null, credentials: [] }));
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+// Reads left hanging on purpose carry a limit (#412): it must not keep the test process alive.
+const timeout = globalThis.setTimeout;
+globalThis.setTimeout = (...args) => timeout(...args).unref();
 /** A backend that answers at once. An Error stands for a failed command. */
 function answer(found, health = 'ok') {
   globalThis.calls = [];

@@ -4,8 +4,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::services::process::pid_is_alive;
-use crate::test_wait::{eventually, HANG_LIMIT};
+use crate::services::process::{external_command_at, pid_is_alive, process_group_is_empty};
+use crate::test_wait::{eventually, GroupKill, HANG_LIMIT};
+use std::os::unix::process::CommandExt;
 
 /// A directory with a `kubectl` that runs `script`; `$DIR` in it is that directory.
 pub(crate) struct StandIn(pub(crate) PathBuf);
@@ -451,4 +452,103 @@ fn scripts_run_only_the_listed_kubectl() {
     assert!(kubectl_runs(&install)
         .iter()
         .all(|line| line.contains("--request-timeout=120s")));
+}
+
+/// A run of `stand` with its own record of groups, once the stand-in is at [`HANG`].
+async fn hanging(
+    stand: &StandIn,
+    groups: &std::sync::Arc<Groups>,
+) -> (tokio::task::JoinHandle<Result<Output, RunError>>, u32, u32) {
+    let command = external_command_at(&stand.0.join("kubectl"), None);
+    let groups = groups.clone();
+    let run = tokio::spawn(async move { run_in(&groups, command, None, HANG_LIMIT).await });
+    let (kubectl, plugin) = eventually("the stand-in hangs", || {
+        stand.pid("kubectl.pid").zip(stand.pid("plugin.pid"))
+    })
+    .await;
+    (run, kubectl, plugin)
+}
+
+/// #412: quitting ends what a run has started, its login plugin included, within a short
+/// grace even when both ignore SIGTERM.
+#[tokio::test]
+async fn quitting_ends_the_runs_under_way() {
+    for script in [HANG.to_string(), format!("trap '' TERM\n{HANG}")] {
+        let groups = std::sync::Arc::new(Groups::default());
+        let stand = StandIn::new(&script);
+        let (run, kubectl, plugin) = hanging(&stand, &groups).await;
+        let _left = GroupKill(kubectl);
+        let started = std::time::Instant::now();
+        groups.end_all();
+        // Far below a run's own limit; loose for a busy host.
+        assert!(started.elapsed() < Duration::from_secs(10), "{script}");
+        eventually("kubectl and its plugin end", || {
+            (!pid_is_alive(plugin) && process_group_is_empty(kubectl)).then_some(())
+        })
+        .await;
+        let ended = tokio::time::timeout(HANG_LIMIT, run).await.expect("run");
+        assert!(!ended.expect("task").expect("output").status.success());
+    }
+}
+
+/// SIGTERM comes first, so that a login plugin saving a rotated token can finish.
+#[tokio::test]
+async fn quitting_asks_before_it_kills() {
+    let groups = std::sync::Arc::new(Groups::default());
+    let stand = StandIn::new(&format!(
+        "trap 'echo asked > \"$DIR/asked\"; exit' TERM\n{HANG}"
+    ));
+    let (run, kubectl, _) = hanging(&stand, &groups).await;
+    let _left = GroupKill(kubectl);
+    groups.end_all();
+    assert_eq!(stand.file("asked"), "asked\n");
+    let ended = tokio::time::timeout(HANG_LIMIT, run).await.expect("run");
+    assert!(ended.expect("task").is_ok());
+}
+
+/// A run that starts as the app quits does not survive it either.
+#[tokio::test]
+async fn a_run_started_while_quitting_is_ended_at_once() {
+    let groups = Groups::default();
+    groups.end_all();
+    let stand = StandIn::new("exec sleep 300");
+    let command = external_command_at(&stand.0.join("kubectl"), None);
+    let run = tokio::time::timeout(HANG_LIMIT, run_in(&groups, command, None, HANG_LIMIT));
+    assert!(!run.await.expect("ended").expect("output").status.success());
+}
+
+/// What a command that ended by itself left running is not signalled: not once its run is
+/// over, and not in the moment between the reap and the end of its record.
+#[tokio::test]
+async fn quitting_signals_nothing_that_was_reaped() {
+    let leave = "sleep 300 >/dev/null 2>&1 &\necho $! > \"$DIR/plugin.pid\"";
+    let groups = Groups::default();
+    let stand = StandIn::new(leave);
+    let command = external_command_at(&stand.0.join("kubectl"), None);
+    let run = run_in(&groups, command, None, HANG_LIMIT).await;
+    assert!(run.expect("output").status.success());
+    assert!(groups.live().ids.is_empty(), "the record ends with the run");
+
+    let reaped = StandIn::new(leave);
+    let mut child = std::process::Command::new(reaped.0.join("kubectl"))
+        .process_group(0)
+        .spawn()
+        .expect("spawn");
+    let _left = GroupKill(child.id());
+    child.wait().expect("wait");
+    groups.add(child.id());
+    groups.end_all();
+    for plugin in [stand.pid("plugin.pid"), reaped.pid("plugin.pid")] {
+        let plugin = plugin.expect("pid");
+        assert!(pid_is_alive(plugin), "left alone");
+        // SAFETY: the stand-in's own sleep, seen alive just above.
+        unsafe { libc::kill(plugin as i32, libc::SIGKILL) };
+    }
+}
+
+#[test]
+fn the_app_ends_the_runs_when_it_exits() {
+    let lib = include_str!("../../lib.rs");
+    let exit = lib.split("tauri::RunEvent::Exit").nth(1).expect("exit arm");
+    assert!(exit.contains("services::bounded::end_all();"));
 }

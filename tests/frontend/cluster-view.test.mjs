@@ -1,0 +1,212 @@
+// Run: make test-frontend (or pnpm test:frontend).
+// #412: what has not been read is "checking", not "stopped", in every view.
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+const output = process.env.FRONTEND_TEST_OUTPUT;
+assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
+
+const data = (source) =>
+  ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
+const i18n = `export const useTranslation = () => ({ t: (key, params = {}) =>
+  Object.entries(params).reduce((s, [k, v]) => s.replace('{' + k + '}', v),
+    globalThis.words[globalThis.language][key] ?? key) });`;
+
+// Views rendered with stand-in hooks (a static render runs no effects).
+const stubs = {
+  useColima: `export const useColima = () => ({ ...globalThis.cluster, loading: false });
+    export const clusterChanged = () => {};`,
+  usePrefect: `export const usePrefect = () => ({ status: null, failed: globalThis.prefectFailed,
+    evalResults: [], evalError: null, ...globalThis.prefect });`,
+  useDeployTarget: `export const useDeployTarget = () => ({ target: null, managedContext: 'c',
+    isColima: true }); export const useExternalTarget = () => false;
+    export const useExternalFullStack = () => globalThis.fullStack === true;
+    export const onDeployTargetSaved = () => () => {};`,
+  useForwards: `export const useForwards = () => ({ forwards: globalThis.forwards ?? [],
+    loaded: true, failed: globalThis.forwardsFailed === true, refresh() {} });
+    export const forwardsChanged = () => {};`,
+  useServiceAccess: `export const useServiceAccess = () => ({ services: [], loaded: false,
+    error: null, refresh: async () => {} });`,
+  useMetrics: `export const useMetrics = () => ({ total_memory_gb: 32 });`,
+  useHostPorts: `export const useHostPorts = () => ({ ports: {}, refresh: async () => {} });`,
+  useModelHub: `export const useModelHub = () => ({ localModels: [], downloads: [] });`,
+  useMlx: `export const useMlx = () => ({ mlxStatus: null, localModels: [] });`,
+  useRegisteredModels: `export const useRegisteredModels = () => ({ models: [], refresh() {} });`,
+  useProvisionError: `export const useProvisionError = () => ({ error: null, report() {} });`,
+  kagentDiagnosticsStore: `export const useKagentDiagnosticsSnapshot = () => null;`,
+  i18nContext: i18n,
+};
+const appOnly = Object.fromEntries(['Sidebar', 'Header', 'MetricsPanel', 'HealthSummaryPanel',
+  'DeployTargetCard', 'StatusSummaryStrip', 'ModelHub', 'MlxStudio', 'PipelineView', 'DataView',
+  'AccessConsole', 'KagentOpsView', 'AirgapManagerView']
+  .map((name) => [name, `export const ${name} = () => null;`]));
+appOnly.ErrorBoundary = `export const ErrorBoundary = ({ children }) => children;`;
+
+registerHooks({ resolve(specifier, context, next) {
+  const parent = context.parentURL ?? '';
+  if (parent.startsWith(output)) {
+    const name = specifier.split('/').pop();
+    if (parent.endsWith('/App.js')) {
+      if (appOnly[name]) return data(appOnly[name]);
+      if (specifier === 'react') {
+        return data(`export default {}; export const useState = (v) => [v, () => {}];
+          export const useEffect = () => {};`);
+      }
+    }
+    if (name === 'OrchestrationCard' && parent.endsWith('/PipelineView.js')) {
+      return data(`export const OrchestrationCard = () => null;`);
+    }
+    if (stubs[name]) return data(stubs[name]);
+    if (specifier.startsWith('.')) {
+      const candidate = new URL(`${specifier}.js`, parent);
+      if (existsSync(candidate)) return next(candidate.href, context);
+    }
+  }
+  return next(specifier, context);
+} });
+
+const { translations } = await import(new URL('i18n/translations.js', output));
+globalThis.words = translations;
+const load = async (path, name) => (await import(new URL(path, output)))[name];
+const views = {
+  app: await load('App.js', 'App'),
+  control: await load('components/dashboard/ClusterControl.js', 'ClusterControl'),
+  panel: await load('components/services/ProvisionPanel.js', 'ProvisionPanel'),
+  pipeline: await load('components/pipeline/PipelineView.js', 'PipelineView'),
+  orchestration: await load('components/pipeline/OrchestrationCard.js', 'OrchestrationCard'),
+};
+const up = { is_running: true, kubernetes_active: true, mlflow_ready: true, seaweedfs_ready: true,
+  artifact_store_wired: true };
+const down = { is_running: false, kubernetes_active: false };
+const states = {
+  checking: { status: null, failed: false },
+  failedRead: { status: null, failed: true, error: 'invoke failed' },
+  unread: { status: { ...down, status_probe_error: 'colima did not answer' }, failed: false },
+  stopped: { status: down, failed: false },
+  running: { status: up, failed: false },
+};
+const render = (view, state, language, props) => {
+  Object.assign(globalThis, { cluster: states[state], language, prefectFailed: false });
+  const html = renderToStaticMarkup(React.createElement(views[view], props));
+  // Other stages of the pipeline wait for their own reasons: look at the infrastructure card.
+  return view === 'pipeline' && state !== 'running'
+    ? html.split('<h3')[1] : html;
+};
+
+for (const language of ['ko', 'en']) {
+  const w = (key) => translations[language][key].replaceAll("'", '&#x27;');
+  const stoppedWords = [w('cluster.stopped'), w('dashboard.lockedBootstrap'),
+    w('dashboard.bannerBootstrap'), w('pipeline.infraWaiting'), w('pipeline.infraHintDashboard'),
+    w('pipeline.kagentClusterStopped'), w('provision.mlflowNotReady'), w('provision.seaweedNotReady'),
+    w('provision.prefectNotReady'), w('dock.clusterStopped'), w('orch.serverNotice')];
+
+  test(`${language}: before the first answer every view says it is checking`, () => {
+    for (const view of ['app', 'control', 'panel', 'pipeline', 'orchestration']) {
+      const html = render(view, 'checking', language);
+      assert.ok(html.includes(w('cluster.checking')), view);
+      for (const word of stoppedWords) assert.ok(!html.includes(word), `${view}: ${word}`);
+      // The training card of the pipeline has its own "waiting".
+      if (view === 'orchestration') assert.ok(!html.includes(w('orch.waiting')), view);
+    }
+    // Nothing to start until it is known that nothing runs.
+    assert.match(render('control', 'checking', language), /<button[^>]*disabled=""/);
+  });
+
+  test(`${language}: a state that was not read is neither checking nor stopped`, () => {
+    for (const state of ['failedRead', 'unread']) {
+      for (const view of ['app', 'control', 'panel', 'pipeline']) {
+        const html = render(view, state, language);
+        // The Prefect card has its own read; its stand-in has not answered.
+        const own = view === 'app' || view === 'panel' ? 1 : 0;
+        assert.ok(html.split(w('cluster.checking')).length - 1 <= own, `${state} ${view}`);
+        for (const word of stoppedWords.slice(0, 8)) {
+          assert.ok(!html.includes(word), `${state} ${view}: ${word}`);
+        }
+      }
+      assert.ok(render('control', state, language).includes(w('cluster.unknown')));
+    }
+  });
+
+  test(`${language}: stopped and running are shown as before`, () => {
+    assert.ok(render('control', 'stopped', language).includes(w('cluster.stopped')));
+    assert.ok(render('app', 'stopped', language).includes(w('dashboard.lockedBootstrap')));
+    assert.ok(render('pipeline', 'stopped', language).includes(w('pipeline.infraHintDashboard')));
+    assert.ok(render('control', 'running', language).includes(w('cluster.running')));
+    assert.ok(render('panel', 'running', language).includes(w('provision.mlflowReady')));
+    for (const state of ['checking', 'unread', 'failedRead', 'running']) {
+      assert.ok(!render('app', state, language).includes(w('dashboard.lockedBootstrap')), state);
+    }
+  });
+
+  test(`${language}: a Prefect read that failed is unknown, not waiting`, () => {
+    Object.assign(globalThis, { cluster: states.running, language, prefectFailed: true });
+    for (const view of ['panel', 'orchestration']) {
+      const html = renderToStaticMarkup(React.createElement(views[view]));
+      assert.ok(!html.includes(w('cluster.checking')), view);
+      assert.ok(!html.includes(w('orch.serverNotice')), view);
+    }
+  });
+}
+
+// #412 L5, L7 and M1.
+test('the reason is shown with an unread state', () => {
+  assert.ok(render('app', 'unread', 'en').includes('colima did not answer'));
+  assert.ok(render('app', 'failedRead', 'en').includes('invoke failed'));
+});
+
+test('a stopped Colima does not lock the panel of an external full-stack target (D26)', () => {
+  const locked = translations.en['dashboard.lockedBootstrap'];
+  globalThis.fullStack = true;
+  assert.ok(!render('app', 'stopped', 'en').includes(locked));
+  globalThis.fullStack = false;
+  assert.ok(render('app', 'stopped', 'en').includes(locked));
+});
+
+test('an environment check that did not answer offers no install', () => {
+  const w = (key) => translations.en[key];
+  const card = (installed) => {
+    Object.assign(globalThis, { language: 'en', prefect: { status: { server_ready: true,
+      recent_runs: [], env_installed: installed, eval_env_installed: installed } } });
+    const html = renderToStaticMarkup(React.createElement(views.orchestration));
+    delete globalThis.prefect;
+    return html;
+  };
+  const offers = ['orch.notInstalled', 'orch.installEnv', 'orch.installEvalEnvBtn'].map(w);
+  for (const word of offers) {
+    assert.ok(!card(null).includes(word), word);
+    assert.ok(card(false).includes(word), word);
+  }
+  assert.ok(card(null).includes(w('orch.serverUnknown')));
+});
+
+// #412 D2 (seen in the app): with Colima hanging, the dashboard said "Not Ready" of a Prefect
+// server that the pipeline, from the same read, called ready.
+test('a Prefect server that was read as ready is never Not Ready for want of a forward', () => {
+  const forward = [{ service: 'prefect', state: 'saved', port: 4200 }];
+  for (const language of ['ko', 'en']) {
+    const w = (key) => translations[language][key];
+    const card = (ready, extra = {}) => {
+      Object.assign(globalThis, { cluster: states.unread, language, ...extra,
+        prefect: { status: { server_ready: ready, recent_runs: [] } } });
+      const html = renderToStaticMarkup(React.createElement(views.panel));
+      for (const key of ['prefect', 'forwards', 'forwardsFailed']) delete globalThis[key];
+      return html.split(w('provision.prefectOrchestration'))[1].split(w('provision.deployBtn'))[0];
+    };
+    const bare = card(true);
+    assert.ok(bare.includes(`<span>${w('provision.prefectNotForwarded')}</span>`), language);
+    assert.ok(!bare.includes(w('provision.prefectNotReady')) && !bare.includes('bg-success'));
+    // Whether there is a forward was not read either: nothing is said about it.
+    const unknown = card(true, { forwardsFailed: true });
+    assert.ok(unknown.includes(`<span>${w('provision.prefectReady')}</span>`), language);
+    assert.ok(!unknown.includes('bg-success'));
+    const forwarded = card(true, { forwards: forward });
+    assert.ok(forwarded.includes(`<span>${w('provision.prefectReady')}</span>`));
+    assert.ok(forwarded.includes('bg-success'));
+    // Read as not ready: that is what was read.
+    assert.ok(card(false).includes(`<span>${w('provision.prefectNotReady')}</span>`), language);
+  }
+});

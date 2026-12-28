@@ -65,6 +65,13 @@ export function useExternalTarget() {
   return isExternalTarget(target, context);
 }
 
+/** #412: the panel of an external full-stack target does not wait for Colima (D26). */
+export function useExternalFullStack() {
+  const { context } = useManagedColimaContext();
+  const { target } = useSavedDeployTarget();
+  return isExternalTarget(target, context) && target?.integration_level === 'full-stack';
+}
+
 /**
  * 배포 대상(D26) 선택·사전점검·브리지 탐지.
  *

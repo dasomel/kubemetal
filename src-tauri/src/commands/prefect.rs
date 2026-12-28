@@ -1,5 +1,7 @@
 use crate::commands::colima::app_vm_down;
-use crate::services::bounded::{check_command, run_error, shown_error, Kubectl, Op, READ_LIMIT};
+use crate::services::bounded::{
+    check_command, run, run_error, shown_error, Kubectl, Op, READ_LIMIT,
+};
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -13,7 +15,8 @@ use crate::commands::mlx::{
 };
 use crate::commands::port_forward::target::{Endpoint, Reading};
 use crate::services::process::{
-    augmented_path, colima_command, colima_context, external_command, resolve_bundled_resource,
+    augmented_path, colima_command, colima_context, external_command, external_command_at,
+    resolve_bundled_resource,
 };
 
 /// D70: where a runner was started to work. Both forwards led to the saved target then.
@@ -53,8 +56,9 @@ pub struct PrefectStatus {
     pub server_ready: bool,
     /// Why the server was not observed. When set, `server_ready: false` is no observation.
     pub server_probe_error: Option<String>,
-    pub env_installed: bool,
-    pub eval_env_installed: bool,
+    /// `None`: the import did not answer, so the environment may be there (D22).
+    pub env_installed: Option<bool>,
+    pub eval_env_installed: Option<bool>,
     pub runner_running: bool,
     pub runner_pid: Option<u32>,
     pub recent_runs: Vec<FlowRunInfo>,
@@ -208,36 +212,25 @@ async fn check_prefect_server() -> (bool, Option<String>) {
     }
 }
 
-async fn check_prefect_env_installed() -> bool {
-    let Ok(venv_py) = venv_python() else {
-        return false;
-    };
-    if !venv_py.is_file() {
-        return false;
+/// A cold import of a large package (lm-eval pulls in torch) after a restart takes a while.
+const IMPORT_LIMIT: Duration = Duration::from_secs(60);
+
+/// Whether `python` can import `module`. `None` when that was not learned.
+async fn import_check(python: &std::path::Path, module: &str, limit: Duration) -> Option<bool> {
+    if !python.is_file() {
+        return Some(false);
     }
-    let output = tokio::process::Command::new(&venv_py)
-        .args(["-c", "import prefect"])
-        .env("PATH", augmented_path())
-        .output()
-        .await;
-    matches!(output, Ok(out) if out.status.success())
+    let mut command = external_command_at(python, None);
+    command.args(["-c", &format!("import {module}")]);
+    let output = run(command, None, limit).await;
+    output.ok().map(|out| out.status.success())
 }
 
-/// venv `python -c "import lm_eval"` 성공 여부로 평가 스택(lm-eval-harness) 설치를
-/// 판정한다. `check_prefect_env_installed`와 동일 패턴(D20).
-async fn check_eval_env_installed() -> bool {
+async fn check_env(module: &str) -> Option<bool> {
     let Ok(venv_py) = venv_python() else {
-        return false;
+        return Some(false);
     };
-    if !venv_py.is_file() {
-        return false;
-    }
-    let output = tokio::process::Command::new(&venv_py)
-        .args(["-c", "import lm_eval"])
-        .env("PATH", augmented_path())
-        .output()
-        .await;
-    matches!(output, Ok(out) if out.status.success())
+    import_check(&venv_py, module, IMPORT_LIMIT).await
 }
 
 /// `POST /flow_runs/filter`(실기기 실측, 2026-07-23 prefect 3.7.8)로 최근 실행 5건을
@@ -285,8 +278,9 @@ pub async fn get_prefect_status(
 ) -> Result<PrefectStatus, String> {
     let ((server_ready, server_probe_error), env_installed, eval_env_installed) = tokio::join!(
         check_prefect_server(),
-        check_prefect_env_installed(),
-        check_eval_env_installed()
+        check_env("prefect"),
+        // lm-eval-harness, the evaluation stack (D20).
+        check_env("lm_eval")
     );
 
     let runner_pid = *state.runner_pid.lock().map_err(|e| e.to_string())?;
@@ -1016,5 +1010,36 @@ mod bounded_tests {
         let program = kubectl.kubectl();
         let state = prefect_state(&program, Err("no".into()), HANG_LIMIT, own, "ns");
         assert_eq!(state.await, failed);
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use crate::services::bounded::tests::StandIn;
+    use crate::test_wait::HANG_LIMIT;
+
+    /// #412: the screens share one read, so an import that never ends froze them; a cut one
+    /// is unknown, never "not installed".
+    #[tokio::test]
+    async fn an_import_that_does_not_answer_is_unknown() {
+        for (script, expected) in [
+            ("exec sleep 300", None),
+            ("exit 0", Some(true)),
+            ("exit 1", Some(false)),
+        ] {
+            let stand = StandIn::new(script);
+            let python = stand.0.join("kubectl");
+            // Long enough for a busy host to start the ones that answer.
+            let limit = match expected {
+                None => Duration::from_millis(200),
+                Some(_) => HANG_LIMIT,
+            };
+            let check = import_check(&python, "prefect", limit);
+            let got = tokio::time::timeout(HANG_LIMIT, check).await;
+            assert_eq!(got.expect("never returned"), expected, "{script}");
+        }
+        let missing = import_check(std::path::Path::new("/no/python"), "prefect", HANG_LIMIT);
+        assert_eq!(missing.await, Some(false));
     }
 }

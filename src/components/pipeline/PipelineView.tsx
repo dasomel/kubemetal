@@ -11,6 +11,7 @@ import { useModelHub } from '../../hooks/useModelHub';
 import { useMlx } from '../../hooks/useMlx';
 import { useRegisteredModels } from '../../hooks/useRegisteredModels';
 import { usePrefect } from '../../hooks/usePrefect';
+import { clusterView } from '../../lib/clusterView';
 import { useTranslation } from '../../i18n/i18nContext';
 import { openEndpoint } from '../../lib/openEndpoint';
 import { OrchestrationCard } from './OrchestrationCard';
@@ -84,7 +85,7 @@ const bytesToHuman = (bytes: number): string => {
 };
 
 export const PipelineView: React.FC = () => {
-  const { status: cluster } = useColima();
+  const { status: cluster, failed: clusterFailed } = useColima();
   const externalTarget = useExternalTarget();
   const { forwards } = useForwards();
   // #387: a link exists only when a forward to the saved target serves it.
@@ -101,17 +102,28 @@ export const PipelineView: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const view = clusterView(cluster, clusterFailed);
+
   // ① 인프라
   const infraStage: StageInfo = (() => {
     // D63: what was not read is neither stopped nor "not ready".
-    if (cluster?.status_probe_error || cluster?.stack_probe_error) {
+    if (view === 'checking') {
+      return {
+        key: 'infra',
+        icon: Server,
+        title: t('pipeline.infraTitle'),
+        dot: 'inkFaint',
+        statusText: t('cluster.checking'),
+      };
+    }
+    if (view === 'unread' || cluster?.stack_probe_error) {
       return {
         key: 'infra',
         icon: Server,
         title: t('pipeline.infraTitle'),
         dot: 'inkFaint',
         statusText: t('pipeline.infraUnknown'),
-        detail: cluster.stack_probe_error ? errorText(cluster.stack_probe_error, t) : null,
+        detail: cluster?.stack_probe_error ? errorText(cluster.stack_probe_error, t) : null,
       };
     }
     if (!cluster?.is_running) {
@@ -349,15 +361,15 @@ export const PipelineView: React.FC = () => {
 
   // ⑦ kagent 에이전틱 운영 — 이 뷰는 kagent 파드를 조회하지 않으므로 Ready/버전을
   // 주장하지 않는다. 실제 상태는 kagent Ops 탭이 kubectl 실측으로 보여준다.
-  const kagentStage: StageInfo = cluster?.status_probe_error
+  const kagentStage: StageInfo = view === 'checking' || view === 'unread'
     ? {
         key: 'kagent',
         icon: Bot,
         title: t('pipeline.kagentTitle'),
         dot: 'inkFaint',
-        statusText: t('pipeline.infraUnknown'),
+        statusText: t(view === 'checking' ? 'cluster.checking' : 'pipeline.infraUnknown'),
       }
-    : cluster?.is_running
+    : view === 'running'
     ? {
         key: 'kagent',
         icon: Bot,

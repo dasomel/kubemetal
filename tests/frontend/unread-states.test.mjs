@@ -1,6 +1,5 @@
 // Run: make test-frontend (or pnpm test:frontend).
-// #403: what was not read is shown as unknown, by every reader, and an older answer does not
-// replace a newer one.
+// #403: what was not read is shown as unknown, by every reader.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -9,16 +8,10 @@ const output = process.env.FRONTEND_TEST_OUTPUT;
 assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
 const read = (path) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
 
-test('an older answer does not replace a newer one, and a slow one is still shown', async () => {
-  const { latestOnly } = await import(`${output}lib/latestOnly.js`);
-  const start = latestOnly();
-  const [first, second, third] = [start(), start(), start()];
-  assert.equal(second(), true, 'applied although a later read is under way');
-  assert.equal(first(), false);
-  assert.equal(third(), true);
-  assert.equal(second(), false);
+// The order of their answers is tested with the hook in cluster-read.test.mjs (#412).
+test('the two polled reads are shared ones, which drop what a change overtook', () => {
   for (const hook of ['hooks/useColima.ts', 'hooks/usePrefect.ts']) {
-    assert.match(read(hook), /latestOnly\(\)/, hook);
+    assert.match(read(hook), /sharedRead</, hook);
   }
 });
 
@@ -31,7 +24,8 @@ test('every reader of the stack or VM state looks at why it was not read', () =>
     'components/dashboard/HealthSummaryPanel.tsx',
   ]) {
     const text = read(path);
-    assert.ok(text.includes('status_probe_error'), `${path} status_probe_error`);
+    // #412: `clusterView` looks at `status_probe_error` for them.
+    assert.match(text, /status_probe_error|clusterView\(/, `${path} status_probe_error`);
     if (path !== 'components/dashboard/ClusterControl.tsx') {
       assert.ok(text.includes('stack_probe_error'), `${path} stack_probe_error`);
     }
@@ -48,7 +42,7 @@ test('the Prefect state is read again when the cluster changes, the panel is ref
 });
 
 test('a cut apply reads the status again', () => {
-  assert.match(read('hooks/useColima.ts'), /isKubectlTimeout\(err\)\) void fetchStatus\(\)/);
+  assert.match(read('hooks/useColima.ts'), /'provision_mlops_stack'[\s\S]{0,300}\.finally\(clusterChanged\)/);
 });
 
 test('a value is put into a sentence as it is', () => {

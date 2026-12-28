@@ -16,6 +16,7 @@ const stubs = {
       return [slots[i], (next) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
     };
     export const useCallback = (fn) => fn;
+    export const useSyncExternalStore = (_, get) => get();
     export const useEffect = (effect) => { effects.push(effect); };
     export const useRef = (initial) => {
       const i = at++;
@@ -30,7 +31,7 @@ const stubs = {
 };
 registerHooks({ resolve(specifier, context, next) {
   const parent = context.parentURL ?? '';
-  const stub = specifier === 'react' && parent.includes('/hooks/') ? 'react'
+  const stub = specifier === 'react' && /\/(hooks\/|lib\/sharedRead)/.test(parent) ? 'react'
     : specifier === '@tauri-apps/api/core' ? 'core'
     : specifier.endsWith('/dialog') ? 'dialog'
     : specifier.endsWith('/i18nContext') ? 'i18n' : null;

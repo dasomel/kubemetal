@@ -1,0 +1,224 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-status-first-read",
+  "task": "Fix #412 parts A-C: unread cluster state shown as unread, one shared status poll, bounded runs ended at quit",
+  "changeContext": {
+    "paths": [
+      ".agents/**",
+      ".agents/evals/traces/2026-12-status-first-read.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "src-tauri/**",
+      "src-tauri/src/commands/colima.rs",
+      "src-tauri/src/commands/port_forward/external.rs",
+      "src-tauri/src/commands/prefect.rs",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/services/bounded.rs",
+      "src-tauri/src/services/bounded/tests.rs",
+      "src/App.tsx",
+      "src/components/dashboard/ClusterControl.tsx",
+      "src/components/pipeline/OrchestrationCard.tsx",
+      "src/components/pipeline/PipelineView.tsx",
+      "src/components/services/ProvisionPanel.tsx",
+      "src/hooks/useColima.ts",
+      "src/hooks/useDeployTarget.ts",
+      "src/hooks/usePrefect.ts",
+      "src/hooks/useProvisionError.ts",
+      "src/i18n/translations.ts",
+      "src/lib/clusterView.ts",
+      "src/lib/latestOnly.ts",
+      "src/lib/sharedRead.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/action-errors.test.mjs",
+      "tests/frontend/bridge-hooks.test.mjs",
+      "tests/frontend/cluster-read.test.mjs",
+      "tests/frontend/cluster-view.test.mjs",
+      "tests/frontend/forward-state.test.mjs",
+      "tests/frontend/stale-forwards.test.mjs",
+      "tests/frontend/unread-pipeline.test.mjs",
+      "tests/frontend/unread-states.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Screens, the shared read hooks, the bounded runner, the exit arm, and colima status because a shared read without an end would stop all polling. helm, docker load, other colima calls and error text (parts D and E) are left for a second change. No app start, no cluster or colima, nothing in ~/.kubemetal or ~/.kube."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Tests failed before the fix on stand-ins.",
+      "evidence": [
+        "test:pnpm test:frontend with the old useColima: three mounted views and ten poll ticks against a hung backend made 33 reads instead of 1",
+        "test:with a no-op end_all, three new bounded tests failed",
+        "test:a hanging colima status never returned within the test limit",
+        "test:the new view tests failed before the translations and views existed"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "One clusterView derivation for every reader; sharedRead with a poll that skips while a read runs or the window is hidden; a record of running process groups ended at RunEvent::Exit (SIGTERM, SIGKILL after 500 ms, reaped groups left alone); the 20 s read limit on colima status."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "Every part of make verify and test_repair_k3s_cred_port on commit e4dfaa3; only this trace changed afterwards.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1105 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy -D warnings: exit 0",
+        "test:pnpm test:frontend 320 passed; tsc, design.md lint, pnpm build: exit 0",
+        "test:unittest rag 212, mlx 89, support 46 (1 skipped), cumetal 60, kagent 22, bundle manifests 4: OK",
+        "test:ci checks, license self-test and check, sbom, digest lock, simulated GPU, k3s cred port repair: exit 0"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Mutations of the new conditions each failed a test: the busy skip, the hidden skip, the poll stop, forget and changed, the failed-read view, the deploy panel lock, the disabled start button, and at quit no SIGTERM, no SIGKILL, signalling a reaped group, ignoring the closed flag and not recording.",
+      "scope": "Stand-in processes and static component renders; the running app, a real cluster and colima were not observed",
+      "evidence": [
+        "test:13 mutations each made a test fail"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "scope_check",
+      "summary": "Review of PR #418 (429fe16): one MEDIUM (a hanging Prefect read froze the shared state) and the LOWs L1-L5, L7, L8, L10. L9 goes to a later issue; L6 was not described to this session."
+    },
+    {
+      "id": "e9",
+      "type": "reproduction",
+      "summary": "Tests failed first: the import check and ps never returned, and the new frontend tests failed.",
+      "evidence": [
+        "test:two new Rust tests failed with 'never returned' before the limits",
+        "test:pnpm test:frontend before the change: 318 passed, 8 failed"
+      ]
+    },
+    {
+      "id": "e10",
+      "type": "bug_fix",
+      "summary": "60 s import and 10 s ps limits, a cut import is null, a 180 s bound on shared reads, and the listed review fixes."
+    },
+    {
+      "id": "e11",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "On commit cba116f; only this trace changed afterwards. tests/rag and the simulated GPU script were not rerun: none of their inputs changed.",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1107 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy -D warnings: exit 0",
+        "test:pnpm test:frontend 326 passed; tsc, design.md lint, pnpm build, CI checks, unittest mlx/support/cumetal/kagent, airgap tests, license check, k3s cred port repair: exit 0"
+      ]
+    },
+    {
+      "id": "e12",
+      "type": "verification",
+      "status": "passed",
+      "summary": "13 mutations of the new conditions each failed a test, the reviewer's four survivors among them.",
+      "scope": "Stand-in processes and component renders; the running app was not observed by this session",
+      "evidence": [
+        "test:13 mutations each made a test fail"
+      ]
+    },
+    {
+      "id": "e15",
+      "type": "scope_check",
+      "summary": "Re-review of e9ad677: N1-N3. Correction to e8 and e10: L8 was the comment in useProvisionError.ts (when the panel is unmounted), which e9ad677 did not change; the polling comments edited then were not L8. It is fixed now as N2. N3 is left: blanking only the stack fields would show them as Not Ready, which was not observed, and saying they are unread needs a new state."
+    },
+    {
+      "id": "e16",
+      "type": "reproduction",
+      "summary": "An unreachable server was read every 5 s.",
+      "evidence": [
+        "test:the rate test counted 12 reads in 60 s with two views before the fix, 2 expected"
+      ]
+    },
+    {
+      "id": "e17",
+      "type": "bug_fix",
+      "summary": "The unread re-read is every 30 s; the runner and install poll stays at 5 s. Comment in useProvisionError corrected."
+    },
+    {
+      "id": "e18",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "On commit 7490848; only this trace changed afterwards. No Rust file changed, so cargo was not run.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:pnpm test:frontend 327 passed",
+        "test:tsc, design.md lint, pnpm build: exit 0"
+      ]
+    },
+    {
+      "id": "e19",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Setting the interval back to 5 s fails the rate test.",
+      "scope": "Fake timers and a stand-in backend; the running app was not observed",
+      "evidence": [
+        "test:1 mutation made a test fail"
+      ]
+    },
+    {
+      "id": "e22",
+      "type": "reproduction",
+      "summary": "QA of 429fe16 in the app (another agent): with colima status hanging the Prefect card said Not Ready while the pipeline said the server was ready.",
+      "evidence": [
+        "test:the new view test and both languages of the changed #387 test failed before the fix"
+      ]
+    },
+    {
+      "id": "e23",
+      "type": "bug_fix",
+      "summary": "A server read as ready without a saved forward is ready and not forwarded, without the success colour. The #387 test that pinned Not Ready there was changed for this requirement."
+    },
+    {
+      "id": "e24",
+      "type": "regression_verification",
+      "status": "passed",
+      "summary": "On commit 53c1d16; only this trace changed afterwards. No Rust file changed since e11, so cargo was not run.",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:pnpm test:frontend 328 passed",
+        "test:tsc, design.md lint, pnpm build: exit 0"
+      ]
+    },
+    {
+      "id": "e25",
+      "type": "verification",
+      "status": "passed",
+      "summary": "Showing Not Ready without a forward, and naming no forward when the list was not read, each fail a test.",
+      "scope": "Component renders; this session did not observe the running app",
+      "evidence": [
+        "test:2 mutations each made a test fail"
+      ]
+    },
+    {
+      "id": "e26",
+      "type": "completion_claim",
+      "summary": "Parts A to C and the review findings hold in tests. Not verified by this session: the running app, a real hung cluster, a real cold import of lm_eval against the 60 s limit, window visibility in WKWebView.",
+      "evidence": [
+        "e11",
+        "e12",
+        "e18",
+        "e19",
+        "e24",
+        "e25"
+      ]
+    },
+    {
+      "id": "e27",
+      "type": "task_outcome",
+      "summary": "Re-review items N1, N2 and QA D2 done, N3 left with its reason; D1 is covered by the reason under the dashboard banner, in English; parts D-E and L9 remain.",
+      "state": "A"
+    }
+  ]
+}

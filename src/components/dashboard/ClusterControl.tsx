@@ -2,6 +2,7 @@ import React from 'react';
 import { useColima } from '../../hooks/useColima';
 import { useMetrics } from '../../hooks/useMetrics';
 import { recommendVmResources } from '../../lib/recommendVmResources';
+import { clusterView } from '../../lib/clusterView';
 import { useTranslation } from '../../i18n/i18nContext';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
 import type { OperationSummary } from '../../types/ipc';
@@ -13,7 +14,7 @@ interface ClusterControlProps {
 }
 
 export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false }) => {
-  const { status, loading, actionMessage, startCluster, stopCluster } = useColima();
+  const { status, failed, loading, actionMessage, startCluster, stopCluster } = useColima();
   const metrics = useMetrics();
   const { t } = useTranslation();
   const [confirmingStop, setConfirmingStop] = React.useState(false);
@@ -21,12 +22,13 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
   const totalRam = metrics?.total_memory_gb ?? 16;
   const { cpu, memoryGb } = recommendVmResources(totalRam);
 
-  const isRunning = status?.is_running ?? false;
-  const k8sActive = status?.kubernetes_active ?? false;
-  // D63: a status that was not read is not "stopped".
-  const statusUnread = !!status?.status_probe_error;
-  const vmDot = statusUnread ? 'bg-inkFaint' : isRunning ? 'bg-success' : 'bg-danger';
-  const vmText = statusUnread ? t('cluster.unknown') : isRunning ? t('cluster.running') : t('cluster.stopped');
+  // D63, #412: a status that was not read (yet) is not "stopped", and says nothing about K3s.
+  const view = clusterView(status, failed);
+  const isRunning = view === 'running';
+  const k8sActive = isRunning && (status?.kubernetes_active ?? false);
+  const unknownText = view === 'checking' ? t('cluster.checking') : view === 'unread' ? t('cluster.unknown') : null;
+  const vmDot = unknownText ? 'bg-inkFaint' : isRunning ? 'bg-success' : 'bg-danger';
+  const vmText = unknownText ?? (isRunning ? t('cluster.running') : t('cluster.stopped'));
 
   const handleStop = async () => {
     setConfirmingStop(true);
@@ -53,7 +55,7 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
           </span>
           <span className="flex items-center gap-1.5 text-caption text-inkFaint shrink-0">
             <span className={`w-1.5 h-1.5 rounded-full ${k8sActive ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{k8sActive ? t('cluster.k3sEnabled') : t('cluster.k3sDisabled')}</span>
+            <span>{unknownText ?? (k8sActive ? t('cluster.k3sEnabled') : t('cluster.k3sDisabled'))}</span>
           </span>
         </div>
         {isRunning && (
@@ -96,7 +98,7 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
             <div className="flex items-center gap-1.5">
               <span className={`w-1.5 h-1.5 rounded-full ${k8sActive ? 'bg-success' : 'bg-inkFaint'}`} />
               <span className="text-bodyStrong text-ink">
-                {k8sActive ? t('cluster.k3sEnabled') : t('cluster.k3sInactive')}
+                {unknownText ?? (k8sActive ? t('cluster.k3sEnabled') : t('cluster.k3sInactive'))}
               </span>
             </div>
           </div>
@@ -123,7 +125,7 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
         {!isRunning ? (
           <button
             onClick={() => startCluster(cpu, memoryGb)}
-            disabled={loading || !metrics}
+            disabled={loading || !metrics || view === 'checking'}
             className="flex-1 py-2.5 px-4 bg-primaryStrong hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-inverse text-bodyStrong rounded-md transition-all flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           >
             {loading ? (

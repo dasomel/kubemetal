@@ -74,7 +74,8 @@ export const translations: Record<Language, Record<string, string>> = {
     'dock.clusterK8sReady': '[cluster] colima 기동 중 · Kubernetes 활성',
     'dock.clusterNoK8s': '[cluster] colima 기동 중 · Kubernetes 비활성',
     'dock.clusterStopped': '[cluster] colima 정지됨',
-    'dock.clusterUnknown': '[cluster] 상태 조회 중…',
+    'dock.clusterUnknown': '[cluster] 상태를 읽지 못함',
+    'dock.clusterChecking': '[cluster] 상태 조회 중…',
     'dock.accessLoading': '[access] 서비스 상태 조회 중…',
 
     // Dashboard Banner
@@ -85,6 +86,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'dashboard.bannerProvisionColima': '앱 자체 Colima 클러스터는 기동됐고 스택은 준비 전입니다. 선택한 대상은 아래 시스템 상태 요약에서 확인하세요.',
     'dashboard.bannerStackUnknown': '클러스터의 스택 상태를 읽지 못했습니다. 아래에 이유가 있습니다.',
     'dashboard.bannerStatusUnknown': '클러스터 상태를 읽지 못했습니다.',
+    'dashboard.bannerChecking': '클러스터 상태를 확인하고 있습니다.',
     'dashboard.bannerReadyColima': '앱 자체 Colima 클러스터는 준비됐습니다. 선택한 대상은 아래 시스템 상태 요약에서 확인하세요.',
     'dashboard.lockedBootstrap': '클러스터를 시작하면 MLOps 스택 배포와 포트포워딩을 진행할 수 있습니다',
     'dashboard.footer': 'KubeMetal © 2026 — Apple Silicon Hybrid MLOps Architecture',
@@ -198,6 +200,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'cluster.running': 'RUNNING (vz)',
     'cluster.stopped': 'STOPPED',
     'cluster.unknown': '확인 불가',
+    'cluster.checking': '확인 중',
     'cluster.k3sEnabled': 'K3s Enabled',
     'cluster.k3sDisabled': 'Disabled',
     'cluster.k3sInactive': 'Disabled / Inactive',
@@ -278,6 +281,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'provision.bridgeEndpoints': 'Service + EndpointSlice',
     'provision.prefectReady': 'Ready',
     'provision.prefectNotReady': 'Not Ready',
+    'provision.prefectNotForwarded': '서버 준비됨 · 포워딩 없음',
     'provision.stackUnknown': '확인 불가',
     'provision.deployErrorLabel': '배포 오류 내용',
     'provision.deployBtn': 'MLOps 스택 일괄 배포',
@@ -915,7 +919,6 @@ export const translations: Record<Language, Record<string, string>> = {
     'chat.latency.dismissNotice': '닫기',
 
     // Cluster control toasts/errors (hooks/useColima)
-    'cluster.err.statusLoad': '클러스터 상태 로드 오류:',
     'cluster.toast.starting': 'Colima K8s 클러스터 구동 중...',
     'cluster.toast.started': 'Colima K8s 클러스터가 시작되었습니다.',
     'cluster.toast.startFailed': '클러스터 구동 실패: {error}',
@@ -931,7 +934,6 @@ export const translations: Record<Language, Record<string, string>> = {
     'cluster.toast.forwardStopFailed': '포트포워딩 정지 실패: {error}',
 
     // Orchestration toasts/errors (hooks/usePrefect)
-    'orch.err.statusLoad': 'Prefect 상태 로드 오류:',
     'orch.toast.envSetupStarted': 'Prefect 환경 설치를 시작했습니다.',
     'orch.toast.envSetupFailed': 'Prefect 환경 설치 실패: {error}',
     'orch.toast.runnerStarted': 'Prefect 러너를 시작했습니다.',
@@ -1527,7 +1529,8 @@ export const translations: Record<Language, Record<string, string>> = {
     'dock.clusterK8sReady': '[cluster] colima running · Kubernetes active',
     'dock.clusterNoK8s': '[cluster] colima running · Kubernetes inactive',
     'dock.clusterStopped': '[cluster] colima stopped',
-    'dock.clusterUnknown': '[cluster] querying status…',
+    'dock.clusterUnknown': '[cluster] status could not be read',
+    'dock.clusterChecking': '[cluster] querying status…',
     'dock.accessLoading': '[access] querying service health…',
 
     'tabs.modelhub': 'Model Hub',
@@ -1548,6 +1551,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'dashboard.bannerProvisionColima': "The app's own Colima cluster is running; its stack is not ready yet. Check the selected target in System Health Summary below.",
     'dashboard.bannerStackUnknown': 'The stack in the cluster could not be read. The reason is below.',
     'dashboard.bannerStatusUnknown': 'The cluster status could not be read.',
+    'dashboard.bannerChecking': 'Checking the cluster status.',
     'dashboard.bannerReadyColima': "The app's own Colima cluster is ready. Check the selected target in System Health Summary below.",
     'dashboard.lockedBootstrap': 'Start the cluster to proceed with MLOps stack deployment and port forwarding',
     'dashboard.footer': 'KubeMetal © 2026 — Apple Silicon Hybrid MLOps Architecture',
@@ -1661,6 +1665,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'cluster.running': 'RUNNING (vz)',
     'cluster.stopped': 'STOPPED',
     'cluster.unknown': 'UNKNOWN',
+    'cluster.checking': 'Checking',
     'cluster.k3sEnabled': 'K3s Enabled',
     'cluster.k3sDisabled': 'Disabled',
     'cluster.k3sInactive': 'Disabled / Inactive',
@@ -1741,6 +1746,7 @@ export const translations: Record<Language, Record<string, string>> = {
     'provision.bridgeEndpoints': 'Service + EndpointSlice',
     'provision.prefectReady': 'Ready',
     'provision.prefectNotReady': 'Not Ready',
+    'provision.prefectNotForwarded': 'Server ready · not forwarded',
     'provision.stackUnknown': 'Unknown',
     'provision.deployErrorLabel': 'Deploy error details',
     'provision.deployBtn': 'Deploy MLOps Stack',
@@ -2382,7 +2388,6 @@ export const translations: Record<Language, Record<string, string>> = {
     'chat.latency.dismissNotice': 'Dismiss',
 
     // Cluster control toasts/errors (hooks/useColima)
-    'cluster.err.statusLoad': 'Cluster status load error:',
     'cluster.toast.starting': 'Starting Colima K8s cluster...',
     'cluster.toast.started': 'Colima K8s cluster has started.',
     'cluster.toast.startFailed': 'Cluster start failed: {error}',
@@ -2398,7 +2403,6 @@ export const translations: Record<Language, Record<string, string>> = {
     'cluster.toast.forwardStopFailed': 'Port forwarding stop failed: {error}',
 
     // Orchestration toasts/errors (hooks/usePrefect)
-    'orch.err.statusLoad': 'Prefect status load error:',
     'orch.toast.envSetupStarted': 'Started installing the Prefect environment.',
     'orch.toast.envSetupFailed': 'Prefect environment installation failed: {error}',
     'orch.toast.runnerStarted': 'Prefect runner started.',

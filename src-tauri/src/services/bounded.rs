@@ -2,14 +2,18 @@
 //! plugin included, has a limit, and at the limit its process group is stopped and reaped.
 //! `--request-timeout` does not do that (measured with kubectl 1.38: a hanging login plugin was
 //! still running at 40 s with 3 s).
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-use crate::services::process::{external_command_at, process_group_is_empty, resolve_cli_path};
+use crate::services::process::{
+    child_state, external_command_at, process_group_is_empty, resolve_cli_path, ChildState,
+};
 use crate::services::support_bundle::redact_text;
 
 // kubectl asks for the server's API list first and tries five times before it gives up
@@ -45,26 +49,107 @@ pub(crate) enum RunError {
     Io(std::io::Error),
 }
 
+/// What the groups get between SIGTERM and SIGKILL when the app quits: the quit waits for it.
+const QUIT_GRACE: Duration = Duration::from_millis(500);
+
+/// #412: the process groups of the runs under way, so that quitting the app can end them: a
+/// run's limit dies with the app. A crash or SIGKILL of the app still leaves them.
+#[derive(Default)]
+pub(crate) struct Groups(Mutex<Live>);
+
+#[derive(Default)]
+struct Live {
+    ids: HashSet<u32>,
+    /// The app is quitting: a group that starts now is ended at once.
+    closed: bool,
+}
+
+static LIVE: std::sync::LazyLock<Groups> = std::sync::LazyLock::new(Groups::default);
+
+/// For the app's exit (`RunEvent::Exit`). An `apply` or `delete` ended here leaves its outcome
+/// unknown, as one cut at its limit does (D72); nobody is left to be told.
+pub(crate) fn end_all() {
+    LIVE.end_all();
+}
+
+impl Groups {
+    fn live(&self) -> MutexGuard<'_, Live> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, pid: u32) {
+        let mut live = self.live();
+        if live.closed {
+            signal_group(pid, libc::SIGKILL);
+        } else {
+            live.ids.insert(pid);
+        }
+    }
+
+    fn remove(&self, pid: u32) {
+        self.live().ids.remove(&pid);
+    }
+
+    /// SIGTERM to every group whose command is not reaped, SIGKILL for what is still there
+    /// after `QUIT_GRACE`. Blocks; the lock is held, so no run starts or ends its record.
+    pub(crate) fn end_all(&self) {
+        let mut live = self.live();
+        live.closed = true;
+        // A reaped command ended by itself; what it left running is not ours to end.
+        let held: Vec<u32> = live
+            .ids
+            .drain()
+            .filter(|pid| !matches!(child_state(*pid), ChildState::NotOurs))
+            .collect();
+        held.iter()
+            .for_each(|pid| signal_group(*pid, libc::SIGTERM));
+        let until = std::time::Instant::now() + QUIT_GRACE;
+        let left = |pid: &u32| !process_group_is_empty(*pid);
+        while held.iter().any(left) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for pid in held.into_iter().filter(left) {
+            signal_group(pid, libc::SIGKILL);
+        }
+    }
+}
+
+fn signal_group(pid: u32, signal: i32) {
+    if pid > 1 && pid <= i32::MAX as u32 {
+        // SAFETY: plain syscall; `process_group(0)` made this child the group's leader.
+        unsafe { libc::killpg(pid as i32, signal) };
+    }
+}
+
 /// The process group of a command that has not ended by itself, so that a login plugin it
 /// started does not outlive it; `kill_on_drop` only reaches the command. It is signalled only
 /// while the command is not reaped, which keeps the group id its own.
-struct Group(Option<u32>);
+struct Group<'a>(Option<u32>, &'a Groups);
 
-impl Group {
-    fn id(&self) -> Option<u32> {
-        self.0.filter(|p| *p > 1 && *p <= i32::MAX as u32)
+impl<'a> Group<'a> {
+    fn new(pid: Option<u32>, groups: &'a Groups) -> Self {
+        if let Some(pid) = pid {
+            groups.add(pid);
+        }
+        Self(pid, groups)
     }
 
     fn signal(&self, signal: i32) {
-        if let Some(pid) = self.id() {
-            // SAFETY: plain syscall; `process_group(0)` made this child the group's leader.
-            unsafe { libc::killpg(pid as i32, signal) };
+        if let Some(pid) = self.0 {
+            signal_group(pid, signal);
+        }
+    }
+
+    /// The command is reaped, or nothing of the group is left to signal.
+    fn release(&mut self) {
+        if let Some(pid) = self.0.take() {
+            self.1.remove(pid);
         }
     }
 
     /// SIGTERM, then SIGKILL for what is still there after `TERM_GRACE`.
     async fn end(&mut self) {
-        let Some(pid) = self.id() else { return };
+        let Some(pid) = self.0 else { return };
         self.signal(libc::SIGTERM);
         let until = tokio::time::Instant::now() + TERM_GRACE;
         while !process_group_is_empty(pid) && tokio::time::Instant::now() < until {
@@ -73,14 +158,15 @@ impl Group {
         if !process_group_is_empty(pid) {
             self.signal(libc::SIGKILL);
         }
-        self.0 = None;
+        self.release();
     }
 }
 
-impl Drop for Group {
+impl Drop for Group<'_> {
     fn drop(&mut self) {
         // The run was abandoned: nothing waits, so nothing is given time.
         self.signal(libc::SIGKILL);
+        self.release();
     }
 }
 
@@ -97,6 +183,15 @@ async fn read_into(
 /// Runs `command` in its own process group and returns what it said, within `limit`. Its stdin
 /// is `input`, then closed; without `input` there is none.
 pub(crate) async fn run(
+    command: Command,
+    input: Option<&[u8]>,
+    limit: Duration,
+) -> Result<Output, RunError> {
+    run_in(&LIVE, command, input, limit).await
+}
+
+async fn run_in(
+    groups: &Groups,
     mut command: Command,
     input: Option<&[u8]>,
     limit: Duration,
@@ -112,7 +207,7 @@ pub(crate) async fn run(
         .kill_on_drop(true)
         .spawn()
         .map_err(RunError::Io)?;
-    let mut group = Group(child.id());
+    let mut group = Group::new(child.id(), groups);
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let (to, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let mut pipes = Box::pin(async {
@@ -150,7 +245,7 @@ pub(crate) async fn run(
         return Err(RunError::TimedOut { limit, stdout });
     };
     // It ended by itself: what a plugin deliberately left running is not ours to end.
-    group.0 = None;
+    group.release();
     if piped.is_none() {
         // Something else may hold the pipes for good; what the command wrote is there by now.
         piped = tokio::time::timeout(PIPE_GRACE, &mut pipes).await.ok();

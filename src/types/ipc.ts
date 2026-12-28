@@ -463,8 +463,9 @@ export interface PrefectStatus {
   server_ready: boolean;
   /** Why the server was not observed. When set, `server_ready: false` is no observation. */
   server_probe_error: string | null;
-  env_installed: boolean;
-  eval_env_installed: boolean;
+  /** `null`: the import check did not answer, so the environment may be there. */
+  env_installed: boolean | null;
+  eval_env_installed: boolean | null;
   runner_running: boolean;
   runner_pid: number | null;
   recent_runs: FlowRunInfo[];

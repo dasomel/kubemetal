@@ -25,7 +25,8 @@ const hookReact = `
     if (!before || !deps || deps.some((d, n) => d !== before[n])) h.effects.push(effect);
   };
   export const useCallback = (fn) => fn;
-  export default {};`;
+  export const useSyncExternalStore = (_, get) => get();
+  export default { useState, useEffect, useCallback };`;
 const nothing = (...names) => names.map((n) => `export const ${n} = () => null;`).join('');
 const child = (name) => nothing(name);
 const stubs = {
@@ -54,7 +55,7 @@ const stubs = {
   '../../hooks/useServiceAccess': 'export const useServiceAccess = () => ({ services: [], refresh() {} });',
   './hooks/useServiceAccess': 'export const useServiceAccess = () => ({ services: [], loaded: false, refresh() {} });',
   './hooks/useMlx': 'export const useMlx = () => ({ mlxStatus: null });',
-  './hooks/useDeployTarget': 'export const useExternalTarget = () => false;',
+  './hooks/useDeployTarget': 'export const useExternalTarget = () => false; export const useExternalFullStack = () => false;',
   './state/kagentDiagnosticsStore': 'export const useKagentDiagnosticsSnapshot = () => null;',
   '../../state/kagentDiagnosticsStore': 'export const publishKagentDiagnostics = () => {};',
   '../common/ForwardNotice': child('ForwardNotice'),
@@ -84,7 +85,7 @@ const data = (source) => ({ url: `data:text/javascript,${encodeURIComponent(sour
 registerHooks({ resolve(specifier, context, next) {
   const parent = context.parentURL ?? '';
   if (parent.startsWith(output)) {
-    if (specifier === 'react' && /(hooks\/use(Colima|ProvisionError)|KagentOpsView)\.js$/.test(parent)) {
+    if (specifier === 'react' && /(hooks\/use(Colima|ProvisionError)|lib\/sharedRead|KagentOpsView|ProvisionPanel)\.js$/.test(parent)) {
       return data(hookReact);
     }
     if (specifier.endsWith('i18n/i18nContext')) return data(stubs.i18n);
@@ -159,6 +160,7 @@ test('every place the dashboard shows the panel hands it the same error', async 
 test('the panel shows the error in an area the keyboard can scroll', async () => {
   const { ProvisionPanel } = await load('components/services/ProvisionPanel.js');
   globalThis.colima = { status: null, loading: false };
+  globalThis.hooks = store();
   const html = renderToStaticMarkup(React.createElement(ProvisionPanel, { deployError: 'line one\nline two' }));
   assert.match(html, /<div role="alert" tabindex="0" aria-label="provision\.deployErrorLabel"[^>]*>line one\nline two/);
 });
@@ -202,4 +204,21 @@ test('a failed install is shown as an error until the next attempt or another co
   find(tree, (n) => n.type === 'select').props.onChange({ target: { value: 'other' } });
   await settle();
   assert.equal(shown(), undefined, 'gone on another context');
+});
+
+test('the refresh button shows that it reads, until the reads answer', async () => {
+  const { ProvisionPanel } = await load('components/services/ProvisionPanel.js');
+  let answer;
+  globalThis.colima = { status: null, loading: false,
+    refresh: () => new Promise((resolve) => { answer = resolve; }) };
+  const state = store();
+  const button = () => find(run(state, () => ProvisionPanel({})),
+    (n) => n.props.title === 'provision.refreshTooltip');
+  assert.equal(button().props['aria-busy'], false);
+  button().props.onClick();
+  assert.equal(button().props['aria-busy'], true);
+  assert.match(renderToStaticMarkup(button()), /animate-spin/);
+  answer();
+  await tick();
+  assert.equal(button().props['aria-busy'], false);
 });

@@ -153,7 +153,7 @@ fn read_colima_status(
         line.contains("colima") && line.contains("is not running") && !line.contains("daemon")
     });
     Err(not_running_status((!confirmed_stopped).then(|| {
-        format!("colima status failed: {}", stderr.trim())
+        format!("colima status failed: {}", shown_error(&stderr))
     })))
 }
 
@@ -230,11 +230,25 @@ pub(crate) async fn app_vm_down(
 
 #[tauri::command]
 pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
-    let output = colima_command()?
-        .args(["status", "--json"])
-        .output()
-        .await
-        .map_err(|e| format!("colima execution failed: {e}"))?;
+    cluster_status(colima_command()?, READ_LIMIT).await
+}
+
+async fn cluster_status(
+    mut colima: tokio::process::Command,
+    limit: Duration,
+) -> Result<ClusterStatus, String> {
+    colima.args(["status", "--json"]);
+    let output = match run(colima, None, limit).await {
+        Ok(output) => output,
+        Err(RunError::Io(e)) => return Err(format!("colima execution failed: {e}")),
+        // #412: not read, which is neither stopped nor running (D22).
+        Err(RunError::TimedOut { limit, .. }) => {
+            return Ok(not_running_status(Some(format!(
+                "colima status did not answer within {} s",
+                limit.as_secs()
+            ))));
+        }
+    };
 
     let raw = match read_colima_status(output.status.success(), &output.stdout, &output.stderr) {
         Ok(raw) => raw,
@@ -1158,5 +1172,23 @@ mod bounded_tests {
         let slow = StandIn::new("sleep 0.3\necho a\necho b");
         let listed = list_contexts(&slow.kubectl(), HANG_LIMIT).await;
         assert_eq!(listed, Ok(vec!["a".into(), "b".into()]));
+    }
+
+    /// #412: one read serves every screen, so a `colima status` that never ends would stop
+    /// all further reads. It is cut and reported as not read.
+    #[tokio::test]
+    async fn a_colima_status_that_does_not_answer_is_unknown() {
+        use crate::services::bounded::tests::StandIn;
+        use crate::test_wait::HANG_LIMIT;
+        let stand = StandIn::new("exec sleep 300");
+        let colima = crate::services::process::external_command_at(&stand.0.join("kubectl"), None);
+        let status = tokio::time::timeout(
+            HANG_LIMIT,
+            cluster_status(colima, Duration::from_millis(200)),
+        );
+        let status = status.await.expect("never returned").expect("status");
+        assert!(!status.is_running);
+        let why = status.status_probe_error.expect("not read");
+        assert!(why.contains("did not answer"), "{why}");
     }
 }
