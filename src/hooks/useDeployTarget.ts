@@ -5,6 +5,7 @@ import type { BridgeState, DeployTarget, PreflightReport } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
 import { confirmDeployOperation } from '../lib/confirmDeployOperation';
 import { createNamespaceThenDetect } from '../lib/createNamespace';
+import { errorText } from '../lib/forwardRefusal';
 import { isExternalTarget } from '../lib/deployTargetScope';
 
 export function useManagedColimaContext() {
@@ -183,7 +184,7 @@ export function useDeployTarget() {
         kind: 'info',
       });
     } catch (err) {
-      await message(t('deployTarget.toast.saveFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+      await message(t('deployTarget.toast.saveFailed', { error: errorText(err, t) }), { title: 'KubeMetal', kind: 'error' });
     } finally {
       setBusy(null);
     }

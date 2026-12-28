@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { ask, message } from './dialog';
+import { errorText } from './forwardRefusal';
 import type { OperationSummary } from '../types/ipc';
 
 type TranslateFn = (key: string, params?: Record<string, string | number>) => string;
@@ -39,7 +40,7 @@ export async function confirmDeployOperation(
     return confirmed ? summary : null;
   } catch (error) {
     // 오류 다이얼로그마저 실패해도 호출부의 busy 상태가 풀리도록 이 함수는 절대 throw하지 않는다.
-    await message(t('deployOp.confirmationFailed', { error: String(error) }), {
+    await message(t('deployOp.confirmationFailed', { error: errorText(error, t) }), {
       title: t('deployOp.confirmationTitle'),
       kind: 'error',
     }).catch(() => undefined);

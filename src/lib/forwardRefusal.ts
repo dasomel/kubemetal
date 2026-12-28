@@ -3,6 +3,7 @@ type Translate = (key: string, params?: Record<string, string | number>) => stri
 const PREFIX = 'forward_refused:';
 const SECRET_PREFIX = 'secret_unread:';
 const TIMEOUT_PREFIX = 'kubectl_timeout:';
+const TARGET_PREFIX = 'invalid_target:';
 
 /** #400: why the S3 credential Secret was not read, and for a backup that nothing was sent. */
 function secretText(body: string, t: Translate): string {
@@ -28,8 +29,14 @@ export function errorText(error: unknown, t: Translate): string {
   const raw = String(error);
   const secret = raw.startsWith(SECRET_PREFIX);
   const timeout = raw.startsWith(TIMEOUT_PREFIX);
-  if (!secret && !timeout && !raw.startsWith(PREFIX)) return raw;
+  const invalid = raw.startsWith(TARGET_PREFIX);
+  if (!secret && !timeout && !invalid && !raw.startsWith(PREFIX)) return raw;
   try {
+    // #413: a context or namespace refused before any kubectl ran.
+    if (invalid) {
+      const { field, value } = JSON.parse(raw.slice(TARGET_PREFIX.length));
+      return t(`deployTarget.invalid.${field}`, { value });
+    }
     if (timeout) return timeoutText(raw.slice(TIMEOUT_PREFIX.length), t);
     if (secret) return secretText(raw.slice(SECRET_PREFIX.length), t);
     const { state, service, target, saved, sent, push_error, port } =

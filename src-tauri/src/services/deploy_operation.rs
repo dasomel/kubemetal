@@ -11,7 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::services::deploy_target::{colima_context, context_is_colima, DeployTarget};
+use crate::services::deploy_target::{
+    check_target, colima_context, context_is_colima, DeployTarget,
+};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -372,19 +374,8 @@ pub fn build_kagent_install_summary(
 }
 
 /// `create_namespace` 확인 요약(#413) — 카드에서 고른 컨텍스트와 네임스페이스를 그대로 보여준다.
-/// 이름은 `kubectl`의 인자가 되므로 Kubernetes가 받는 DNS label만 허용한다.
 pub fn build_namespace_summary(context: &str, namespace: &str) -> Result<OperationSummary, String> {
-    let label = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-    let valid = namespace.len() <= 63
-        && namespace.starts_with(label)
-        && namespace.ends_with(label)
-        && namespace.chars().all(|c| label(c) || c == '-');
-    if context.trim().is_empty() || !valid {
-        return Err(format!(
-            "a namespace needs a context and a valid name (a-z, 0-9, '-'): context='{context}', \
-             namespace='{namespace}'"
-        ));
-    }
+    check_target(context, namespace)?;
     Ok(OperationSummary {
         context: context.to_string(),
         namespace: namespace.to_string(),

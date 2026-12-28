@@ -25,6 +25,27 @@ pub fn context_is_colima(context: &str) -> bool {
     context == colima_context()
 }
 
+/// #413: a context and namespace from the screen or the saved file, checked before any `kubectl`
+/// gets them. The namespace must be a DNS label (`kubectl get namespace` takes it as a positional
+/// argument). The context is always the value of `--context`, which kubectl 1.38 reads as a
+/// context name even when it starts with `-`; an empty one would mean the current context.
+pub fn check_target(context: &str, namespace: &str) -> Result<(), String> {
+    let label = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let valid = namespace.len() <= 63
+        && namespace.starts_with(label)
+        && namespace.ends_with(label)
+        && namespace.chars().all(|c| label(c) || c == '-');
+    let (field, value) = if context.trim().is_empty() {
+        ("context", context)
+    } else if !valid {
+        ("namespace", namespace)
+    } else {
+        return Ok(());
+    };
+    let body = serde_json::json!({ "field": field, "value": value });
+    Err(format!("invalid_target:{body}"))
+}
+
 // IPC 타입은 프로젝트 규약대로 snake_case를 유지한다(`src/types/ipc.ts` 상단 주석).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -135,6 +156,7 @@ impl DeployTarget {
     /// `render.sh`에 넘길 인자. 브리지가 미검증이면 인자를 만들지 않고 거부한다 —
     /// 렌더 단계에서 막아야 추측값이 클러스터까지 가지 않는다.
     pub fn render_args(&self) -> Result<Vec<String>, String> {
+        check_target(&self.context, &self.namespace)?;
         let mut args = vec!["--namespace".to_string(), self.namespace.clone()];
 
         match &self.bridge {

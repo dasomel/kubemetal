@@ -19,7 +19,8 @@ use crate::services::deploy_operation::{
     DeployGuardOutcome, OperationSummary,
 };
 use crate::services::deploy_target::{
-    bridge_candidates, colima_context, parse_ifconfig, set_active, BridgeState, DeployTarget,
+    bridge_candidates, check_target, colima_context, parse_ifconfig, set_active, BridgeState,
+    DeployTarget,
 };
 use crate::services::process::external_command;
 
@@ -78,11 +79,15 @@ pub async fn save_deploy_target(
     app: tauri::AppHandle,
     target: DeployTarget,
 ) -> Result<DeployTarget, String> {
-    let path = target_path(&app)?;
-    let text = serde_json::to_string_pretty(&target).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("failed to save {TARGET_FILE}: {e}"))?;
+    write_deploy_target(&target_path(&app)?, &target)?;
     set_active(&target);
     Ok(target)
+}
+
+fn write_deploy_target(path: &std::path::Path, target: &DeployTarget) -> Result<(), String> {
+    check_target(&target.context, &target.namespace)?;
+    let text = serde_json::to_string_pretty(target).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("failed to save {TARGET_FILE}: {e}"))
 }
 
 /// 파괴적 액션(`provision_mlops_stack`/`install_kagent`/`start_cluster`/`stop_cluster`)
@@ -143,9 +148,8 @@ async fn create_namespace_with(
     namespace: &str,
     expected: &ConfirmedOperationTarget,
 ) -> Result<(), String> {
+    check_target(context, namespace)?;
     ensure_confirmed_target(expected, context, namespace)?;
-    // Refuses an empty context or a name the cluster would not take, before anything runs.
-    build_namespace_summary(context, namespace)?;
     let guard = match acquire_deploy_guard(
         DeployAction::CreateNamespace,
         &[],
@@ -256,6 +260,7 @@ async fn preflight_with(
     context: String,
     namespace: String,
 ) -> Result<PreflightReport, String> {
+    check_target(&context, &namespace)?;
     let mut blockers = Vec::new();
     let get = |args: &'static [&'static str]| kubectl_json_with(kubectl, limit, &context, args);
 
@@ -397,12 +402,22 @@ async fn detect_bridge_candidates(node_ips: &[String]) -> Result<Vec<String>, St
 
 #[tauri::command]
 pub async fn detect_host_bridge(context: String, namespace: String) -> Result<BridgeState, String> {
+    detect_with(&Kubectl::find()?, context, namespace).await
+}
+
+async fn detect_with(
+    kubectl: &Kubectl,
+    context: String,
+    namespace: String,
+) -> Result<BridgeState, String> {
+    check_target(&context, &namespace)?;
     if context == colima_context() {
         // D10 실측값이 이미 있다. 추가 탐지는 불필요하고, DNS 이름이라 인터페이스 계산 대상도 아니다.
         return Ok(BridgeState::KeepBase);
     }
 
-    let nodes = kubectl_json(&context, &["get", "nodes", "-o", "json"]).await?;
+    let get_nodes = ["get", "nodes", "-o", "json"];
+    let nodes = kubectl_json_with(kubectl, REQUEST_READ_LIMIT, &context, &get_nodes).await?;
     let node_ips: Vec<String> = nodes["items"]
         .as_array()
         .map(|items| {
@@ -428,8 +443,7 @@ pub async fn detect_host_bridge(context: String, namespace: String) -> Result<Br
         });
     }
 
-    let kubectl = Kubectl::find()?;
-    Ok(probe_candidates(&kubectl, PROBE_LIMITS, &context, &namespace, candidates).await)
+    Ok(probe_candidates(kubectl, PROBE_LIMITS, &context, &namespace, candidates).await)
 }
 
 /// The probe pod run's limit, then that of removing a pod it left.
@@ -505,7 +519,7 @@ async fn namespace_is_missing(
     context: &str,
     namespace: &str,
 ) -> bool {
-    let args = ["--context", context, "get", "namespace", namespace];
+    let args = ["--context", context, "get", "namespace", "--", namespace];
     kubectl.run(args, None, limit).await.is_ok_and(|output| {
         says_namespace_missing(&String::from_utf8_lossy(&output.stderr), namespace)
     })
@@ -845,7 +859,7 @@ mod bounded_tests {
     async fn a_cut_probe_leaves_the_bridge_unknown() {
         for cleanup in ["exit 0", "exec sleep 300"] {
             let stand = StandIn::new(&format!(
-                "echo \"$@\" >> \"$DIR/calls\"\ncase \"$*\" in *\" get namespace \"*) ;; *\" delete pod \"*) {cleanup};; *) {HANG};; esac"
+                "echo \"$@\" >> \"$DIR/calls\"\ncase \"$*\" in *\" get namespace -- \"*) ;; *\" delete pod \"*) {cleanup};; *) {HANG};; esac"
             ));
             let state = stand
                 .cut(|limit| {
@@ -963,7 +977,7 @@ mod bounded_tests {
             } = self;
             StandIn::new(&format!(
                 "echo \"$*\" >> \"$DIR/calls\"\ncase \"$*\" in\n\
-                 *\" get namespace \"*) {namespace};;\n\
+                 *\" get namespace -- \"*) {namespace};;\n\
                  *\" run \"*) for a; do m=$a; done; echo \"$m\" > \"$DIR/marker\"; {run};;\n\
                  *\" logs \"*) m=$(cat \"$DIR/marker\"); {logs};;\n\
                  *\" get pod \"*) {pod};;\n\
@@ -1290,8 +1304,9 @@ mod bounded_tests {
 
     /// #413: the namespace changes the user's cluster. Without a matching confirmation nothing
     /// is run; with one it is made where the user confirmed, whatever was saved meanwhile.
-    #[tokio::test]
-    async fn a_namespace_is_made_only_where_it_was_confirmed() {
+    #[test]
+    fn a_namespace_is_made_only_where_it_was_confirmed() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
         let stand = StandIn::new(
             "echo \"$*\" >> \"$DIR/calls\"\ncase \"$*\" in *create*) echo 'kind: Namespace';; *) cat >/dev/null;; esac",
         );
@@ -1303,7 +1318,9 @@ mod bounded_tests {
             ("ext", "Kube_Metal", confirmed("ext", "Kube_Metal")),
             ("", "kubemetal", confirmed("", "kubemetal")),
         ] {
-            let made = create_namespace_with(&kubectl, context, namespace, &expected).await;
+            let made = runtime.block_on(create_namespace_with(
+                &kubectl, context, namespace, &expected,
+            ));
             assert!(made.is_err(), "{context} {namespace}");
         }
         assert_eq!(stand.file("calls"), "");
@@ -1313,7 +1330,12 @@ mod bounded_tests {
             .unwrap_or_else(|e| e.into_inner());
         set_active(&DeployTarget::for_context("saved-meanwhile"));
         let expected = confirmed("ext", "kubemetal");
-        let made = create_namespace_with(&kubectl, "ext", "kubemetal", &expected).await;
+        let made = runtime.block_on(create_namespace_with(
+            &kubectl,
+            "ext",
+            "kubemetal",
+            &expected,
+        ));
         set_active(&DeployTarget::for_context(colima_context()));
         assert_eq!(made, Ok(()));
         let calls = stand.file("calls");
@@ -1326,5 +1348,58 @@ mod bounded_tests {
             "{calls}"
         );
         assert!(!calls.contains("saved-meanwhile"), "{calls}");
+    }
+
+    /// #413: what comes from the screen or the saved file is checked before any kubectl starts.
+    #[tokio::test]
+    async fn a_name_that_is_not_a_namespace_starts_no_kubectl() {
+        let stand = StandIn::new("echo \"$*\" >> \"$DIR/calls\"");
+        let kubectl = stand.kubectl();
+        let long = "a".repeat(64);
+        let saved = stand.0.join("deploy-target.json");
+        let bad = [
+            "--all-namespaces",
+            "-A",
+            "",
+            long.as_str(),
+            "Kubemetal",
+            "a-",
+            "a b",
+        ];
+        for (context, namespace, field) in bad
+            .iter()
+            .map(|namespace| ("ext", *namespace, "namespace"))
+            .chain([("", "kubemetal", "context"), (" ", "kubemetal", "context")])
+        {
+            let mut target = DeployTarget::for_context("ext");
+            target.context = context.into();
+            target.namespace = namespace.into();
+            target.bridge = BridgeState::Verified {
+                host: "10.0.0.1".into(),
+            };
+            let refused = [
+                detect_with(&kubectl, context.into(), namespace.into())
+                    .await
+                    .map(|_| ()),
+                preflight_with(&kubectl, HANG_LIMIT, context.into(), namespace.into())
+                    .await
+                    .map(|_| ()),
+                create_namespace_with(&kubectl, context, namespace, &confirmed(context, namespace))
+                    .await,
+                write_deploy_target(&saved, &target),
+                target.render_args().map(|_| ()),
+            ];
+            for result in refused {
+                let why = result.expect_err(namespace);
+                let body = why.strip_prefix("invalid_target:").expect(&why);
+                let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                assert_eq!(body["field"], field, "{why}");
+            }
+        }
+        assert_eq!(stand.file("calls"), "");
+        assert!(!saved.exists());
+        for namespace in ["a", "kubemetal", "team-ml-2", &"a".repeat(63)] {
+            assert_eq!(check_target("-A", namespace), Ok(()), "{namespace}");
+        }
     }
 }

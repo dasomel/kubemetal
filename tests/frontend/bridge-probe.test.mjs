@@ -8,6 +8,7 @@ import { test } from 'node:test';
 const output = process.env.FRONTEND_TEST_OUTPUT;
 assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
 const { translations } = await import(`${output}i18n/translations.js`);
+const { errorText } = await import(`${output}lib/forwardRefusal.js`);
 const { createNamespaceThenDetect } = await import(`${output}lib/createNamespace.js`);
 
 const backend = readFileSync(
@@ -86,4 +87,19 @@ test('a failed creation is returned and nothing is detected', async () => {
   const d = deps(summary, 'kubectl apply failed: x');
   assert.equal(await createNamespaceThenDetect(target, d), 'kubectl apply failed: x');
   assert.equal(d.calls.at(-1)[0], 'create');
+});
+
+test('a refused context or namespace is a sentence, not a code', () => {
+  for (const language of ['ko', 'en']) {
+    const t = (key, params = {}) =>
+      Object.entries(params).reduce(
+        (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
+        translations[language][key] ?? assert.fail(`${language} ${key}`),
+      );
+    for (const [field, value] of [['namespace', '-A'], ['context', '']]) {
+      const text = errorText(`invalid_target:${JSON.stringify({ field, value })}`, t);
+      assert.ok(!text.includes('invalid_target') && !/\{\w+\}/.test(text), text);
+      assert.ok(text.includes(value), text);
+    }
+  }
 });
