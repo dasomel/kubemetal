@@ -1,0 +1,93 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-bridge-probe-truth",
+  "task": "Fix #413: call a bridge address unreachable only when the probe ran; create a missing namespace only on confirmation",
+  "changeContext": {
+    "paths": [
+      "src-tauri/**",
+      ".agents/**",
+      ".agents/evals/traces/2026-12-bridge-probe-truth.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "src-tauri/src/commands/deploy_target.rs",
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/services/bounded.rs",
+      "src-tauri/src/services/deploy_operation.rs",
+      "src-tauri/src/services/deploy_operation/tests.rs",
+      "src-tauri/src/services/deploy_target.rs",
+      "src/components/services/DeployTargetCard.tsx",
+      "src/hooks/useColima.ts",
+      "src/hooks/useDeployTarget.ts",
+      "src/i18n/translations.ts",
+      "src/lib/confirmDeployOperation.ts",
+      "src/lib/createNamespace.ts",
+      "src/lib/forwardRefusal.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/bridge-hooks.test.mjs",
+      "tests/frontend/bridge-probe.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Scope is issue #413 and one review finding on it (names validated at the boundary). No push, app launch, real cluster, colima, ~/.kube or ~/.kubemetal. Probe pod label and image-registry retargeting are reported, not changed."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "New stand-in tests failed against the old probe logic: missing namespace, denial, attach loss and a run without a test were reported as unreachable or verified from the exit status.",
+      "evidence": [
+        "test:cargo test --lib commands::deploy_target before the change: 9 passed, 6 failed",
+        "test:review follow-up tests before the change: 7 Rust and 5 frontend failures, and a connection reset from the old listener"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "bug_fix",
+      "summary": "The container prints a per-run marker with curl's exit code; only it proves the test ran. Other failures get their own reason; shared ones stop the loop. The pod is no longer --rm so its log and status can be read. Namespace creation is a confirmed command. check_target refuses names before any kubectl. PR #414 review follow-up: refusals split by their text, service-account wait, curl codes split, old saved unreachable re-read as untested, coded errors translated, own states for failed/cut creation, pod deadline."
+    },
+    {
+      "id": "e4",
+      "type": "regression_verification",
+      "summary": "Ran the parts of make verify on commit 8986947; only this trace changed afterwards.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree, Python 3.14 for the Python suites; kubectl stand-ins and a loopback stub, no real cluster",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1092 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy --all-targets -D warnings: exit 0",
+        "test:pnpm test:frontend 293 passed; tsc, design.md lint, check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test, license-check, pnpm build: exit 0",
+        "test:unittest rag 212, mlx 89, support 46 (1 skipped), cumetal 60, kagent 22, bundle manifests 4: OK",
+        "test:test_sbom, test_digest_lock, test_repair_k3s_cred_port, test_simulated_gpu: exit 0",
+        "runtime:kubectl 1.38 against a loopback stub API server: missing namespace, Kyverno denial, forbidden, PodSecurity, image pull, curl failure and success gave the intended reason codes; --overrides set activeDeadlineSeconds 120 and kept the container"
+      ]
+    },
+    {
+      "id": "e5",
+      "type": "verification",
+      "summary": "Mutation check: 19 mutations of the probe and consent conditions and 11 of the name check. One (pod phase) survived, got a test and was then killed; all others failed a test. Review follow-up: 21 more mutations, all failed a test.",
+      "status": "passed",
+      "scope": "deploy_target Rust tests and frontend tests",
+      "evidence": [
+        "test:30 earlier and 21 follow-up single-line mutations killed"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "completion_claim",
+      "summary": "Verified with stand-ins and a stub server only. Not verified: a real external cluster (attach timing, RBAC, admission), the running app and its card and dialog.",
+      "evidence": [
+        "e4",
+        "e5"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "task_outcome",
+      "summary": "Fixed #413 on branch fix/bridge-probe-truth; on-cluster and in-app checks remain.",
+      "state": "A"
+    }
+  ]
+}

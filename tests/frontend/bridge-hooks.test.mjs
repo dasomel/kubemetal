@@ -1,0 +1,112 @@
+// Run: make test-frontend (or pnpm test:frontend).
+// #413: the deploy target hooks, driven through a small stand-in for React's state.
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+
+const output = process.env.FRONTEND_TEST_OUTPUT;
+assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
+
+const stubs = {
+  react: `let slots = [], at = 0, effects = [];
+    export const useState = (initial) => {
+      const i = at++;
+      if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
+      return [slots[i], (next) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
+    };
+    export const useCallback = (fn) => fn;
+    export const useEffect = (effect) => { effects.push(effect); };
+    globalThis.render = (hook) => { at = 0; effects = []; return hook(); };
+    globalThis.mount = (hook) => { slots = []; globalThis.render(hook); effects.forEach((e) => e()); };`,
+  core: 'export const invoke = (...args) => globalThis.invoke(...args);',
+  dialog: 'export const ask = async () => true; export const message = async (m) => globalThis.said.push(m);',
+  i18n: 'export const useTranslation = () => ({ t: (...args) => globalThis.t(...args) });',
+};
+registerHooks({ resolve(specifier, context, next) {
+  const parent = context.parentURL ?? '';
+  const stub = specifier === 'react' && parent.includes('/hooks/') ? 'react'
+    : specifier === '@tauri-apps/api/core' ? 'core'
+    : specifier.endsWith('/dialog') ? 'dialog'
+    : specifier.endsWith('/i18nContext') ? 'i18n' : null;
+  if (stub) return { url: `data:text/javascript,${encodeURIComponent(stubs[stub])}`, shortCircuit: true };
+  if (specifier.startsWith('.') && parent.startsWith(output)) {
+    const candidate = new URL(`${specifier}.js`, parent);
+    if (existsSync(candidate)) return next(candidate.href, context);
+  }
+  return next(specifier, context);
+} });
+
+const { useDeployTarget } = await import(new URL('hooks/useDeployTarget.js', output));
+const { useColima } = await import(new URL('hooks/useColima.js', output));
+const { translations } = await import(new URL('i18n/translations.js', output));
+
+globalThis.said = [];
+globalThis.t = (key, params = {}) => Object.entries(params).reduce(
+  (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
+  translations.en[key] ?? key,
+);
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const saved = {
+  context: 'ext', namespace: 'kubemetal', storage_class: null, image_registry: null,
+  integration_level: 'full-stack',
+  bridge: { kind: 'unverified', candidates: ['10.0.0.1'], reason_code: 'namespace_missing', detail: 'kubemetal' },
+};
+
+/** The hook with the saved target loaded; `answers` are the other commands. */
+async function deployHook(answers) {
+  globalThis.invoke = async (command, args) => {
+    if (command === 'get_deploy_target') return structuredClone(saved);
+    if (command === 'get_managed_colima_context') return 'managed';
+    if (command === 'list_kubeconfig_contexts') return ['ext', 'other'];
+    return answers[command](args);
+  };
+  globalThis.mount(useDeployTarget);
+  await tick();
+  return () => globalThis.render(useDeployTarget);
+}
+
+test('a detection result is not put on a target picked meanwhile', async () => {
+  let answer;
+  const hook = await deployHook({ detect_host_bridge: () => new Promise((resolve) => { answer = resolve; }) });
+  const detecting = hook().detectBridge();
+  hook().selectContext('other');
+  answer({ kind: 'verified', host: '10.0.0.1' });
+  await detecting;
+  assert.equal(hook().target.context, 'other');
+  assert.equal(hook().target.bridge.kind, 'unverified');
+});
+
+test('a detection that failed says so, without telling to press Detect', async () => {
+  const hook = await deployHook({ detect_host_bridge: () => Promise.reject('kubectl get nodes failed: x') });
+  await hook().detectBridge();
+  const { bridge } = hook().target;
+  assert.deepEqual([bridge.reason_code, bridge.detail], ['detect_failed', 'kubectl get nodes failed: x']);
+});
+
+const summary = { context: 'ext', namespace: 'kubemetal', operation_id: 'op', risk_class: 'external' };
+for (const [name, error, reason] of [
+  ['failed', 'kubectl apply failed: x', 'namespace_create_failed'],
+  ['cut', 'kubectl_timeout:{"op":"apply"}', 'namespace_create_unknown'],
+]) {
+  test(`a ${name} creation has its own state and keeps the candidates`, async () => {
+    const hook = await deployHook({
+      describe_deploy_operation: async () => summary,
+      create_target_namespace: () => Promise.reject(error),
+    });
+    await hook().createNamespace();
+    const { bridge } = hook().target;
+    assert.deepEqual([bridge.reason_code, bridge.detail, bridge.candidates], [reason, error, ['10.0.0.1']]);
+  });
+}
+
+test('a refused namespace at provisioning is a sentence', async () => {
+  globalThis.invoke = () => Promise.reject('invalid_target:{"field":"namespace","value":"-A"}');
+  const reported = [];
+  const hook = () => useColima((error) => reported.push(error));
+  globalThis.render(hook).provisionStack(summary);
+  await tick();
+  const shown = reported.at(-1);
+  assert.ok(shown.includes("'-A'") && !shown.includes('invalid_target'), shown);
+  assert.ok(!globalThis.said.at(-1).includes('invalid_target'));
+});

@@ -11,7 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::services::deploy_target::{colima_context, context_is_colima, DeployTarget};
+use crate::services::deploy_target::{
+    check_target, colima_context, context_is_colima, DeployTarget,
+};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -69,6 +71,7 @@ pub enum DeployAction {
     StopCluster,
     ProvisionMlopsStack,
     InstallKagent,
+    CreateNamespace,
 }
 
 impl DeployAction {
@@ -78,6 +81,7 @@ impl DeployAction {
             "stop_cluster" => Ok(Self::StopCluster),
             "provision_mlops_stack" => Ok(Self::ProvisionMlopsStack),
             "install_kagent" => Ok(Self::InstallKagent),
+            "create_namespace" => Ok(Self::CreateNamespace),
             other => Err(format!(
                 "Unknown operation for confirmation summary: {other}"
             )),
@@ -297,6 +301,8 @@ pub fn build_operation_summary(
                     target.context, target.namespace
                 ));
             }
+            // #413: a name no kubectl gets is not offered for confirmation.
+            check_target(&target.context, &target.namespace)?;
             let is_colima = target.is_colima();
             let risk_class = if is_colima {
                 DeployRiskClass::Local
@@ -321,6 +327,9 @@ pub fn build_operation_summary(
             "'{action}' summaries are built via build_kagent_install_summary, not \
              build_operation_summary (see #18 review — this branch should be unreachable \
              through describe_deploy_operation)"
+        )),
+        DeployAction::CreateNamespace => Err(format!(
+            "'{action}' summaries are built via build_namespace_summary"
         )),
     }
 }
@@ -363,6 +372,25 @@ pub fn build_kagent_install_summary(
         ),
         risk_class,
         operation_id: new_operation_id("install_kagent"),
+    })
+}
+
+/// `create_namespace` 확인 요약(#413) — 카드에서 고른 컨텍스트와 네임스페이스를 그대로 보여준다.
+pub fn build_namespace_summary(context: &str, namespace: &str) -> Result<OperationSummary, String> {
+    check_target(context, namespace)?;
+    Ok(OperationSummary {
+        context: context.to_string(),
+        namespace: namespace.to_string(),
+        action: "create_namespace".to_string(),
+        target_description: format!(
+            "클러스터 '{context}'에 네임스페이스 '{namespace}'을(를) 만듭니다."
+        ),
+        risk_class: if context_is_colima(context) {
+            DeployRiskClass::Local
+        } else {
+            DeployRiskClass::External
+        },
+        operation_id: new_operation_id("create_namespace"),
     })
 }
 

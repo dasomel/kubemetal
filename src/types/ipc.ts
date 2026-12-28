@@ -631,7 +631,11 @@ export interface IngestStatusResponse {
  * - unverified: 후보는 있으나 검증 실패/미실행. 배포가 거부되는 상태다. `reason_code`는
  *   프런트 i18n 테이블(deployTarget.bridgeReason.*)로 매핑하는 안정 코드(D31)이고,
  *   `detail`은 언어중립 진단 값이다.
- *   `probe_timeout`: 프로브가 끝나지 않아 알 수 없음(detail은 `kubectl_timeout:` 코드, #403).
+ *   `probe_timeout`: 프로브가 끝나지 않아 알 수 없음(detail은 `kubectl_timeout:` 코드, #403). #413:
+ *   `unreachable_from_cluster`는 파드의 접속 시험이 실제로 실패한 경우만이고, 시험이 돌지 않았으면
+ *   `namespace_missing`/`namespace_terminating`/`probe_forbidden`/`probe_denied`/`probe_image_pull`/
+ *   `probe_not_run`. `other_answered`는 다른 것이 응답, `namespace_create_failed`/`_unknown`은 생성의
+ *   실패/결과 모름, `detect_failed`는 탐지 오류.
  */
 export type BridgeState =
   | { kind: 'keep_base' }
