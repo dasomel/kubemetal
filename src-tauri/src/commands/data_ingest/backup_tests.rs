@@ -169,3 +169,35 @@ async fn the_collections_table_is_what_dvc_commit_is_given() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The result is on stdout long before the process ends; the backup waits for the end.
+#[tokio::test]
+async fn the_backup_starts_after_the_ingest_process_has_exited() {
+    let dir = std::env::temp_dir().join(format!("km392-exit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let written = dir.join("written");
+    let mut cmd = tokio::process::Command::new("/bin/sh");
+    cmd.args([
+        "-c",
+        "printf '%s' \"$1\"; exec >&- 2>&-; sleep 1; : > \"$0\"",
+    ])
+    .arg(&written)
+    .arg(serde_json::to_string(&ingested()).unwrap());
+    let state = DataIngestState::default();
+
+    let result = ingest_then_back_up(
+        run_pipeline(cmd, &state),
+        true,
+        || async { Ok(reading(&[("seaweedfs-s3", "saved", 8399)])) },
+        |_, _| async { Vec::new() },
+        |_| async {
+            assert!(written.is_file(), "the ingest was still running");
+            Ok("verified".to_string())
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(result.dvc_backed_up);
+    std::fs::remove_dir_all(dir).unwrap();
+}

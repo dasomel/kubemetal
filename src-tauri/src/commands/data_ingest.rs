@@ -413,9 +413,10 @@ pub async fn run_data_ingest(
     Ok(result)
 }
 
+/// Returns once the ingest process has exited: a backup must not copy data still being written.
 async fn run_pipeline(
     mut cmd: tokio::process::Command,
-    state: &State<'_, DataIngestState>,
+    state: &DataIngestState,
 ) -> Result<IngestFlowResult, String> {
     let output = cmd
         .output()
