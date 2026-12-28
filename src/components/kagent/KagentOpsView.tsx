@@ -119,9 +119,11 @@ export const KagentOpsView: React.FC = () => {
       const shown = res ? summarizeInstallOutput(res) : t('kagent.install.fallbackAck');
       await message(shown, { title: 'KubeMetal', kind: 'info' });
     } catch (e) {
-      await (isKubectlTimeout(e)
-        ? message(errorText(e, t), { title: 'KubeMetal', kind: 'warning' })
-        : message(t('kagent.install.failed', { error: String(e) }), { title: 'KubeMetal', kind: 'error' }));
+      const cut = isKubectlTimeout(e);
+      const text = cut ? errorText(e, t) : t('kagent.install.failed', { error: String(e) });
+      // The dialog is cut to a few lines; the panel keeps all of it.
+      setActionMsg(text);
+      await message(text, { title: 'KubeMetal', kind: cut ? 'warning' : 'error' });
     } finally {
       setInstallBusy(false);
       fetchDiagnostics(selectedContext);
@@ -251,7 +253,7 @@ export const KagentOpsView: React.FC = () => {
       </div>
 
       {actionMsg && (
-        <div className="px-3.5 py-2 rounded-xl bg-primary/10 border border-primary/20 text-primary text-caption break-words">
+        <div className="px-3.5 py-2 rounded-xl bg-primary/10 border border-primary/20 text-primary text-caption whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto">
           {actionMsg}
         </div>
       )}

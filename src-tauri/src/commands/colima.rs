@@ -204,28 +204,28 @@ async fn probe_stack(
     )
 }
 
-/// Whether the app's own VM is known not to be serving: it has no kubeconfig context yet, or
-/// Colima says it is stopped. `false` when neither could be observed.
+/// Whether the app's own VM is known not to be serving: Colima says it is stopped, or it has
+/// no kubeconfig context yet and is not observed running. `false` when neither could be
+/// observed.
 pub(crate) async fn app_vm_down(
     kubectl: &Kubectl,
     colima: Result<tokio::process::Command, String>,
     context: &str,
     limit: Duration,
 ) -> bool {
-    if let Ok(contexts) = list_contexts(kubectl, limit).await {
-        if !contexts.iter().any(|known| known == context) {
-            return true;
-        }
-    }
+    let listed = list_contexts(kubectl, limit).await;
+    let no_context = listed.is_ok_and(|known| !known.iter().any(|known| known == context));
     let Ok(mut colima) = colima else {
-        return false;
+        return no_context;
     };
     colima.args(["status", "--json"]);
     let Ok(output) = run(colima, None, limit).await else {
-        return false;
+        return no_context;
     };
-    let status = read_colima_status(output.status.success(), &output.stdout, &output.stderr);
-    matches!(status, Err(stopped) if stopped.status_probe_error.is_none())
+    match read_colima_status(output.status.success(), &output.stdout, &output.stderr) {
+        Ok(_) => false,
+        Err(status) => no_context || status.status_probe_error.is_none(),
+    }
 }
 
 #[tauri::command]

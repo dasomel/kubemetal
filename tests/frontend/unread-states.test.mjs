@@ -42,7 +42,9 @@ test('every reader of the stack or VM state looks at why it was not read', () =>
 test('the Prefect state is read again when the cluster changes, the panel is refreshed or a stack read recovers', () => {
   const panel = read('components/services/ProvisionPanel.tsx');
   assert.ok(panel.includes('void refreshPrefect();'));
-  assert.match(panel, /\[[^\]]*is_running[^\]]*kubernetes_active[^\]]*stackUnread[^\]]*\]/);
+  // `forwards` is a new list on every read of them (focus, tab, journey step, start and stop),
+  // which is when a target outside this Mac may have come back.
+  assert.match(panel, /\[[^\]]*is_running[^\]]*kubernetes_active[^\]]*stackUnread, forwards,[^\]]*\]/);
 });
 
 test('a cut apply reads the status again', () => {
@@ -51,4 +53,16 @@ test('a cut apply reads the status again', () => {
 
 test('a value is put into a sentence as it is', () => {
   assert.ok(read('i18n/i18nContext.tsx').includes('() => String(val)'));
+});
+
+test('a failed write is shown whole: line breaks kept, long text scrolls', () => {
+  const wraps = /whitespace-pre-wrap[^"]*max-h-64[^"]*overflow-y-auto/;
+  for (const path of [
+    'components/services/ProvisionPanel.tsx',
+    'components/kagent/KagentOpsView.tsx',
+    'components/services/DeployTargetCard.tsx',
+  ]) {
+    assert.match(read(path), wraps, path);
+  }
+  assert.match(read('components/services/ProvisionPanel.tsx'), /\{provisionError\}/);
 });

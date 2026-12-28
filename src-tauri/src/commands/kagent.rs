@@ -1,7 +1,7 @@
 //! kagent 진단/설치/에이전트 토글 IPC. `colima.rs`에서 이관됨(D33 작업) — colima 자체의
 //! 수명주기(start/stop/status)와는 무관하고, kagent 배포 대상은 활성 `DeployTarget`(D26)이다.
 
-use crate::services::bounded::{check_command, run_error, shown_error, Kubectl, Op, WRITE_LIMIT};
+use crate::services::bounded::{check_command, full_error, run_error, Kubectl, Op, WRITE_LIMIT};
 use serde::Serialize;
 use std::time::Duration;
 use tauri::{Manager, State};
@@ -467,7 +467,7 @@ async fn toggle_agent(
         if !output.status.success() {
             return Err(format!(
                 "Agent CRD [{agent_name}] apply failed: {}",
-                shown_error(&String::from_utf8_lossy(&output.stderr))
+                full_error(&String::from_utf8_lossy(&output.stderr))
             ));
         }
 
@@ -502,7 +502,7 @@ async fn toggle_agent(
         if !output.status.success() {
             return Err(format!(
                 "Agent CRD [{agent_name}] delete failed: {}",
-                shown_error(&String::from_utf8_lossy(&output.stderr))
+                full_error(&String::from_utf8_lossy(&output.stderr))
             ));
         }
 
@@ -1284,7 +1284,7 @@ mod tests {
 #[cfg(test)]
 mod bounded_tests {
     use super::*;
-    use crate::services::bounded::tests::{cut_body, StandIn, HANG};
+    use crate::services::bounded::tests::{cut_body, fails_saying, StandIn, DENIED, HANG};
     use crate::test_wait::HANG_LIMIT;
 
     async fn cut_toggle(stand: &StandIn, agent: &str, enable: bool) -> serde_json::Value {
@@ -1321,5 +1321,17 @@ mod bounded_tests {
         let said = toggle_agent(&stand.kubectl(), HANG_LIMIT, "c", "a", false).await;
         assert!(said.unwrap().contains("nothing to delete"));
         assert!(stand.file("args").contains("--ignore-not-found"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_agent_switch_shows_everything_it_said() {
+        for (enable, word) in [(true, "apply"), (false, "delete")] {
+            let stand = StandIn::new(&fails_saying(DENIED));
+            let agent = TOGGLEABLE_AGENTS[0];
+            let why = toggle_agent(&stand.kubectl(), HANG_LIMIT, "c", agent, enable)
+                .await
+                .unwrap_err();
+            assert_eq!(why, format!("Agent CRD [{agent}] {word} failed: {DENIED}"));
+        }
     }
 }

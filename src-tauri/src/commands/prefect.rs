@@ -992,7 +992,10 @@ mod bounded_tests {
             Some("kubectl get deploy failed: error: refused".to_string()),
         );
         for (contexts, status, context, expected) in [
-            ("echo other", running, own, (false, None)),
+            // No context, but the VM is observed running: something else is wrong.
+            ("echo other", running, own, failed.clone()),
+            ("echo other", stopped, own, (false, None)),
+            ("echo other", unsure, own, (false, None)),
             (&known, stopped, own, (false, None)),
             (&known, running, own, failed.clone()),
             (&known, unsure, own, failed.clone()),

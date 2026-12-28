@@ -75,6 +75,19 @@ impl Drop for StandIn {
 pub(crate) const HANG: &str =
     "sleep 300 &\necho $! > \"$DIR/plugin.pid\"\necho $$ > \"$DIR/kubectl.pid\"\nwait";
 
+/// Stderr of failed writes, recorded from kubectl 1.38 against a stand-in API server.
+pub(crate) const DENIED: &str = "Error from server: error when creating \"STDIN\": admission webhook \"validate.kyverno.svc-fail\" denied the request: \n\nresource Service/default/denied was blocked due to the following policies \n\nrequire-labels:\n  check-labels: 'validation error: label app.kubernetes.io/name is required. rule\n    check-labels failed at path /metadata/labels/app.kubernetes.io/name/'";
+pub(crate) const THREE_FORBIDDEN: &str = "Error from server (Forbidden): error when creating \"STDIN\": configmaps \"a\" is forbidden: User \"dev\" cannot create resource \"configmaps\" in API group \"\" in the namespace \"default\"\nError from server (Forbidden): error when creating \"STDIN\": configmaps \"b\" is forbidden: User \"dev\" cannot create resource \"configmaps\" in API group \"\" in the namespace \"default\"\nError from server (Forbidden): error when creating \"STDIN\": configmaps \"c\" is forbidden: User \"dev\" cannot create resource \"configmaps\" in API group \"\" in the namespace \"default\"";
+pub(crate) const INVALID: &str = "The Service \"invalid\" is invalid: \n* spec.ports[0].port: Invalid value: 70000: must be between 1 and 65535, inclusive\n* spec.ports[0].protocol: Unsupported value: \"XXX\": supported values: \"SCTP\", \"TCP\", \"UDP\"";
+/// A closed port: client-go's retry line, then what happened.
+pub(crate) const RETRY: &str = "E1229 01:38:12.484006   90157 memcache.go:381] \"Couldn't get current server API group list\" err=\"Get \\\"http://127.0.0.1:1/api?timeout=32s\\\": dial tcp 127.0.0.1:1: connect: connection refused\"";
+pub(crate) const REFUSED: &str = "error: unable to recognize \"STDIN\": Get \"http://127.0.0.1:1/api?timeout=32s\": dial tcp 127.0.0.1:1: connect: connection refused";
+
+/// A script that fails after printing `stderr`.
+pub(crate) fn fails_saying(stderr: &str) -> String {
+    format!("cat >/dev/null 2>&1\ncat >&2 <<'END'\n{stderr}\nEND\nexit 1")
+}
+
 /// What the frontend gets for a run that was cut.
 pub(crate) fn cut_body(error: &str) -> serde_json::Value {
     let body = error.strip_prefix(TIMEOUT_PREFIX).expect(error);

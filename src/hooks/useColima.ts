@@ -13,6 +13,8 @@ export function useColima() {
   const [loading, setLoading] = useState(false);
   const [startRead] = useState(() => latestOnly());
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  // #403: the dialog is cut to a few lines; why a deploy failed stays on the screen.
+  const [provisionError, setProvisionError] = useState<string | null>(null);
 
   const fetchStatus = useCallback(async () => {
     const isLatest = startRead();
@@ -57,6 +59,7 @@ export function useColima() {
   const provisionStack = useCallback(async (confirmed: OperationSummary) => {
     setLoading(true);
     setActionMessage(t('cluster.toast.provisioning'));
+    setProvisionError(null);
     try {
       const res = await invoke<string>('provision_mlops_stack', {
         expectedTarget: {
@@ -70,9 +73,10 @@ export function useColima() {
     } catch (err) {
       // #403: a cut apply is neither success nor failure; show what is there now.
       if (isKubectlTimeout(err)) void fetchStatus();
-      await (isKubectlTimeout(err)
-        ? message(errorText(err, t), { title: 'KubeMetal', kind: 'warning' })
-        : message(t('cluster.toast.provisionFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' }));
+      const cut = isKubectlTimeout(err);
+      const text = cut ? errorText(err, t) : t('cluster.toast.provisionFailed', { error: String(err) });
+      setProvisionError(text);
+      await message(text, { title: 'KubeMetal', kind: cut ? 'warning' : 'error' });
     } finally {
       setLoading(false);
       setActionMessage(null);
@@ -114,6 +118,7 @@ export function useColima() {
     startCluster,
     stopCluster,
     provisionStack,
+    provisionError,
     startPortForward,
     stopPortForward,
     refresh: fetchStatus,

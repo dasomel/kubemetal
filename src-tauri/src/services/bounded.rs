@@ -231,6 +231,52 @@ pub(crate) fn shown_error(stderr: &str) -> String {
     redacted(error_line(stderr)).chars().take(300).collect()
 }
 
+/// How much of a failed write's stderr is shown, and how much of that is its start.
+const ERROR_CHARS: usize = 2000;
+const ERROR_HEAD_CHARS: usize = 1200;
+const ERROR_TAIL_CHARS: usize = 700;
+
+/// A log line of client-go, as its retries print: `E1229 01:38:12.4 90157 memcache.go:381] …`.
+fn is_log_line(line: &str) -> bool {
+    let start = line.as_bytes();
+    start.len() > 5
+        && start[0] == b'E'
+        && start[1..5].iter().all(u8::is_ascii_digit)
+        && start[5] == b' '
+        && line.split_once("] ").is_some_and(|(head, _)| {
+            head.rsplit_once(".go:")
+                .is_some_and(|(_, at)| at.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+/// Why a write failed, as it may be shown: all of stderr, since admission denials, several
+/// objects and field errors take several lines. Without client-go's log lines (unless there is
+/// nothing else), blank runs as one, redacted; past `ERROR_CHARS` the start and the end stay.
+pub(crate) fn full_error(stderr: &str) -> String {
+    let logs_only = stderr
+        .lines()
+        .all(|line| line.trim().is_empty() || is_log_line(line));
+    let mut kept: Vec<&str> = Vec::new();
+    for line in stderr
+        .lines()
+        .filter(|line| logs_only || !is_log_line(line))
+    {
+        let blank = line.trim().is_empty();
+        if !(blank && kept.last().is_none_or(|last| last.is_empty())) {
+            kept.push(if blank { "" } else { line });
+        }
+    }
+    let text = redacted(kept.join("\n").trim_end());
+    let chars = text.chars().count();
+    if chars <= ERROR_CHARS {
+        return text;
+    }
+    let head: String = text.chars().take(ERROR_HEAD_CHARS).collect();
+    let tail: String = text.chars().skip(chars - ERROR_TAIL_CHARS).collect();
+    let left_out = chars - ERROR_HEAD_CHARS - ERROR_TAIL_CHARS;
+    format!("{head}\n… [{left_out} characters left out] …\n{tail}")
+}
+
 /// A `kubectl` command for the user to paste into a shell, every argument that needs it in
 /// POSIX single quotes.
 pub(crate) fn check_command(args: &[&str]) -> String {

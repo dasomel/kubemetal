@@ -3,7 +3,7 @@ use tauri::Manager;
 
 use crate::commands::deploy_target::get_deploy_target;
 use crate::services::bounded::{
-    check_command, run_error, shown_error, Kubectl, Op, READ_LIMIT, WRITE_LIMIT,
+    check_command, full_error, run_error, Kubectl, Op, READ_LIMIT, WRITE_LIMIT,
 };
 use crate::services::deploy_operation::{
     acquire_deploy_guard, ensure_confirmed_target, ConfirmedOperationTarget, DeployAction,
@@ -123,7 +123,7 @@ async fn ensure_namespace_within(
     if !manifest.status.success() {
         return Err(format!(
             "failed to generate namespace manifest: {}",
-            shown_error(&String::from_utf8_lossy(&manifest.stderr))
+            full_error(&String::from_utf8_lossy(&manifest.stderr))
         ));
     }
     // ambient 메시 라벨은 붙이지 않는다 — Istio ambient에 편입되면 ztunnel HBONE이
@@ -185,7 +185,7 @@ async fn apply_stdin(
     if !output.status.success() {
         return Err(format!(
             "kubectl apply failed: {}",
-            shown_error(&String::from_utf8_lossy(&output.stderr))
+            full_error(&String::from_utf8_lossy(&output.stderr))
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
@@ -286,7 +286,9 @@ mod tests {
 #[cfg(test)]
 mod bounded_tests {
     use super::*;
-    use crate::services::bounded::tests::{cut_body, StandIn, HANG};
+    use crate::services::bounded::tests::{
+        cut_body, fails_saying, StandIn, DENIED, HANG, INVALID, REFUSED, RETRY, THREE_FORBIDDEN,
+    };
     use crate::test_wait::HANG_LIMIT;
 
     #[tokio::test]
@@ -340,5 +342,48 @@ mod bounded_tests {
                 .await;
             assert_eq!(cut_body(&made.unwrap_err())["op"], op);
         }
+    }
+
+    /// Why a deploy failed is often several lines; all of them are shown.
+    #[tokio::test]
+    async fn a_failed_apply_shows_everything_it_said() {
+        let blank_runs = format!("{INVALID}\n\n\n\nmore");
+        let collapsed = format!("{INVALID}\n\nmore");
+        let refused = format!("{RETRY}\n{RETRY}\n{REFUSED}");
+        for (stderr, shown) in [
+            (DENIED, DENIED),
+            (THREE_FORBIDDEN, THREE_FORBIDDEN),
+            (INVALID, INVALID),
+            (&refused, REFUSED),
+            (&blank_runs, &collapsed),
+            // Nothing but retry lines: they are all there is to show.
+            (RETRY, RETRY),
+        ] {
+            let stand = StandIn::new(&fails_saying(stderr));
+            let why = apply_stack(&stand.kubectl(), HANG_LIMIT, "c", "ns", b"x")
+                .await
+                .unwrap_err();
+            assert_eq!(why, format!("kubectl apply failed: {shown}"));
+        }
+        let secret = format!("{DENIED}\n  token=Zq1\n  proxy http://alice:Zq2@proxy:3128\nlast");
+        let stand = StandIn::new(&fails_saying(&secret));
+        let why = apply_stack(&stand.kubectl(), HANG_LIMIT, "c", "ns", b"x")
+            .await
+            .unwrap_err();
+        assert!(!why.contains("Zq") && why.ends_with("\nlast"), "{why}");
+    }
+
+    /// Too long: the start and the end stay, and what was left out is said.
+    #[tokio::test]
+    async fn a_very_long_apply_error_keeps_its_start_and_end() {
+        let stderr = format!("first {}\n{} last", "가".repeat(1500), "é".repeat(1500));
+        let stand = StandIn::new(&fails_saying(&stderr));
+        let why = apply_stack(&stand.kubectl(), HANG_LIMIT, "c", "ns", b"x")
+            .await
+            .unwrap_err();
+        assert!(why.starts_with("kubectl apply failed: first 가"), "{why}");
+        assert!(why.ends_with("é last"), "{why}");
+        assert!(why.contains("characters left out"), "{why}");
+        assert!(why.chars().count() <= 2000 + "kubectl apply failed: ".len());
     }
 }

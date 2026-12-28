@@ -21,6 +21,7 @@ export const ProvisionPanel: React.FC = () => {
     status,
     loading,
     provisionStack,
+    provisionError,
     startPortForward,
     stopPortForward,
     refresh,
@@ -112,10 +113,11 @@ export const ProvisionPanel: React.FC = () => {
   const prefectError = prefectStatus?.server_probe_error ?? null;
 
   // #403: one read at mount would keep an error that the cluster has since left behind.
+  // `forwards` is new on every read of them, which is when an external target may be back.
   const clusterSeen = status !== null;
   React.useEffect(() => {
     if (clusterSeen) void refreshPrefect();
-  }, [clusterSeen, status?.is_running, status?.kubernetes_active, stackUnread, refreshPrefect]);
+  }, [clusterSeen, status?.is_running, status?.kubernetes_active, stackUnread, forwards, refreshPrefect]);
 
   const handleProvision = async () => {
     setConfirmingProvision(true);
@@ -221,6 +223,12 @@ export const ProvisionPanel: React.FC = () => {
 
       {(stackError ?? prefectError) && (
         <p className="text-caption text-warning mb-4 break-words">{errorText(stackError ?? prefectError, t)}</p>
+      )}
+
+      {provisionError && (
+        <div role="alert" className="p-3 rounded-lg bg-danger/10 text-caption text-danger mb-4 whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto">
+          {provisionError}
+        </div>
       )}
 
       {/* 액션 버튼 */}

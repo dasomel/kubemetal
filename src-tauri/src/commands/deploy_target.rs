@@ -4,8 +4,8 @@
 //! "아마 될 것"을 상태로 반환하지 않는다(D22–D25).
 
 use crate::services::bounded::{
-    check_command, is_timeout, run_error, shown_error, Kubectl, Op, PROBE_LIMIT, READ_LIMIT,
-    REQUEST_READ_LIMIT,
+    check_command, full_error, is_timeout, run_error, shown_error, Kubectl, Op, PROBE_LIMIT,
+    READ_LIMIT, REQUEST_READ_LIMIT,
 };
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -511,7 +511,7 @@ async fn probe_candidate(
     if stderr.contains("ImagePull") || stderr.contains("ErrImagePull") {
         return Err(format!(
             "could not verify: failed to pull probe image ({PROBE_IMAGE}): {}",
-            shown_error(&stderr)
+            full_error(&stderr)
         ));
     }
     Ok(false)
@@ -576,7 +576,7 @@ mod load_tests {
 #[cfg(test)]
 mod bounded_tests {
     use super::*;
-    use crate::services::bounded::tests::{cut_body, StandIn, HANG};
+    use crate::services::bounded::tests::{cut_body, fails_saying, StandIn, HANG};
     use crate::test_wait::HANG_LIMIT;
 
     /// A preflight whose `get <hung>` hangs; the others answer, `crd` with `crd`.
@@ -691,5 +691,21 @@ mod bounded_tests {
             cut_body(&cut.unwrap_err())["check"],
             "kubectl --context 'prod (eu)' get nodes"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_probe_image_pull_shows_everything_it_said() {
+        let said = "error: timed out waiting for the condition\nWarning Failed: ErrImagePull\nregistry said no";
+        let stand = StandIn::new(&fails_saying(said));
+        let why = probe_candidate(
+            &stand.kubectl(),
+            (HANG_LIMIT, HANG_LIMIT),
+            "c",
+            "ns",
+            "127.0.0.1",
+        )
+        .await
+        .unwrap_err();
+        assert!(why.ends_with(said), "{why}");
     }
 }
