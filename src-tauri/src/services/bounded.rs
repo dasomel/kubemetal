@@ -594,6 +594,27 @@ pub(crate) fn timeout_error(
     format!("{TIMEOUT_PREFIX}{body}")
 }
 
+/// #412: a cut `helm` run may have left `release` pending. Puts into its code the commands that
+/// clear it, each with the namespace and context it ran against, and for the air-gap install the
+/// one that shows the applied stack. Any other error is returned as it came.
+pub(crate) fn with_recovery(
+    error: String,
+    release: &str,
+    namespace: &str,
+    context: &str,
+) -> String {
+    let body = error.strip_prefix(TIMEOUT_PREFIX);
+    let Some(Ok(mut body)) = body.map(serde_json::from_str::<serde_json::Value>) else {
+        return error;
+    };
+    for verb in ["uninstall", "rollback"] {
+        let args = [verb, release, "-n", namespace, "--kube-context", context];
+        body[verb] = shell_command("helm", &args).into();
+    }
+    body["stack"] = check_command(&["--context", context, "get", "deploy", "-A"]).into();
+    format!("{TIMEOUT_PREFIX}{body}")
+}
+
 /// [`RunError`] as the command's error string; `io` names what could not be run.
 pub(crate) fn run_error(error: RunError, io: &str, op: Op, target: &str, check: &str) -> String {
     match error {

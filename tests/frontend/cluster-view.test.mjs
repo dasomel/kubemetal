@@ -13,7 +13,7 @@ assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
 const data = (source) =>
   ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const i18n = `export const useTranslation = () => ({ t: (key, params = {}) =>
-  Object.entries(params).reduce((s, [k, v]) => s.replace('{' + k + '}', v),
+  Object.entries(params).reduce((s, [k, v]) => s.replaceAll('{' + k + '}', v),
     globalThis.words[globalThis.language][key] ?? key) });`;
 
 // Views rendered with stand-in hooks (a static render runs no effects).
@@ -274,6 +274,24 @@ test('a start or stop that still runs is shown as such and offers no other', () 
         // The compact card of a stopped VM has no button.
         const buttons = html.match(/<button[^>]*>/g) ?? [];
         assert.ok(buttons.every((button) => button.includes('disabled=""')), html);
+      }
+    }
+  }
+});
+
+// #412 M3: a colima that never ends would leave both buttons disabled with no way out shown.
+test('a change past its wait shows the pid and how to end it', () => {
+  for (const [op, status] of [['start_cluster', down], ['stop_cluster', up], ['other', down]]) {
+    for (const language of ['ko', 'en']) {
+      for (const props of [undefined, { compact: true }]) {
+        states.overdue = { status: { ...status, vm_change_running: op,
+          vm_change_overdue_pid: 4321 }, failed: false };
+        const html = render('control', 'overdue', language, props);
+        assert.ok(html.includes('ps -p 4321') && html.includes('kill 4321'), `${language} ${op}`);
+        assert.ok(html.includes(language === 'ko' ? '반쯤' : 'half'), html);
+        assert.ok(!html.includes('cluster.changing'), html);
+        states.overdue.status.vm_change_overdue_pid = null;
+        assert.ok(!render('control', 'overdue', language, props).includes('kill '));
       }
     }
   }

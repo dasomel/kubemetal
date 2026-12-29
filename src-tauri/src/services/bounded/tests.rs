@@ -582,13 +582,13 @@ fn helm_colima_and_bash_are_named_only_where_listed() {
             .map(|(f, n)| (f.to_string(), *n))
             .collect::<Vec<_>>()
     };
-    // Helm::find, and the two commands shown to the user.
+    // Helm::find and with_recovery's commands, and the two status commands shown to the user.
     assert_eq!(
         named("\"helm\""),
         listed(&[
             ("commands/colima.rs", 1),
             ("commands/kagent.rs", 1),
-            ("services/bounded.rs", 1),
+            ("services/bounded.rs", 2),
         ])
     );
     // Its definition; `colima status` (get_cluster_status, and app_vm_down via prefect), start
@@ -611,4 +611,33 @@ fn helm_colima_and_bash_are_named_only_where_listed() {
         named("\"bash\""),
         listed(&[("commands/colima.rs", 1), ("commands/provision.rs", 1)])
     );
+}
+
+/// #412: the failure of a change that was no longer waited for is stored while what refuses the
+/// next one is still held, so that the next one cannot clear it first.
+#[tokio::test]
+async fn a_late_failure_is_taken_before_the_hold_is_released() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    struct Held(Arc<AtomicBool>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let stand = StandIn::new("sleep 0.4\nexit 1");
+    let held = Arc::new(AtomicBool::new(true));
+    let (seen, told) = std::sync::mpsc::channel();
+    let flag = held.clone();
+    let waited = run_uncut(
+        external_command_at(&stand.0.join("kubectl"), None),
+        Duration::from_millis(50),
+        Held(held.clone()),
+        |_, _| {},
+        move |_| seen.send(flag.load(Ordering::SeqCst)).unwrap(),
+    )
+    .await;
+    assert!(matches!(waited, Err(RunError::TimedOut { .. })));
+    let still_held = eventually("the late result", || told.try_recv().ok()).await;
+    assert!(still_held, "released first");
 }

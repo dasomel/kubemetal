@@ -29,7 +29,9 @@ const t = (language) => (key, params = {}) => {
   );
 };
 const cut = (op, reported = '') =>
-  `kubectl_timeout:${JSON.stringify({ op, target: 'ctx/ns', seconds: 600, check: 'kubectl get x', reported })}`;
+  `kubectl_timeout:${JSON.stringify({ op, target: 'ctx/ns', seconds: 600, check: 'kubectl get x', reported,
+    ...(['helm', 'airgap_install'].includes(op) ? { uninstall: "helm uninstall r -n kagent --kube-context 'a b'",
+      rollback: "helm rollback r -n kagent --kube-context 'a b'", stack: 'kubectl --context c get deploy -A' } : {}) })}`;
 const unknownOutcome = { ko: '알 수 없습니다', en: 'unknown' };
 const stillRunning = { ko: '중단하지 않았', en: 'was not stopped' };
 const retrySafe = { ko: '다시 실행해도 안전', en: 'Running it again is safe' };
@@ -116,7 +118,7 @@ test('a cut air-gap run claims no more than is known', () => {
     assert.ok(errorText(cut('airgap_download'), t(language)).includes(maybe), language);
     // The releases are one half of the install; the applied stack is the other.
     assert.ok(errorText(cut('airgap_install'), t(language))
-      .includes('kubectl --context ctx/ns get deploy -A'), language);
+      .includes('kubectl --context c get deploy -A'), language);
   }
 });
 
@@ -139,5 +141,29 @@ test('an unreadable lifecycle record names the file to delete', () => {
   for (const [language, word] of [['ko', '삭제'], ['en', 'delete']]) {
     const text = errorText('colima_record:/h/.kubemetal/run/colima-x.json', t(language));
     assert.ok(text.includes('/h/.kubemetal/run/colima-x.json') && text.includes(word), text);
+  }
+});
+
+// #412 M2: a command without its namespace and context would act on whatever is current.
+test('every helm command in a cut run names its namespace and context', () => {
+  for (const [language, removes, restores] of [['ko', 'CRD', '이전 설정'],
+    ['en', 'CRDs', 'previous settings']]) {
+    for (const op of ['helm', 'airgap_install']) {
+      const text = errorText(cut(op), t(language));
+      for (const verb of ['uninstall', 'rollback']) {
+        assert.ok(text.includes(`helm ${verb} r -n kagent --kube-context 'a b'`), text);
+      }
+      assert.ok(!/`helm (uninstall|rollback)`/.test(text), text);
+      assert.ok(text.includes(removes) && text.includes('Agent') && text.includes(restores), text);
+    }
+  }
+});
+
+// L9, L10: no raw OS error, and no key for an operation this build does not know.
+test('an unwritable record and an unknown operation are sentences', () => {
+  for (const language of ['ko', 'en']) {
+    const unwritable = errorText('colima_record_write:/p: denied', t(language));
+    assert.ok(unwritable.includes('/p: denied') && !unwritable.includes('colima_record'), unwritable);
+    assert.ok(errorText('colima_busy:other', t(language)).includes('colima'), language);
   }
 });

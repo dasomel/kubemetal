@@ -2,8 +2,8 @@
 //! 수명주기(start/stop/status)와는 무관하고, kagent 배포 대상은 활성 `DeployTarget`(D26)이다.
 
 use crate::services::bounded::{
-    check_command, full_error, redacted, run_error, shell_command, Helm, Kubectl, Op, HELM_LIMIT,
-    WRITE_LIMIT,
+    check_command, full_error, redacted, run_error, shell_command, with_recovery, Helm, Kubectl,
+    Op, HELM_LIMIT, WRITE_LIMIT,
 };
 use serde::Serialize;
 use std::time::Duration;
@@ -570,13 +570,14 @@ async fn helm_output(
             "--kube-context",
             context,
         ];
-        run_error(
+        let error = run_error(
             e,
             &format!("helm upgrade {chart} execution failed"),
             Op::Helm,
             &format!("{context}/{KAGENT_NAMESPACE}"),
             &shell_command("helm", &status),
-        )
+        );
+        with_recovery(error, chart, KAGENT_NAMESPACE, context)
     })?;
 
     if !output.status.success() {
@@ -1395,6 +1396,12 @@ mod bounded_tests {
             body["check"],
             "helm status kagent -n kagent --kube-context 'prod eu'"
         );
+        for verb in ["uninstall", "rollback"] {
+            assert_eq!(
+                body[verb],
+                format!("helm {verb} kagent -n kagent --kube-context 'prod eu'")
+            );
+        }
         assert_eq!(body["reported"], "Release kagent");
 
         let stand = StandIn::new(&fails_saying("Error: first\ntoken=Zq1Zq2"));

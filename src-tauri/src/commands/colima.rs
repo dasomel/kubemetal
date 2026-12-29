@@ -2,10 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tauri::Manager;
 
+use crate::commands::kagent::KAGENT_NAMESPACE;
 use crate::services::bounded::{
     check_command, full_error, redacted, run, run_error, run_uncut, shell_command, shown_error,
-    timeout_error, Kubectl, Op, RunError, AIRGAP_DOWNLOAD_LIMIT, AIRGAP_INSTALL_LIMIT,
-    COLIMA_START_WAIT, COLIMA_STOP_WAIT, READ_LIMIT,
+    timeout_error, with_recovery, Kubectl, Op, RunError, AIRGAP_DOWNLOAD_LIMIT,
+    AIRGAP_INSTALL_LIMIT, COLIMA_START_WAIT, COLIMA_STOP_WAIT, READ_LIMIT,
 };
 use crate::services::lifecycle_guard::{self, Operation};
 use crate::services::process::{
@@ -45,6 +46,9 @@ pub struct ClusterStatus {
     /// #412: `start_cluster` or `stop_cluster` while that `colima` command still runs, one of an
     /// earlier app run included.
     pub vm_change_running: Option<String>,
+    /// #412: that command's pid once it has run past the wait limit, so that the screen can say
+    /// how to look at it and end it. It is never ended by the app.
+    pub vm_change_overdue_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -142,6 +146,7 @@ fn not_running_status(status_probe_error: Option<String>) -> ClusterStatus {
         status_probe_error,
         vm_change_error: None,
         vm_change_running: None,
+        vm_change_overdue_pid: None,
     }
 }
 
@@ -241,10 +246,15 @@ pub(crate) async fn app_vm_down(
 #[tauri::command]
 pub async fn get_cluster_status() -> Result<ClusterStatus, String> {
     let record = lifecycle_record().ok();
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_err(|e| format!("system clock: {e}"))?
+        .as_secs();
     cluster_status(
         colima_command()?,
         READ_LIMIT,
         record.as_deref(),
+        now,
         &VM_FAILURE,
     )
     .await
@@ -254,10 +264,16 @@ async fn cluster_status(
     colima: tokio::process::Command,
     limit: Duration,
     record: Option<&std::path::Path>,
+    now: u64,
     failed: &VmFailure,
 ) -> Result<ClusterStatus, String> {
     let mut status = read_cluster_status(colima, limit).await?;
-    status.vm_change_running = record.and_then(lifecycle_guard::running);
+    let running = record.and_then(lifecycle_guard::running);
+    status.vm_change_overdue_pid = running
+        .as_ref()
+        .filter(|run| now.saturating_sub(run.start_time) >= wait_of(&run.operation).as_secs())
+        .map(|run| run.pid);
+    status.vm_change_running = running.map(|run| run.operation);
     status.vm_change_error = failed
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -310,6 +326,7 @@ async fn read_cluster_status(
         status_probe_error: None,
         vm_change_error: None,
         vm_change_running: None,
+        vm_change_overdue_pid: None,
     })
 }
 
@@ -397,6 +414,15 @@ impl VmChange {
             Self::Start => (Operation::StartCluster, Op::ColimaStart, COLIMA_START_WAIT),
             Self::Stop => (Operation::StopCluster, Op::ColimaStop, COLIMA_STOP_WAIT),
         }
+    }
+}
+
+/// How long the recorded `operation` is waited for. One this build does not know gets the
+/// longer wait.
+fn wait_of(operation: &str) -> Duration {
+    match operation {
+        "stop_cluster" => COLIMA_STOP_WAIT,
+        _ => COLIMA_START_WAIT,
     }
 }
 
@@ -836,13 +862,19 @@ async fn airgap_output(
             ),
             _ => String::new(),
         };
-        run_error(
+        let error = run_error(
             e,
             &format!("{label} script execution failed"),
             op,
             context,
             &check,
-        )
+        );
+        match op {
+            // The install's releases are in kagent's namespace; which one is pending, the list
+            // says.
+            Op::AirgapInstall => with_recovery(error, "RELEASE", KAGENT_NAMESPACE, context),
+            _ => error,
+        }
     })?;
 
     if !output.status.success() {
@@ -1355,7 +1387,7 @@ mod bounded_tests {
         let colima = crate::services::process::external_command_at(&stand.0.join("kubectl"), None);
         let status = tokio::time::timeout(
             HANG_LIMIT,
-            cluster_status(colima, Duration::from_millis(200), None, &NONE_FAILED),
+            cluster_status(colima, Duration::from_millis(200), None, 0, &NONE_FAILED),
         );
         let status = status.await.expect("never returned").expect("status");
         assert!(!status.is_running);
@@ -1492,10 +1524,25 @@ mod bounded_tests {
                 stopped,
                 crate::test_wait::HANG_LIMIT,
                 Some(&record),
+                0,
                 &FAILED,
             ))
             .unwrap();
         assert_eq!(status.vm_change_running.as_deref(), Some("start_cluster"));
+        assert_eq!(status.vm_change_overdue_pid, None, "not yet");
+        // Past the wait for a start, the screen is told which process it is.
+        let later = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() + 901;
+        let (_status, stopped) = stand_in("echo 'colima is not running' >&2\nexit 1");
+        let status = second
+            .block_on(cluster_status(
+                stopped,
+                crate::test_wait::HANG_LIMIT,
+                Some(&record),
+                later,
+                &FAILED,
+            ))
+            .unwrap();
+        assert_eq!(status.vm_change_overdue_pid, Some(pid));
 
         // SAFETY: the stand-in's own shell.
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
@@ -1588,7 +1635,7 @@ mod bounded_tests {
         assert!(why.starts_with("colima start: "), "{why}");
         assert_redacted(&why);
         let (_status, colima) = stand_in("echo 'colima is not running' >&2\nexit 1");
-        let status = cluster_status(colima, crate::test_wait::HANG_LIMIT, None, &FAILED)
+        let status = cluster_status(colima, crate::test_wait::HANG_LIMIT, None, 0, &FAILED)
             .await
             .unwrap();
         assert_eq!(status.vm_change_error, Some(why));
@@ -1664,6 +1711,17 @@ mod bounded_tests {
             check.starts_with("helm list -A --deployed --failed --pending "),
             "{body}"
         );
+        let context = colima_context();
+        for verb in ["uninstall", "rollback"] {
+            assert_eq!(
+                body[verb],
+                format!("helm {verb} RELEASE -n kagent --kube-context {context}")
+            );
+        }
+        assert_eq!(
+            body["stack"],
+            format!("kubectl --context {context} get deploy -A")
+        );
     }
 
     #[tokio::test]
@@ -1679,5 +1737,60 @@ mod bounded_tests {
         let said = airgap_script(bash, AirgapRun::Download).await.unwrap();
         assert!(said.starts_with("done in "), "{said}");
         assert!(!said.contains("Zq1"), "{said}");
+    }
+
+    /// The body of `fn name` in this file, without whitespace.
+    fn body(name: &str) -> String {
+        let source = include_str!("colima.rs");
+        let from = source.find(&format!("fn {name}(")).expect(name);
+        let body = &source[from..];
+        let body = &body[..body.find("\n}\n").expect("end of fn")];
+        body.split_whitespace().collect()
+    }
+
+    /// The commands need the app and the real tools, so their wiring is read in the source.
+    #[test]
+    fn each_command_runs_what_it_is_named_for() {
+        for (command, uses, never) in [
+            ("start_cluster", "VmChange::Start,", "VmChange::Stop"),
+            ("stop_cluster", "VmChange::Stop,", "VmChange::Start"),
+            (
+                "trigger_airgap_download",
+                "AirgapRun::Download)",
+                "AirgapRun::Install",
+            ),
+            (
+                "trigger_airgap_install",
+                "AirgapRun::Install)",
+                "AirgapRun::Download",
+            ),
+        ] {
+            let body = body(command);
+            assert!(
+                body.contains(uses) && !body.contains(never),
+                "{command}: {body}"
+            );
+        }
+        let status = body("get_cluster_status");
+        assert!(
+            status.contains("letrecord=lifecycle_record().ok();"),
+            "{status}"
+        );
+        assert!(status.contains("record.as_deref(),now,"), "{status}");
+        for command in ["start_cluster", "stop_cluster"] {
+            assert!(body(command).contains("&lifecycle_record()?"), "{command}");
+        }
+    }
+
+    /// Two profiles are two VMs: each has its own record, under the app's state directory.
+    #[test]
+    fn the_lifecycle_record_is_of_this_profile() {
+        let record = lifecycle_record().expect("record path");
+        let profile = colima_profile().expect("profile");
+        assert!(
+            record.ends_with(format!(".kubemetal/run/colima-{profile}.json")),
+            "{}",
+            record.display()
+        );
     }
 }

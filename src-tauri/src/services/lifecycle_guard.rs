@@ -54,6 +54,11 @@ struct Record {
     operation: String,
 }
 
+/// Whether a live process is the recorded one, by its start time.
+fn same_process(recorded: u64, observed: Option<u64>) -> bool {
+    observed.is_none_or(|at| at == recorded)
+}
+
 /// A code the screen translates (D31): nothing failed, something still runs.
 fn busy(operation: &str) -> String {
     format!("colima_busy:{operation}")
@@ -75,17 +80,27 @@ fn holder(path: &Path) -> Result<Option<Record>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unreadable()),
     };
-    let record: Record = serde_json::from_str(&text).map_err(|_| unreadable())?;
+    let mut record: Record = serde_json::from_str(&text).map_err(|_| unreadable())?;
+    // The screen translates the operations it knows (D31).
+    let known = [Operation::StartCluster, Operation::StopCluster].map(Operation::name);
+    if !known.contains(&record.operation.as_str()) {
+        record.operation = "other".into();
+    }
     let lives = is_ours(record.pid)
         // A live process whose start time is not learned is taken to be the recorded one.
-        && process_start_time(record.pid).is_none_or(|at| at == record.start_time);
+        && same_process(record.start_time, process_start_time(record.pid));
     Ok(lives.then_some(record))
 }
 
 /// Runs `work` while no other app process reads or writes the record. The lock is held only for
 /// that long and, being close-on-exec, is in no child.
+/// Nothing is started without the record: a code the screen translates (D31).
+fn unwritable(path: &Path, why: impl std::fmt::Display) -> String {
+    format!("colima_record_write:{}: {why}", path.display())
+}
+
 fn locked<T>(path: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let failed = |e| unwritable(path, e);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(failed)?;
     }
@@ -103,16 +118,16 @@ fn locked<T>(path: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T,
 
 /// Puts `pid` on record, whole or not at all.
 fn write(path: &Path, operation: Operation, pid: u32) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let failed = |e| unwritable(path, e);
     let start_time = process_start_time(pid)
-        .ok_or_else(|| format!("start time of process {pid} is not known"))?;
+        .ok_or_else(|| unwritable(path, format!("start time of process {pid} is not known")))?;
     let record = Record {
         pid,
         start_time,
         operation: operation.name().into(),
     };
     let next = path.with_extension("next");
-    let text = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string(&record).map_err(|e| unwritable(path, e))?;
     std::fs::write(&next, text).map_err(failed)?;
     std::fs::rename(&next, path).map_err(failed)
 }
@@ -175,11 +190,23 @@ pub fn acquire(operation: Operation, record: &Path) -> Result<LifecycleGuard, St
     Ok(guard)
 }
 
+#[derive(Debug, PartialEq)]
+pub struct Running {
+    pub operation: String,
+    pub pid: u32,
+    /// Unix seconds.
+    pub start_time: u64,
+}
+
 /// The change a recorded `colima` is still making, started by this run of the app or an earlier
 /// one. An unreadable record says nothing here; [`acquire`] reports it.
-pub fn running(record: &Path) -> Option<String> {
+pub fn running(record: &Path) -> Option<Running> {
     let held = holder(record).ok().flatten()?;
-    (held.pid != std::process::id()).then_some(held.operation)
+    (held.pid != std::process::id()).then_some(Running {
+        operation: held.operation,
+        pid: held.pid,
+        start_time: held.start_time,
+    })
 }
 
 /// Tests that take the guard go one at a time.
@@ -273,7 +300,10 @@ mod tests {
             let refused = acquire(next, &record).map(drop);
             assert_eq!(refused, Err("colima_busy:start_cluster".into()));
         }
-        assert_eq!(running(&record).as_deref(), Some("start_cluster"));
+        assert_eq!(
+            running(&record).map(|run| (run.operation, run.pid)),
+            Some(("start_cluster".into(), pid))
+        );
         assert!(record.exists(), "a refusal keeps the record");
 
         // The same pid started at another time is another process.
@@ -358,5 +388,38 @@ mod tests {
             assert!(meanwhile.is_err(), "both inside at once");
             second_entered.recv().unwrap();
         });
+    }
+
+    /// A live process whose start time is not learned may be the recorded `colima`.
+    #[test]
+    fn a_process_with_an_unknown_start_time_is_taken_to_be_the_recorded_one() {
+        assert!(super::same_process(7, None));
+        assert!(super::same_process(7, Some(7)));
+        assert!(!super::same_process(7, Some(8)));
+    }
+
+    /// D31: what the screen cannot translate is not passed on, and neither is an OS error.
+    #[test]
+    fn an_unknown_operation_and_an_unwritable_record_are_codes() {
+        use super::{acquire, running, Operation};
+        let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let record = record();
+        let (_child, pid, started) = other();
+        write(&record, pid, started);
+        let text = std::fs::read_to_string(&record).unwrap();
+        std::fs::write(&record, text.replace("start_cluster", "delete_cluster")).unwrap();
+        let refused = acquire(Operation::StartCluster, &record).map(drop);
+        assert_eq!(refused, Err("colima_busy:other".into()));
+        assert_eq!(
+            running(&record).map(|run| run.operation),
+            Some("other".into())
+        );
+
+        // A file where the directory should be.
+        let blocked = record.parent().unwrap().join("colima-test.json.d");
+        std::fs::write(&blocked, "").unwrap();
+        let refused = acquire(Operation::StartCluster, &blocked.join("colima.json")).map(drop);
+        let why = refused.unwrap_err();
+        assert!(why.starts_with("colima_record_write:"), "{why}");
     }
 }

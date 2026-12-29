@@ -477,7 +477,7 @@ mv "${SHIM_DIR}/docker" "${SHIM_DIR}/docker.real"
 cat > "${SHIM_DIR}/docker" <<'EOF2'
 #!/usr/bin/env bash
 case "$3" in
-  pull) cut pull 4 ;;
+  pull) [ -z "${TEST_OFFLINE:-}" ] || exit 1; cut pull 4 ;;
   save)
     if [ "${TEST_CUT:-}" = save ]; then printf 'half an archive'; cut save 1; fi ;;
 esac
@@ -648,3 +648,67 @@ if cmp -s "$payload" "$garbage"; then
   exit 1
 fi
 echo 'PASS an archive without a record is fetched again'
+
+# #412 M1: without a registry (offline, or Colima stopped) an archive that cannot be fetched
+# again is not deleted: no lock, a broken line in it, or a leftover .tar, it stays.
+keeps_archives() { # $1 = label, $2 = bundle
+  local saved="${TEST_DIR}/saved-archives" file
+  rm -rf "$saved"
+  mkdir -p "$saved"
+  for file in "$2"/images/*.tar*; do
+    case "$file" in
+      *.tar.gz) "$TEST_REAL_GZIP" -dc "$file" > "$saved/$(basename "$file" .gz)" ;;
+      *) cp "$file" "$saved/" ;;
+    esac
+  done
+  if TEST_OFFLINE=1 run_download "$2" "${TEST_DIR}/offline.out"; then
+    [ -z "${3:-}" ] && { echo "FAIL an offline run with $1 reports success" >&2; exit 1; }
+  fi
+  for file in "$saved"/*.tar; do
+    "$TEST_REAL_GZIP" -dc "$2/images/$(basename "$file").gz" 2>/dev/null | cmp -s - "$file" \
+      || { echo "FAIL an offline run with $1 lost $(basename "$file")" >&2; exit 1; }
+  done
+}
+rm "${fresh}/digests.lock"
+keeps_archives 'no lock' "$fresh"
+grep -q 'pull:' "${TEST_DIR}/offline.out"
+assert_complete 'no lock, back online' "$fresh"
+echo 'PASS an offline run without a lock keeps every archive'
+
+printf 'malformed lock\n' >> "${fresh}/digests.lock"
+keeps_archives 'a malformed line' "$fresh"
+assert_complete 'a malformed line, back online' "$fresh"
+echo 'PASS an offline run with a malformed lock line keeps every archive'
+
+left="${fresh}/images/$(image_archive_name "$first_image").tar"
+"$TEST_REAL_GZIP" -dc "${left}.gz" > "$left"
+rm "${left}.gz" "${fresh}/digests.lock"
+keeps_archives 'a leftover .tar' "$fresh"
+assert_complete 'a leftover .tar, back online' "$fresh"
+echo 'PASS an offline run with a leftover .tar keeps every archive'
+
+# The lock is left without what the broken line said, so that it does not stay broken.
+printf 'malformed lock\n' >> "${fresh}/digests.lock"
+(. "${SCRIPT_DIR}/lib.sh" && replace_digest_lock_record "${fresh}/digests.lock" none.tar.gz)
+if grep -q '^malformed' "${fresh}/digests.lock"; then
+  echo 'FAIL a malformed line is carried over' >&2
+  exit 1
+fi
+echo 'PASS rewriting the lock drops malformed lines'
+
+# Old SBOM evidence goes before the lock first changes: a run cut right after that change
+# must not leave it, since the next run would take the changed lock for the old one.
+rm "${fresh}/images/$(image_archive_name "$first_image").tar.gz"
+mkdir -p "${fresh}/sbom"
+echo stale > "${fresh}/sbom/manifest.json"
+: > "$TEST_CUT_COUNT"
+if (set -m; TEST_CUT=record1 run_download "$fresh" "${TEST_DIR}/cut-sbom-drop.out" & wait "$!"); then
+  echo 'FAIL the cut after the first change did not end the run' >&2
+  exit 1
+fi
+if [ -e "${fresh}/sbom" ]; then
+  echo 'FAIL stale SBOM evidence is left beside a changed lock' >&2
+  exit 1
+fi
+assert_complete 'a cut after the first lock change' "$fresh"
+echo 'PASS stale SBOM evidence is removed before the lock first changes'

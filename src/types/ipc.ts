@@ -75,6 +75,8 @@ export interface ClusterStatus {
   vm_change_error: string | null;
   /** #412: 아직 실행 중인 `colima` 변경(`start_cluster`/`stop_cluster`). 이전 앱 실행 것도 포함한다. */
   vm_change_running: string | null;
+  /** #412: 기다리는 시간이 지난 그 명령의 pid. 앱은 끝내지 않는다. */
+  vm_change_overdue_pid: number | null;
 }
 
 export interface KagentDiagnosticReport {

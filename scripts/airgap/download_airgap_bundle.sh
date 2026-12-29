@@ -225,14 +225,10 @@ else
         echo "  -> 이미 보유: ${safe_name}.tar.gz"
         continue
       fi
-      echo "  -> digests.lock 항목이 없는 archive 폐기 후 재수집: ${safe_name}.tar.gz"
+      echo "  -> digests.lock 항목이 없는 archive는 믿지 않고 다시 받습니다: ${safe_name}.tar.gz"
     fi
-    # archive를 바꾸기 전에 옛 항목을 먼저 뺀다 — 새 archive가 옛 항목과 짝지어지면 안 된다.
-    if ! record_digest "${safe_name}.tar.gz"; then
-      FAILED+=("digests-lock:${safe_name}")
-      continue
-    fi
-    rm -f "$targz_path"
+    # 옛 파일은 새 것을 다 받기 전에는 지우지 않는다: 받지 못하면(오프라인, Colima 정지) 다시
+    # 구할 수 없다. 항목이 없으니 설치는 그것을 믿지 않는다.
 
     echo "  -> 수집: $img"
     if ! docker --context "$COLIMA_CONTEXT" pull "$img"; then
@@ -250,7 +246,9 @@ else
       continue
     fi
     record="$img $repo_digest $image_id"
+    # 최종 이름을 주기 전에 옛 항목을 먼저 뺀다 — 새 archive가 옛 항목과 짝지어지면 안 된다.
     if docker --context "$COLIMA_CONTEXT" save "$img" | gzip > "${targz_path}.part" \
+         && record_digest "${safe_name}.tar.gz" \
          && mv "${targz_path}.part" "$targz_path" \
          && record_digest "${safe_name}.tar.gz" "$record"; then
       printf '%s\n' "$record" >> "$DIGESTS_TMP"

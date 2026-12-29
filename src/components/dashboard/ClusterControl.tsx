@@ -31,6 +31,13 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
   // is doing now, whatever `colima status` answers meanwhile.
   const changing = status?.vm_change_running ?? null;
   const changingText = changing ? t(`cluster.changing.${changing}`) : null;
+  // Past the wait nothing here ends it: the way to is shown, as a command and not a button.
+  const overduePid = status?.vm_change_overdue_pid ?? null;
+  const overdue = overduePid !== null && (
+    <p className="w-full text-caption text-warning wrap-anywhere">
+      {t('cluster.changing.overdue', { pid: overduePid })}
+    </p>
+  );
   const vmDot = changing ? 'bg-warning' : unknownText ? 'bg-inkFaint' : isRunning ? 'bg-success' : 'bg-danger';
   const vmText = changingText ?? unknownText ?? (isRunning ? t('cluster.running') : t('cluster.stopped'));
 
@@ -72,6 +79,7 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
             <span>{t('cluster.stop')}</span>
           </button>
         )}
+        {overdue}
       </div>
     );
   }
@@ -123,6 +131,8 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
           <span>{actionMessage}</span>
         </div>
       )}
+
+      {overdue}
 
       {/* 액션 버튼 */}
       <div className="flex gap-3">
