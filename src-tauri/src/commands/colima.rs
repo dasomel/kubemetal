@@ -429,7 +429,7 @@ async fn change_vm(
         colima,
         wait,
         guard,
-        |pid| lifecycle_guard::record_child(record, operation, pid),
+        |guard, pid| guard.record_child(operation, pid),
         late,
     )
     .await
@@ -1524,7 +1524,7 @@ mod bounded_tests {
             colima,
             Duration::from_secs(2),
             (),
-            |_| {},
+            |_, _| {},
             |_| {},
         ));
         assert!(matches!(waited, Err(RunError::TimedOut { .. })));

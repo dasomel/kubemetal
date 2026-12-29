@@ -121,6 +121,17 @@ pub struct LifecycleGuard {
     record: PathBuf,
 }
 
+impl LifecycleGuard {
+    /// The claim passes to the spawned `colima`, which may outlive the app.
+    pub fn record_child(&self, operation: Operation, pid: u32) {
+        let path = &self.record;
+        // A command that has ended already has nothing to protect.
+        if let Err(e) = locked(path, || write(path, operation, pid)) {
+            eprintln!("[lifecycle] colima (pid {pid}) is not on record: {e}");
+        }
+    }
+}
+
 impl Drop for LifecycleGuard {
     fn drop(&mut self) {
         // The record goes unless it names a `colima` that still runs: the guard can be dropped
@@ -162,14 +173,6 @@ pub fn acquire(operation: Operation, record: &Path) -> Result<LifecycleGuard, St
         }
     })?;
     Ok(guard)
-}
-
-/// The claim passes to the spawned `colima`, which may outlive the app.
-pub fn record_child(record: &Path, operation: Operation, pid: u32) {
-    // A command that has ended already has nothing to protect.
-    if let Err(e) = locked(record, || write(record, operation, pid)) {
-        eprintln!("[lifecycle] colima (pid {pid}) is not on record: {e}");
-    }
 }
 
 /// The change a recorded `colima` is still making, started by this run of the app or an earlier
@@ -289,7 +292,7 @@ mod tests {
     /// names still runs.
     #[test]
     fn the_record_is_claimed_at_once_and_outlives_the_guard_only_with_its_process() {
-        use super::{acquire, record_child, Operation};
+        use super::{acquire, Operation};
         let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let record = record();
         let guard = acquire(Operation::StartCluster, &record).expect("free");
@@ -303,7 +306,7 @@ mod tests {
 
         let guard = acquire(Operation::StartCluster, &record).expect("free");
         let (child, pid, _) = other();
-        record_child(&record, Operation::StartCluster, pid);
+        guard.record_child(Operation::StartCluster, pid);
         drop(guard);
         assert!(record.exists(), "the process still runs");
         assert!(acquire(Operation::StopCluster, &record).is_err());

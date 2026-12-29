@@ -307,15 +307,16 @@ fn whole(mut file: std::fs::File) -> std::io::Result<Vec<u8>> {
 
 /// #412: runs a command that must not be stopped, a `colima start` or `stop`, since a VM left
 /// halfway is worse than a late answer. It is waited for `limit`; then [`RunError::TimedOut`]
-/// means only that it has not answered: it runs on, `hold` is kept until it ends, and `late`
+/// means only that it has not answered: it runs on, `hold` is kept until it ends (`started` gets it
+/// with the spawned pid), and `late`
 /// gets what it ended with while `hold` is still kept. It is not recorded in [`Groups`], so
 /// quitting the app leaves it running, and it writes to files, as a write into a pipe nobody
 /// reads any more would end it.
-pub(crate) async fn run_uncut(
+pub(crate) async fn run_uncut<H: Send + 'static>(
     mut command: Command,
     limit: Duration,
-    hold: impl Send + 'static,
-    started: impl FnOnce(u32),
+    hold: H,
+    started: impl FnOnce(&H, u32),
     late: impl FnOnce(std::io::Result<Output>) + Send + 'static,
 ) -> Result<Output, RunError> {
     let (out, err) = (|| Ok((output_file()?, output_file()?)))().map_err(RunError::Io)?;
@@ -327,7 +328,7 @@ pub(crate) async fn run_uncut(
         .spawn()
         .map_err(RunError::Io)?;
     if let Some(pid) = child.id() {
-        started(pid);
+        started(&hold, pid);
     }
     let mut ran = tokio::spawn(async move {
         let status = child.wait().await;
