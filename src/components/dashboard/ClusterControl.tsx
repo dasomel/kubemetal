@@ -37,7 +37,10 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
   const overduePid = status?.vm_change_overdue_pid ?? null;
   const overdue = overduePid !== null && (
     <p className="w-full text-caption text-warning wrap-anywhere">
-      {t('cluster.changing.overdue', { pid: overduePid })}
+      {t('cluster.changing.overdue', {
+        pid: overduePid,
+        minutes: Math.floor((status?.vm_change_running_seconds ?? 0) / 60),
+      })}
     </p>
   );
   const vmDot = changing ? 'bg-warning' : unknownText ? 'bg-inkFaint' : isRunning ? 'bg-success' : 'bg-danger';

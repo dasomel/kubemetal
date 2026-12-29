@@ -285,9 +285,11 @@ test('a change past its wait shows the pid and how to end it', () => {
     for (const language of ['ko', 'en']) {
       for (const props of [undefined, { compact: true }]) {
         states.overdue = { status: { ...status, vm_change_running: op,
-          vm_change_overdue_pid: 4321 }, failed: false };
+          vm_change_overdue_pid: 4321, vm_change_running_seconds: 5430 }, failed: false };
         const html = render('control', 'overdue', language, props);
         assert.ok(html.includes('ps -p 4321'), `${language} ${op}`);
+        // #419: how long it has been running, not that a wait is over.
+        assert.ok(html.includes(language === 'ko' ? '90분째' : 'for 90 min'), html);
         // colima leads its own group: ending only its pid would leave what it started, and the
         // guard would allow a second start beside that.
         assert.ok(html.includes('kill -- -4321') && html.includes('pgrep -g 4321'), html);

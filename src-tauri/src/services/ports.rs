@@ -175,8 +175,17 @@ mod tests {
 
     #[test]
     fn find_free_port_skips_occupied_preferred() {
-        let held = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("bind");
-        let taken = held.local_addr().unwrap().port();
+        // The test needs 20 ports above the held one. Ones too high stay held meanwhile, so
+        // that another is handed out.
+        let mut too_high = Vec::new();
+        let (_held, taken) = loop {
+            let held = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("bind");
+            let port = held.local_addr().unwrap().port();
+            if port <= u16::MAX - 20 {
+                break (held, port);
+            }
+            too_high.push(held);
+        };
         let chosen = find_free_port(taken, taken + 20).expect("should find an alternative");
         assert_ne!(chosen, taken);
         assert!(chosen > taken && chosen <= taken + 20);

@@ -41,7 +41,7 @@ pub struct ClusterStatus {
     /// 에러. 값이 있으면 `is_running: false`를 포함한 위 필드는 관측값이 아니다(D22).
     pub status_probe_error: Option<String>,
     /// #412: a `colima start` or `stop` that failed after it was no longer waited for. Gone with
-    /// the next start or stop.
+    /// the next start or stop, and (#419) once the VM is observed where it was meant to be.
     pub vm_change_error: Option<String>,
     /// #412: `start_cluster` or `stop_cluster` while that `colima` command still runs, one of an
     /// earlier app run included.
@@ -49,6 +49,8 @@ pub struct ClusterStatus {
     /// #412: that command's pid once it has run past the wait limit, so that the screen can say
     /// how to look at it and end it. It is never ended by the app.
     pub vm_change_overdue_pid: Option<u32>,
+    /// #419: with that pid, how long it has been running (wall clock, sleep included).
+    pub vm_change_running_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -147,6 +149,7 @@ fn not_running_status(status_probe_error: Option<String>) -> ClusterStatus {
         vm_change_error: None,
         vm_change_running: None,
         vm_change_overdue_pid: None,
+        vm_change_running_seconds: None,
     }
 }
 
@@ -267,18 +270,35 @@ async fn cluster_status(
     now: u64,
     failed: &VmFailure,
 ) -> Result<ClusterStatus, String> {
+    let told = || {
+        failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let before = told().clone();
     let mut status = read_cluster_status(colima, limit).await?;
     let running = record.and_then(lifecycle_guard::running);
-    status.vm_change_overdue_pid = running
-        .as_ref()
-        .filter(|run| now.saturating_sub(run.start_time) >= wait_of(&run.operation).as_secs())
-        .map(|run| run.pid);
+    let overdue = running.as_ref().and_then(|run| {
+        let ran = now.saturating_sub(run.start_time);
+        (ran >= wait_of(&run.operation).as_secs()).then_some((run.pid?, ran))
+    });
+    status.vm_change_overdue_pid = overdue.map(|(pid, _)| pid);
+    status.vm_change_running_seconds = overdue.map(|(_, ran)| ran);
     status.vm_change_running = running.map(|run| run.operation);
-    status.vm_change_error = failed
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let mut failure = told();
+    // #419: one that arrived during the read is newer than what was observed.
+    if *failure == before && failure.as_deref().is_some_and(|why| made(why, &status)) {
+        *failure = None;
+    }
+    status.vm_change_error = failure.clone();
     Ok(status)
+}
+
+/// Whether the VM is observed where the failed `colima start` or `stop` was meant to bring it.
+fn made(failure: &str, status: &ClusterStatus) -> bool {
+    status.status_probe_error.is_none()
+        && ((failure.starts_with("colima start:") && status.is_running)
+            || (failure.starts_with("colima stop:") && !status.is_running))
 }
 
 async fn read_cluster_status(
@@ -327,6 +347,7 @@ async fn read_cluster_status(
         vm_change_error: None,
         vm_change_running: None,
         vm_change_overdue_pid: None,
+        vm_change_running_seconds: None,
     })
 }
 
@@ -424,6 +445,9 @@ fn wait_of(operation: &str) -> Duration {
     }
 }
 
+/// How long a change waits for a record lock that another app instance holds.
+const RECORD_WAIT: Duration = Duration::from_secs(5);
+
 /// A `colima start` or `stop`. Colima is not reentrant, so the lifecycle guard is kept for as
 /// long as the command runs, answered or not.
 async fn change_vm(
@@ -433,7 +457,15 @@ async fn change_vm(
     failed: &'static VmFailure,
 ) -> Result<(), String> {
     let (operation, op, wait) = change.parts();
-    let guard = lifecycle_guard::acquire(operation, record)?;
+    let since = tokio::time::Instant::now();
+    let guard = loop {
+        match lifecycle_guard::acquire(operation, record) {
+            Err(e) if lifecycle_guard::is_record_busy(&e) && since.elapsed() < RECORD_WAIT => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            done => break done,
+        }
+    }?;
     let set = |why| {
         *failed
             .lock()
@@ -1649,6 +1681,170 @@ mod bounded_tests {
             Ok(())
         );
         assert_eq!(*FAILED.lock().unwrap(), None);
+    }
+
+    /// #419: the reason of a late failure is about a VM that did not come up, or did not go
+    /// down. It goes once the VM is observed there, whoever brought it there.
+    #[tokio::test]
+    async fn a_late_failure_is_dropped_once_the_vm_is_seen_where_it_was_meant_to_be() {
+        static FAILED: VmFailure = std::sync::Mutex::new(None);
+        const RUNNING: &str = "echo '{\"kubernetes\":false}'";
+        const STOPPED: &str = "echo 'colima is not running' >&2\nexit 1";
+        const UNREAD: &str = "echo 'broken pipe' >&2\nexit 1";
+        for (why, keeps, ends) in [
+            ("colima start: no space", STOPPED, RUNNING),
+            ("colima stop: timeout", RUNNING, STOPPED),
+        ] {
+            *FAILED.lock().unwrap() = Some(why.into());
+            for (script, shown) in [(keeps, true), (UNREAD, true), (ends, false), (keeps, false)] {
+                let (_stand, colima) = stand_in(script);
+                let status = cluster_status(colima, crate::test_wait::HANG_LIMIT, None, 0, &FAILED);
+                let kept = status.await.unwrap().vm_change_error;
+                assert_eq!(kept.as_deref(), shown.then_some(why), "{why}: {script}");
+            }
+        }
+    }
+
+    /// A failure that arrives while `colima status` answers is newer than that answer.
+    #[tokio::test]
+    async fn a_failure_during_the_status_read_is_kept() {
+        static FAILED: VmFailure = std::sync::Mutex::new(None);
+        let (stand, colima) = stand_in(
+            "echo > \"$DIR/asked\"\nwhile [ -d \"$DIR\" ] && [ ! -f \"$DIR/go\" ]; do sleep 0.05; done\n\
+             echo '{\"kubernetes\":false}'",
+        );
+        let read = cluster_status(colima, crate::test_wait::HANG_LIMIT, None, 0, &FAILED);
+        let fail = async {
+            crate::test_wait::eventually("status is asked", || {
+                stand.0.join("asked").exists().then_some(())
+            })
+            .await;
+            *FAILED.lock().unwrap() = Some("colima start: late".into());
+            std::fs::write(stand.0.join("go"), "").unwrap();
+        };
+        let (status, ()) = tokio::join!(read, fail);
+        assert_eq!(
+            status.unwrap().vm_change_error.as_deref(),
+            Some("colima start: late")
+        );
+    }
+
+    /// #419: how long it has been running is said past the wait for that operation; a claim
+    /// that no `colima` has taken over has no pid to show.
+    #[tokio::test]
+    async fn a_change_past_its_own_wait_says_how_long_it_has_run() {
+        static FAILED: VmFailure = std::sync::Mutex::new(None);
+        let child = crate::test_wait::ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.id();
+        let started = crate::services::process::process_start_time(pid).expect("start time");
+        let stopped = "echo 'colima is not running' >&2\nexit 1";
+        for (operation, claim, age, overdue) in [
+            ("stop_cluster", false, COLIMA_STOP_WAIT.as_secs() - 1, false),
+            ("stop_cluster", false, COLIMA_STOP_WAIT.as_secs(), true),
+            ("start_cluster", false, COLIMA_STOP_WAIT.as_secs(), false),
+            (
+                "start_cluster",
+                false,
+                COLIMA_START_WAIT.as_secs() + 60,
+                true,
+            ),
+            (
+                "start_cluster",
+                true,
+                COLIMA_START_WAIT.as_secs() + 60,
+                false,
+            ),
+        ] {
+            let (stand, colima) = stand_in(stopped);
+            let record = record_in(&stand);
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            let text = format!(
+                r#"{{"pid":{pid},"start_time":{started},"operation":"{operation}","claim":{claim}}}"#
+            );
+            std::fs::write(&record, text).unwrap();
+            let status = cluster_status(
+                colima,
+                crate::test_wait::HANG_LIMIT,
+                Some(&record),
+                started + age,
+                &FAILED,
+            )
+            .await
+            .unwrap();
+            let case = format!("{operation} claim={claim} age={age}");
+            assert_eq!(
+                status.vm_change_running.as_deref(),
+                Some(operation),
+                "{case}"
+            );
+            assert_eq!(
+                status.vm_change_overdue_pid,
+                overdue.then_some(pid),
+                "{case}"
+            );
+            assert_eq!(
+                status.vm_change_running_seconds,
+                overdue.then_some(age),
+                "{case}"
+            );
+        }
+    }
+
+    /// #419: a second app instance that is frozen inside the record lock must not take a worker
+    /// thread with it.
+    #[test]
+    #[allow(clippy::await_holding_lock)]
+    fn a_held_record_lock_refuses_after_a_limit_and_blocks_no_thread() {
+        use crate::services::lifecycle_guard::TEST_LOCK;
+        let _one_at_a_time = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        static FAILED: VmFailure = std::sync::Mutex::new(None);
+        let (stand, colima) = stand_in("echo > \"$DIR/ran\"");
+        let record = record_in(&stand);
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let lock = std::fs::File::create(record.with_extension("lock")).unwrap();
+        // SAFETY: the descriptor is open; it is closed when `lock` is dropped.
+        assert_eq!(
+            unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) },
+            0
+        );
+        let (done, result) = std::sync::mpsc::channel();
+        let path = record.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let counted = ticks.clone();
+                tokio::spawn(async move {
+                    loop {
+                        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                });
+                let result = change_vm(colima, VmChange::Start, &path, &FAILED).await;
+                done.send((result, ticks.load(std::sync::atomic::Ordering::SeqCst)))
+                    .ok();
+            });
+        });
+        let (refused, ticks) = result
+            .recv_timeout(crate::test_wait::HANG_LIMIT)
+            .expect("waited for the lock without end");
+        assert_eq!(
+            refused,
+            Err(format!("colima_record_busy:{}", record.display()))
+        );
+        assert!(ticks > 5, "the runtime stood still: {ticks} ticks");
+        assert!(!stand.0.join("ran").exists(), "colima ran without a claim");
+        drop(lock);
+        // Neither the token nor the record is left behind.
+        lifecycle_guard::acquire(Operation::StopCluster, &record).expect("free again");
     }
 
     /// Each air-gap run is told as itself. The install runs `helm` twice and applies the stack;

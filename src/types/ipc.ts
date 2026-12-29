@@ -77,6 +77,8 @@ export interface ClusterStatus {
   vm_change_running: string | null;
   /** #412: 기다리는 시간이 지난 그 명령의 pid. 앱은 끝내지 않는다. */
   vm_change_overdue_pid: number | null;
+  /** #419: 그 pid의 실행 시간(초). 벽시계 기준이라 잠자기 시간을 포함한다. */
+  vm_change_running_seconds: number | null;
 }
 
 export interface KagentDiagnosticReport {

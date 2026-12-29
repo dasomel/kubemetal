@@ -7,6 +7,7 @@ const TARGET_PREFIX = 'invalid_target:';
 const BUSY_PREFIX = 'colima_busy:';
 const RECORD_PREFIX = 'colima_record:';
 const WRITE_PREFIX = 'colima_record_write:';
+const HELD_PREFIX = 'colima_record_busy:';
 const BRIDGE_PREFIX = 'bridge_unverified:';
 
 /** #400: why the S3 credential Secret was not read, and for a backup that nothing was sent. */
@@ -46,6 +47,9 @@ export function errorText(error: unknown, t: Translate): string {
   if (isColimaBusy(raw)) return t(`colima.busy.${raw.slice(BUSY_PREFIX.length)}`);
   if (raw.startsWith(WRITE_PREFIX)) {
     return t('colima.recordWrite', { detail: raw.slice(WRITE_PREFIX.length) });
+  }
+  if (raw.startsWith(HELD_PREFIX)) {
+    return t('colima.recordBusy', { path: raw.slice(HELD_PREFIX.length) });
   }
   if (raw.startsWith(RECORD_PREFIX)) {
     return t('colima.record', { path: raw.slice(RECORD_PREFIX.length) });

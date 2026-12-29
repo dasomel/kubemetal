@@ -2,12 +2,17 @@ use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::services::process::process_start_time;
 
 const IDLE: u8 = 0;
+
+/// Another app instance holds the record lock for the length of a read and a write. The paths
+/// that cannot await (hand-over, drop) try for this long and give up.
+const PASSING_USE: Duration = Duration::from_millis(100);
 
 /// D36: Colima lifecycle commands cannot overlap because Colima itself is not reentrant.
 /// The atomic token rejects rather than queues a second command; adding a new mutation
@@ -52,6 +57,9 @@ struct Record {
     pid: u32,
     start_time: u64,
     operation: String,
+    /// The pid is the claiming app's own, not yet a `colima`'s.
+    #[serde(default)]
+    claim: bool,
 }
 
 /// Whether a live process is the recorded one, by its start time.
@@ -97,9 +105,21 @@ fn unwritable(path: &Path, why: impl std::fmt::Display) -> String {
     format!("colima_record_write:{}: {why}", path.display())
 }
 
+/// Another app instance holds the record lock: a code the screen translates (D31).
+const BUSY_RECORD: &str = "colima_record_busy:";
+
+pub fn is_record_busy(error: &str) -> bool {
+    error.starts_with(BUSY_RECORD)
+}
+
 /// Runs `work` while no other app process reads or writes the record. The lock is held only for
-/// that long and, being close-on-exec, is in no child.
-fn locked<T>(path: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+/// that long and, being close-on-exec, is in no child. It is never waited for without end: a
+/// frozen instance that holds it gets `work` refused after `patience`.
+fn locked<T>(
+    path: &Path,
+    patience: Duration,
+    work: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let failed = |e| unwritable(path, e);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(failed)?;
@@ -109,15 +129,23 @@ fn locked<T>(path: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T,
         .append(true)
         .open(path.with_extension("lock"))
         .map_err(failed)?;
+    let since = Instant::now();
     // SAFETY: the descriptor is open; closing it at the end of this function unlocks.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(failed(std::io::Error::last_os_error()));
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::WouldBlock {
+            return Err(failed(error));
+        }
+        if since.elapsed() >= patience {
+            return Err(format!("{BUSY_RECORD}{}", path.display()));
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
     work()
 }
 
 /// Puts `pid` on record, whole or not at all.
-fn write(path: &Path, operation: Operation, pid: u32) -> Result<(), String> {
+fn write(path: &Path, operation: Operation, pid: u32, claim: bool) -> Result<(), String> {
     let failed = |e| unwritable(path, e);
     let start_time = process_start_time(pid)
         .ok_or_else(|| unwritable(path, format!("start time of process {pid} is not known")))?;
@@ -125,6 +153,7 @@ fn write(path: &Path, operation: Operation, pid: u32) -> Result<(), String> {
         pid,
         start_time,
         operation: operation.name().into(),
+        claim,
     };
     let next = path.with_extension("next");
     let text = serde_json::to_string(&record).map_err(|e| unwritable(path, e))?;
@@ -141,7 +170,7 @@ impl LifecycleGuard {
     pub fn record_child(&self, operation: Operation, pid: u32) {
         let path = &self.record;
         // A command that has ended already has nothing to protect.
-        if let Err(e) = locked(path, || write(path, operation, pid)) {
+        if let Err(e) = locked(path, PASSING_USE, || write(path, operation, pid, false)) {
             eprintln!("[lifecycle] colima (pid {pid}) is not on record: {e}");
         }
     }
@@ -152,7 +181,7 @@ impl Drop for LifecycleGuard {
         // The record goes unless it names a `colima` that still runs: the guard can be dropped
         // with the app's runtime while its command goes on.
         let path = &self.record;
-        let _ = locked(path, || {
+        let _ = locked(path, PASSING_USE, || {
             let other = holder(path)?.filter(|r| r.pid != std::process::id());
             if other.is_none() {
                 let _ = std::fs::remove_file(path);
@@ -164,7 +193,8 @@ impl Drop for LifecycleGuard {
 }
 
 /// Takes the guard and claims the record for this process, so that a second app refuses from
-/// here on, before `colima` is spawned.
+/// here on, before `colima` is spawned. One attempt at the record: whoever can await retries a
+/// busy one ([`is_record_busy`]).
 pub fn acquire(operation: Operation, record: &Path) -> Result<LifecycleGuard, String> {
     if let Err(in_flight) = IN_FLIGHT_OPERATION.compare_exchange(
         IDLE,
@@ -176,24 +206,25 @@ pub fn acquire(operation: Operation, record: &Path) -> Result<LifecycleGuard, St
             Operation::from_u8(in_flight).expect("lifecycle guard contains a registered operation");
         return Err(busy(in_flight.name()));
     }
-    // Releases the token again if the record refuses.
-    let guard = LifecycleGuard {
+    let claimed = locked(record, Duration::ZERO, || match holder(record)? {
+        // Our own claim without the token is one whose removal failed.
+        Some(other) if other.pid != std::process::id() => Err(busy(&other.operation)),
+        _ => write(record, operation, std::process::id(), true),
+    });
+    if let Err(refused) = claimed {
+        IN_FLIGHT_OPERATION.store(IDLE, Ordering::Release);
+        return Err(refused);
+    }
+    Ok(LifecycleGuard {
         record: record.to_path_buf(),
-    };
-    locked(record, || {
-        match holder(record)? {
-            // Our own claim without the token is one whose removal failed.
-            Some(other) if other.pid != std::process::id() => Err(busy(&other.operation)),
-            _ => write(record, operation, std::process::id()),
-        }
-    })?;
-    Ok(guard)
+    })
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Running {
     pub operation: String,
-    pub pid: u32,
+    /// `None` while the record is a claim that names no `colima` yet.
+    pub pid: Option<u32>,
     /// Unix seconds.
     pub start_time: u64,
 }
@@ -203,8 +234,8 @@ pub struct Running {
 pub fn running(record: &Path) -> Option<Running> {
     let held = holder(record).ok().flatten()?;
     (held.pid != std::process::id()).then_some(Running {
+        pid: (!held.claim).then_some(held.pid),
         operation: held.operation,
-        pid: held.pid,
         start_time: held.start_time,
     })
 }
@@ -302,7 +333,7 @@ mod tests {
         }
         assert_eq!(
             running(&record).map(|run| (run.operation, run.pid)),
-            Some(("start_cluster".into(), pid))
+            Some(("start_cluster".into(), Some(pid)))
         );
         assert!(record.exists(), "a refusal keeps the record");
 
@@ -345,6 +376,34 @@ mod tests {
         assert!(!record.exists());
     }
 
+    /// #419: until `colima` is spawned the record holds the claiming app's own pid, which is not
+    /// a `colima` to show or end.
+    #[test]
+    fn a_claim_names_no_process_until_colima_takes_it_over() {
+        use super::{acquire, running, Operation};
+        let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let record = record();
+        let guard = acquire(Operation::StartCluster, &record).expect("free");
+        let claim = std::fs::read_to_string(&record).unwrap();
+        assert!(claim.contains(r#""claim":true"#), "{claim}");
+
+        // The same claim as a second instance of the app reads it.
+        let (child, pid, _) = other();
+        let started = crate::services::process::process_start_time(pid).unwrap();
+        let mine = format!(r#""pid":{}"#, std::process::id());
+        let theirs = claim.replace(&mine, &format!(r#""pid":{pid}"#));
+        let theirs: serde_json::Value = serde_json::from_str(&theirs).unwrap();
+        let mut theirs = theirs.as_object().unwrap().clone();
+        theirs.insert("start_time".into(), started.into());
+        std::fs::write(&record, serde_json::to_string(&theirs).unwrap()).unwrap();
+        let seen = running(&record).expect("under way");
+        assert_eq!((seen.operation.as_str(), seen.pid), ("start_cluster", None));
+
+        guard.record_child(Operation::StartCluster, pid);
+        assert_eq!(running(&record).and_then(|run| run.pid), Some(pid));
+        drop(child);
+    }
+
     /// An unreadable record may stand for a running `colima`, so nothing is started, and the
     /// refusal names the file, which is the way out.
     #[test]
@@ -370,7 +429,7 @@ mod tests {
         std::thread::scope(|scope| {
             let record = &record;
             scope.spawn(move || {
-                super::locked(record, || {
+                super::locked(record, crate::test_wait::HANG_LIMIT, || {
                     first_in.send(()).unwrap();
                     held.recv().ok();
                     Ok(())
@@ -378,7 +437,7 @@ mod tests {
             });
             first_entered.recv().unwrap();
             scope.spawn(move || {
-                super::locked(record, || {
+                super::locked(record, crate::test_wait::HANG_LIMIT, || {
                     second_in.send(()).unwrap();
                     Ok(())
                 })
