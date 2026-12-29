@@ -1576,6 +1576,10 @@ mod bounded_tests {
 
         // SAFETY: the stand-in's own shell.
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        // It is still this process's child, which the app that is gone would not be there to
+        // reap: launchd would. Left to tokio it is reaped only when another child exits.
+        // SAFETY: as above; already reaped is an error that changes nothing.
+        unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), 0) };
         crate::test_wait::wait_for("the next change is allowed", || {
             second
                 .block_on(change_vm(
