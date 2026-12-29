@@ -171,6 +171,61 @@
       "type": "task_outcome",
       "summary": "Review and app-check items done; D2 done here rather than in #419.",
       "state": "A"
+    },
+    {
+      "id": "e17",
+      "type": "scope_check",
+      "summary": "Re-review of a43575c: M1 to M4 and LOWs L7, L9 to L12. L5, L6 and L8 go to #419."
+    },
+    {
+      "id": "e18",
+      "type": "reproduction",
+      "summary": "Tests failed first.",
+      "evidence": [
+        "test:an offline downloader run without a lock deleted an archive it could not fetch again",
+        "test:Rust and frontend tests for complete helm commands, the overdue pid and the two new codes failed before the change"
+      ]
+    },
+    {
+      "id": "e19",
+      "type": "investigation",
+      "summary": "kagent-crds 0.9.12 from the local helm chart cache, read only.",
+      "evidence": [
+        "artifact:its CRDs are under templates/ with no helm.sh/resource-policy annotation"
+      ]
+    },
+    {
+      "id": "e20",
+      "type": "bug_fix",
+      "summary": "Archives are replaced only once the new one is saved; recovery commands carry namespace and context; a colima past its wait shows its pid and how to end it; wiring and record tests."
+    },
+    {
+      "id": "e21",
+      "type": "regression_verification",
+      "summary": "Gates on the final code; docs and this trace changed afterwards.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1131 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check, clippy -D warnings, pnpm test:frontend 352 passed, tsc, pnpm build, design.md lint: exit 0",
+        "test:test_digest_lock.sh 36 passes under bash 5.3 and /bin/bash 3.2, test_sbom.sh, test_bundle_manifests.py: passed"
+      ]
+    },
+    {
+      "id": "e22",
+      "type": "verification",
+      "summary": "Mutations of this round's conditions each made a test fail.",
+      "status": "passed",
+      "scope": "Stand-in processes, shim tools and component renders; the running app, a real colima, cluster and download were not observed by this session",
+      "evidence": [
+        "test:mutations of the Rust, frontend and downloader conditions each failed a test"
+      ]
+    },
+    {
+      "id": "e23",
+      "type": "task_outcome",
+      "summary": "Re-review items done.",
+      "state": "A"
     }
   ]
 }
