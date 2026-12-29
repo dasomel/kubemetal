@@ -287,7 +287,10 @@ test('a change past its wait shows the pid and how to end it', () => {
         states.overdue = { status: { ...status, vm_change_running: op,
           vm_change_overdue_pid: 4321 }, failed: false };
         const html = render('control', 'overdue', language, props);
-        assert.ok(html.includes('ps -p 4321') && html.includes('kill 4321'), `${language} ${op}`);
+        assert.ok(html.includes('ps -p 4321'), `${language} ${op}`);
+        // colima leads its own group: ending only its pid would leave what it started, and the
+        // guard would allow a second start beside that.
+        assert.ok(html.includes('kill -- -4321') && html.includes('pgrep -g 4321'), html);
         assert.ok(html.includes(language === 'ko' ? '반쯤' : 'half'), html);
         assert.ok(!html.includes('cluster.changing'), html);
         states.overdue.status.vm_change_overdue_pid = null;

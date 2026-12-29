@@ -92,13 +92,13 @@ fn holder(path: &Path) -> Result<Option<Record>, String> {
     Ok(lives.then_some(record))
 }
 
-/// Runs `work` while no other app process reads or writes the record. The lock is held only for
-/// that long and, being close-on-exec, is in no child.
 /// Nothing is started without the record: a code the screen translates (D31).
 fn unwritable(path: &Path, why: impl std::fmt::Display) -> String {
     format!("colima_record_write:{}: {why}", path.display())
 }
 
+/// Runs `work` while no other app process reads or writes the record. The lock is held only for
+/// that long and, being close-on-exec, is in no child.
 fn locked<T>(path: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let failed = |e| unwritable(path, e);
     if let Some(dir) = path.parent() {

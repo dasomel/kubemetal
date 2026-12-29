@@ -154,6 +154,8 @@ test('every helm command in a cut run names its namespace and context', () => {
         assert.ok(text.includes(`helm ${verb} r -n kagent --kube-context 'a b'`), text);
       }
       assert.ok(!/`helm (uninstall|rollback)`/.test(text), text);
+      // Swapped, the advice would remove a release that works.
+      assert.match(text, /pending-install[^`]*`helm uninstall [^`]*`[^`]*pending-upgrade[^`]*`helm rollback /);
       assert.ok(text.includes(removes) && text.includes('Agent') && text.includes(restores), text);
     }
   }
