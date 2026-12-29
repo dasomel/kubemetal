@@ -101,6 +101,28 @@ digest_lock_record_for_archive() {
   ' "$lock"
 }
 
+# #412: lock은 archive 하나가 끝날 때마다 따라간다 — 실행이 어디서 끊겨도 끝낸 것은 남는다.
+# $2(archive 이름)의 항목을 빼고, $3이 있으면 그 항목을 넣어 원자적으로 다시 쓴다. 형식이
+# 깨진 줄은 옮기지 않는다(그 archive는 다시 받는다).
+replace_digest_lock_record() {
+  local lock="$1" archive_name="$2" record="${3:-}" next
+  next="$(mktemp -t kubemetal-airgap-digests-next)" || return 1
+  if [ -f "$lock" ]; then
+    awk -v archive="$archive_name" '
+      NF == 3 {
+        safe = $1
+        gsub(/[\/:]/, "_", safe)
+        if (safe ".tar.gz" != archive && safe ".tar" != archive) print
+      }
+    ' "$lock" > "$next" || { rm -f "$next"; return 1; }
+  fi
+  if [ -n "$record" ]; then
+    printf '%s\n' "$record" >> "$next"
+  fi
+  write_digest_lock "$next" "$lock" || { rm -f "$next"; return 1; }
+  rm -f "$next"
+}
+
 # 캐시 archive는 재-pull 없이 이전 provenance를 그대로 계승해야 한다.
 preserve_digest_lock_record() {
   local lock="$1" archive_name="$2" destination="$3" record

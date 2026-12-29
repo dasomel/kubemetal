@@ -19,6 +19,7 @@ import { KagentOpsView } from './components/kagent/KagentOpsView';
 import { AirgapManagerView } from './components/airgap/AirgapManagerView';
 import { useColima } from './hooks/useColima';
 import { useProvisionError } from './hooks/useProvisionError';
+import { errorText } from './lib/forwardRefusal';
 import { useMlx } from './hooks/useMlx';
 import { useServiceAccess } from './hooks/useServiceAccess';
 import { useExternalFullStack, useExternalTarget } from './hooks/useDeployTarget';
@@ -229,7 +230,12 @@ export const App: React.FC = () => {
                             ? t('dashboard.bannerStackUnknown')
                             : bannerCopy[journeyStage]}</p>
                       {unreadReason && (
-                        <p className="text-caption text-warning mt-0.5 wrap-anywhere">{unreadReason}</p>
+                        <p className="text-caption text-warning mt-0.5 wrap-anywhere">{errorText(unreadReason, t)}</p>
+                      )}
+                      {status?.vm_change_error && (
+                        <p className="text-caption text-danger mt-0.5 whitespace-pre-wrap wrap-anywhere max-h-32 overflow-y-auto">
+                          {t('cluster.lateFailure', { error: errorText(status.vm_change_error, t) })}
+                        </p>
                       )}
                     </div>
                   </div>

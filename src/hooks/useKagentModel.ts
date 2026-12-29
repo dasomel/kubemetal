@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { message } from '../lib/dialog';
 import type { KagentModelStatus } from '../types/ipc';
 import { useTranslation } from '../i18n/i18nContext';
+import { errorText, isKubectlTimeout } from '../lib/forwardRefusal';
 
 /**
  * 저장된 DeployTarget(D26) 기준 kagent 모델 연계(D32). KagentOpsView의 로컬 kubeconfig
@@ -37,9 +38,12 @@ export function useKagentModel() {
       const res = await invoke<string>('configure_kagent_model');
       await message(res, { title: 'KubeMetal', kind: 'info' });
     } catch (e) {
-      await message(t('kagent.modelStatus.connectFailed', { error: String(e) }), {
+      // #412: a cut `helm` run is neither success nor failure.
+      const cut = isKubectlTimeout(e);
+      const text = errorText(e, t);
+      await message(cut ? text : t('kagent.modelStatus.connectFailed', { error: text }), {
         title: 'KubeMetal',
-        kind: 'error',
+        kind: cut ? 'warning' : 'error',
       });
     } finally {
       setBusy(false);

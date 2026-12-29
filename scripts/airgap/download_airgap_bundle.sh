@@ -53,6 +53,24 @@ sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
 OLD_DIGESTS_LOCK_SHA=""
 [ -f "$DIGESTS_LOCK" ] && OLD_DIGESTS_LOCK_SHA="$(sha256_of "$DIGESTS_LOCK")"
 
+# 옛 sbom/ 증거는 lock이 처음 바뀌기 **전에** 지운다: 그 뒤에 끊기면 다음 실행은 바뀐
+# lock을 "이전" 값으로 읽어 알아채지 못한다.
+drop_stale_sbom() {
+  if [ -d "${AIRGAP_DIR}/sbom" ]; then
+    echo "  -> digests.lock이 바뀌어 오래된 sbom/ 증거를 제거합니다 — 현재 digest로 다시 생성합니다."
+    rm -rf "${AIRGAP_DIR}/sbom"
+  fi
+}
+
+# #412: archive 하나의 lock 항목을 바꾼다(항목 인자가 없으면 뺀다).
+record_digest() {
+  local archive_name="$1" record="${2:-}"
+  if [ -n "$record" ] || digest_lock_record_for_archive "$DIGESTS_LOCK" "$archive_name" >/dev/null 2>&1; then
+    drop_stale_sbom
+    replace_digest_lock_record "$DIGESTS_LOCK" "$archive_name" "$record"
+  fi
+}
+
 # 업스트림이 게시한 기대 해시를 가져온다.
 #   bare  : 파일 전체가 sha256 한 줄 (kubescape의 `<asset>.sha256`)
 #   list  : `<sha>  <파일명>` 목록에서 해당 항목 (k3s의 `sha256sum-arm64.txt`)
@@ -104,8 +122,8 @@ fetch_binary() {
     return 0
   fi
 
+  chmod +x "${dest}.part"
   mv "${dest}.part" "$dest"
-  chmod +x "$dest"
   echo "     체크섬 검증 통과: ${expected}"
 }
 
@@ -126,18 +144,25 @@ echo "[2/5] Helm 차트 오프라인 번들링..."
 # CRD 차트가 본 차트의 선행 조건이다(D33 개정 2) — 이것 없이 본 차트만 받아두면 폐쇄망
 # 최초 설치가 `no matches for kind "Agent"`로 죽는다. colima는 수동 설치분 CRD가 남아
 # 있어 이 누락이 드러나지 않았다(narwhal 실측 2026-08-05).
-if is_valid "${AIRGAP_DIR}/charts/kagent-crds-0.9.12.tgz"; then
-  echo "  -> 이미 보유: kagent-crds-0.9.12.tgz"
-elif ! helm pull oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds \
-       --version 0.9.12 --destination "${AIRGAP_DIR}/charts"; then
-  FAILED+=("chart:kagent-crds-0.9.12")
-fi
-if is_valid "${AIRGAP_DIR}/charts/kagent-0.9.12.tgz"; then
-  echo "  -> 이미 보유: kagent-0.9.12.tgz"
-elif ! helm pull oci://ghcr.io/kagent-dev/kagent/helm/kagent \
-       --version 0.9.12 --destination "${AIRGAP_DIR}/charts"; then
-  FAILED+=("chart:kagent-0.9.12")
-fi
+# 최종 이름에는 다 받은 차트만 둔다: helm이 끊기면 별도 디렉터리에 남고, 다음 실행이 지운다.
+CHART_TMP="${AIRGAP_DIR}/charts/.pull.part"
+rm -rf "$CHART_TMP"
+pull_chart() {
+  local chart="$1" file="$1-0.9.12.tgz"
+  if is_valid "${AIRGAP_DIR}/charts/${file}"; then
+    echo "  -> 이미 보유: ${file}"
+    return 0
+  fi
+  if ! { mkdir -p "$CHART_TMP" \
+         && helm pull "oci://ghcr.io/kagent-dev/kagent/helm/${chart}" \
+              --version 0.9.12 --destination "$CHART_TMP" \
+         && mv "${CHART_TMP}/${file}" "${AIRGAP_DIR}/charts/${file}"; }; then
+    FAILED+=("chart:${chart}-0.9.12")
+  fi
+  rm -rf "$CHART_TMP"
+}
+pull_chart kagent-crds
+pull_chart kagent
 
 echo "[3/5] 컨테이너 이미지 수집 및 .tar.gz 압축..."
 # 매니페스트가 요구하는 이미지는 **매니페스트에서 직접 뽑는다**. 목록을 여기에 손으로
@@ -180,25 +205,30 @@ else
     targz_path="${AIRGAP_DIR}/images/${safe_name}.tar.gz"
     tar_path="${AIRGAP_DIR}/images/${safe_name}.tar"
 
-    # 이전 버전이 남긴 비압축 .tar가 있으면 .tar.gz로 전환한다.
-    if is_valid "$tar_path" && ! is_valid "$targz_path"; then
+    # 이전 버전이 남긴 비압축 .tar가 있으면 .tar.gz로 전환한다. .tar가 남아 있는 한 그것이
+    # 원본이다(옛 `gzip -f`가 끊기면 반쪽 .tar.gz가 함께 남는다).
+    if is_valid "$tar_path"; then
       echo "  -> .tar → .tar.gz 전환: $(basename "$tar_path")"
-      gzip -f "$tar_path" || FAILED+=("gzip:${safe_name}")
+      if gzip -c "$tar_path" > "${targz_path}.part" && mv "${targz_path}.part" "$targz_path"; then
+        rm -f "$tar_path"
+      else
+        rm -f "${targz_path}.part"
+        FAILED+=("gzip:${safe_name}")
+        continue
+      fi
     fi
 
+    # 5c022a1 회귀: 캐시 hit에서 재-pull하지 않으므로 새 digest를 관측할 수 없다. 기존 lock의
+    # 항목을 이어받고, 항목이 없는 archive는 믿지 않고 다시 받는다(provenance를 지어내지 않는다).
     if is_valid "$targz_path"; then
-      echo "  -> 이미 보유: ${safe_name}.tar.gz"
-      # 5c022a1 회귀: 캐시 hit에서 재-pull하지 않으므로 새 digest를 관측할 수 없다.
-      # 기존 lock의 항목을 반드시 이어받고, 없으면 provenance를 지어내지 않고 실패한다.
       if preserve_digest_lock_record "$DIGESTS_LOCK" "${safe_name}.tar.gz" "$DIGESTS_TMP" 2>/dev/null; then
-        :
-      else
-        echo "  !! ${img}: 캐시 archive에 대응하는 digests.lock 항목이 없습니다 — archive를 지운 뒤 재수집하세요." >&2
-        FAILED+=("digest-missing-for-cached:${img}")
+        echo "  -> 이미 보유: ${safe_name}.tar.gz"
+        continue
       fi
-      continue
+      echo "  -> digests.lock 항목이 없는 archive는 믿지 않고 다시 받습니다: ${safe_name}.tar.gz"
     fi
-    rm -f "$targz_path"
+    # 옛 파일은 새 것을 다 받기 전에는 지우지 않는다: 받지 못하면(오프라인, Colima 정지) 다시
+    # 구할 수 없다. 항목이 없으니 설치는 그것을 믿지 않는다.
 
     echo "  -> 수집: $img"
     if ! docker --context "$COLIMA_CONTEXT" pull "$img"; then
@@ -215,9 +245,13 @@ else
       FAILED+=("image-id-inspect:${img}")
       continue
     fi
-    if docker --context "$COLIMA_CONTEXT" save "$img" | gzip > "${targz_path}.part"; then
-      mv "${targz_path}.part" "$targz_path"
-      printf '%s %s %s\n' "$img" "$repo_digest" "$image_id" >> "$DIGESTS_TMP"
+    record="$img $repo_digest $image_id"
+    # 최종 이름을 주기 전에 옛 항목을 먼저 뺀다 — 새 archive가 옛 항목과 짝지어지면 안 된다.
+    if docker --context "$COLIMA_CONTEXT" save "$img" | gzip > "${targz_path}.part" \
+         && record_digest "${safe_name}.tar.gz" \
+         && mv "${targz_path}.part" "$targz_path" \
+         && record_digest "${safe_name}.tar.gz" "$record"; then
+      printf '%s\n' "$record" >> "$DIGESTS_TMP"
     else
       rm -f "${targz_path}.part"
       FAILED+=("save:${img}")
@@ -234,9 +268,8 @@ fi
 
 NEW_DIGESTS_LOCK_SHA=""
 [ -f "$DIGESTS_LOCK" ] && NEW_DIGESTS_LOCK_SHA="$(sha256_of "$DIGESTS_LOCK")"
-if [ "$NEW_DIGESTS_LOCK_SHA" != "$OLD_DIGESTS_LOCK_SHA" ] && [ -d "${AIRGAP_DIR}/sbom" ]; then
-  echo "  -> digests.lock이 바뀌어 오래된 sbom/ 증거를 제거합니다 — 현재 digest로 다시 생성합니다."
-  rm -rf "${AIRGAP_DIR}/sbom"
+if [ "$NEW_DIGESTS_LOCK_SHA" != "$OLD_DIGESTS_LOCK_SHA" ]; then
+  drop_stale_sbom
 fi
 
 echo "[4/5] K8s 매니페스트 렌더링..."
@@ -256,6 +289,8 @@ if ! { bash "${PROJECT_ROOT}/scripts/k8s/render.sh" --namespace default --keep-b
 fi
 
 echo "[5/5] 번들 무결성 목록 생성..."
+# 끊긴 SBOM 생성이 남긴 작업 디렉터리는 번들의 일부가 아니다.
+rm -rf "${AIRGAP_DIR}"/.sbom.*
 # Only publish a completed bundle after every locked image has a validated SBOM.
 if [ ${#FAILED[@]} -eq 0 ]; then
   if ! AIRGAP_DIR="$AIRGAP_DIR" bash "${SCRIPT_DIR}/generate_sbom.sh"; then

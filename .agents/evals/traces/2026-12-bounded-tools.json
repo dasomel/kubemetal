@@ -1,0 +1,231 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-bounded-tools",
+  "task": "Fix #412 part 2: limits and redaction for helm, colima and air-gap runs, failure texts that name their target, stale diagnostics, translated reasons, review leftovers",
+  "changeContext": {
+    "paths": [
+      ".agents/**",
+      "src-tauri/**",
+      ".agents/evals/traces/2026-12-bounded-tools.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "scripts/airgap/download_airgap_bundle.sh",
+      "scripts/airgap/lib.sh",
+      "scripts/airgap/test_digest_lock.sh",
+      "src-tauri/src/commands/colima.rs",
+      "src-tauri/src/commands/health.rs",
+      "src-tauri/src/commands/kagent.rs",
+      "src-tauri/src/commands/provision.rs",
+      "src-tauri/src/services/bounded.rs",
+      "src-tauri/src/services/bounded/tests.rs",
+      "src-tauri/src/services/health_classification.rs",
+      "src-tauri/src/services/lifecycle_guard.rs",
+      "src/App.tsx",
+      "src/components/airgap/AirgapManagerView.tsx",
+      "src/components/dashboard/ClusterControl.tsx",
+      "src/components/kagent/KagentOpsView.tsx",
+      "src/components/pipeline/PipelineView.tsx",
+      "src/hooks/useColima.ts",
+      "src/hooks/useKagentModel.ts",
+      "src/i18n/translations.ts",
+      "src/lib/forwardRefusal.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/action-errors.test.mjs",
+      "tests/frontend/cluster-read.test.mjs",
+      "tests/frontend/cluster-view.test.mjs",
+      "tests/frontend/kubectl-timeout.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "helm, colima and the air-gap scripts, their stderr, the texts of deploy, kagent install and agent switch, kagent diagnostics, two translations and the #418 review leftovers. Asking before quitting during a write and #419 are out. No cluster, colima profile, ~/.kubemetal or ~/.kube was touched."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Tests failed first.",
+      "evidence": [
+        "test:6 new Rust tests against the old calls: hangs, raw secrets, an English reason",
+        "test:9 new frontend tests failed before the change; the three leftover-condition tests and the MLflow one passed and were checked by mutation"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "investigation",
+      "summary": "helm 4.3.3 on SIGTERM during an upgrade, against a loopback stand-in API server with a scratch HOME and KUBECONFIG.",
+      "evidence": [
+        "runtime:the release record went pending-install then failed, and helm exited within 0.02 s"
+      ]
+    },
+    {
+      "id": "e4",
+      "type": "bug_fix",
+      "summary": "helm and the air-gap scripts run through services/bounded.rs with limits; colima start and stop are reported but not ended and keep the lifecycle guard; stderr is redacted; failure texts name context and namespace; late diagnostics are dropped."
+    },
+    {
+      "id": "e5",
+      "type": "regression_verification",
+      "summary": "Gates on the code commit; only docs, this trace, a test's stand-in loop and a type comment changed afterwards, and cargo and the frontend tests were run with those.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1112 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy -D warnings: exit 0",
+        "test:pnpm test:frontend 338 passed; tsc, design.md lint, pnpm build: exit 0",
+        "ci:check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test: exit 0"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "verification",
+      "summary": "Each mutation of a new condition made a test fail, after two that first survived got tests (a late failure of a left context, the switch-to-local-context button).",
+      "status": "passed",
+      "scope": "Stand-in processes and component renders; the running app, a real cluster and a real colima were not observed",
+      "evidence": [
+        "test:28 mutations each made a test fail"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "completion_claim",
+      "summary": "Holds in tests. Not verified: the running app, a real colima start past its wait, survival of colima after quitting the app, real air-gap durations against the limits, helm upgrade after a failed release.",
+      "evidence": [
+        "e3",
+        "e5",
+        "e6"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "task_outcome",
+      "summary": "#412 part 2 done except the items listed as out of scope.",
+      "state": "A"
+    },
+    {
+      "id": "e9",
+      "type": "scope_check",
+      "summary": "PR #420 review (1 HIGH, 3 MEDIUM, 7 LOW, one open question) and the app check of 9060a1a (D1 to D4). D1: two colima start ran after quit and reopen."
+    },
+    {
+      "id": "e10",
+      "type": "reproduction",
+      "summary": "Tests failed first on each.",
+      "evidence": [
+        "test:test_digest_lock.sh, a cut at the 4th pull: the next run failed with digest-missing-for-cached",
+        "test:4 guard tests against the memory-only guard allowed a second change",
+        "test:Rust and frontend tests for the late failure, busy code, redaction, context names, the changing state and the warning tone failed before the change"
+      ]
+    },
+    {
+      "id": "e11",
+      "type": "investigation",
+      "summary": "helm 4.3.3 against a loopback stand-in storing releases, scratch HOME and KUBECONFIG.",
+      "evidence": [
+        "runtime:a failed release is recovered by the same command; pending-install and pending-upgrade are refused until helm uninstall or helm rollback"
+      ]
+    },
+    {
+      "id": "e12",
+      "type": "bug_fix",
+      "summary": "Per-archive digest records and whole-file publication in the downloader; a lifecycle record that holds the guard across app restarts; late colima failure and running change in the status; translated busy and record codes; helm, airgap and colima settings bound to their commands; redaction of render.sh and helm output."
+    },
+    {
+      "id": "e13",
+      "type": "regression_verification",
+      "summary": "Gates on the final code; docs and this trace changed afterwards.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1126 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy -D warnings: exit 0",
+        "test:pnpm test:frontend 349 passed; tsc, design.md lint, pnpm build: exit 0",
+        "test:test_digest_lock.sh under bash 5.3 and /bin/bash 3.2, test_sbom.sh, test_bundle_manifests.py: passed"
+      ]
+    },
+    {
+      "id": "e14",
+      "type": "verification",
+      "summary": "Mutations of the new conditions, the reviewer's survivors among them, each made a test fail after gaps found this way were closed. A guard dropped before the spawn survived and is now ruled out by the type of the spawn callback.",
+      "status": "passed",
+      "scope": "Stand-in processes, shim tools and component renders; the running app, a real colima, a real cluster and a real bundle download were not observed in this round",
+      "evidence": [
+        "test:mutations of Rust, frontend and downloader conditions each failed a test"
+      ]
+    },
+    {
+      "id": "e15",
+      "type": "completion_claim",
+      "summary": "Holds in tests. Not verified: the running app after this round, two real app instances, uninstall and rollback with the kagent chart, helm 3.",
+      "evidence": [
+        "e11",
+        "e13",
+        "e14"
+      ]
+    },
+    {
+      "id": "e16",
+      "type": "task_outcome",
+      "summary": "Review and app-check items done; D2 done here rather than in #419.",
+      "state": "A"
+    },
+    {
+      "id": "e17",
+      "type": "scope_check",
+      "summary": "Re-review of a43575c: M1 to M4 and LOWs L7, L9 to L12. L5, L6 and L8 go to #419."
+    },
+    {
+      "id": "e18",
+      "type": "reproduction",
+      "summary": "Tests failed first.",
+      "evidence": [
+        "test:an offline downloader run without a lock deleted an archive it could not fetch again",
+        "test:Rust and frontend tests for complete helm commands, the overdue pid and the two new codes failed before the change"
+      ]
+    },
+    {
+      "id": "e19",
+      "type": "investigation",
+      "summary": "kagent-crds 0.9.12 from the local helm chart cache, read only.",
+      "evidence": [
+        "artifact:its CRDs are under templates/ with no helm.sh/resource-policy annotation"
+      ]
+    },
+    {
+      "id": "e20",
+      "type": "bug_fix",
+      "summary": "Archives are replaced only once the new one is saved; recovery commands carry namespace and context; a colima past its wait shows its pid and how to end it; wiring and record tests."
+    },
+    {
+      "id": "e21",
+      "type": "regression_verification",
+      "summary": "Gates on the final code; docs and this trace changed afterwards.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1131 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check, clippy -D warnings, pnpm test:frontend 352 passed, tsc, pnpm build, design.md lint: exit 0",
+        "test:test_digest_lock.sh 36 passes under bash 5.3 and /bin/bash 3.2, test_sbom.sh, test_bundle_manifests.py: passed"
+      ]
+    },
+    {
+      "id": "e22",
+      "type": "verification",
+      "summary": "Mutations of this round's conditions each made a test fail.",
+      "status": "passed",
+      "scope": "Stand-in processes, shim tools and component renders; the running app, a real colima, cluster and download were not observed by this session",
+      "evidence": [
+        "test:mutations of the Rust, frontend and downloader conditions each failed a test"
+      ]
+    },
+    {
+      "id": "e23",
+      "type": "task_outcome",
+      "summary": "Re-review items done.",
+      "state": "A"
+    }
+  ]
+}

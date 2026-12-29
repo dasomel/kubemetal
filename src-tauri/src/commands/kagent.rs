@@ -1,7 +1,10 @@
 //! kagent 진단/설치/에이전트 토글 IPC. `colima.rs`에서 이관됨(D33 작업) — colima 자체의
 //! 수명주기(start/stop/status)와는 무관하고, kagent 배포 대상은 활성 `DeployTarget`(D26)이다.
 
-use crate::services::bounded::{check_command, full_error, run_error, Kubectl, Op, WRITE_LIMIT};
+use crate::services::bounded::{
+    check_command, full_error, redacted, run_error, shell_command, with_recovery, Helm, Kubectl,
+    Op, HELM_LIMIT, WRITE_LIMIT,
+};
 use serde::Serialize;
 use std::time::Duration;
 use tauri::{Manager, State};
@@ -15,7 +18,7 @@ use crate::services::deploy_operation::{
 };
 use crate::services::kagent_agents::{agent_manifest, TOGGLEABLE_AGENTS};
 use crate::services::process::colima_context;
-use crate::services::process::{external_command, resolve_bundled_resource};
+use crate::services::process::resolve_bundled_resource;
 
 /// kagent Helm 릴리스 버전의 단일 출처(D33). `Makefile`의 `kagent-up`도 같은 파일을
 /// `$(shell cat ...)`으로 읽는다 — 여기와 Makefile에 버전 리터럴을 각각 박아두면
@@ -474,7 +477,7 @@ async fn toggle_agent(
         // kubectl이 돌려준 문장만 전달한다. 파드 기동 여부는 여기서 알 수 없으므로
         // "1/1 Running" 같은 상태를 주장하지 않는다 — 진단 재조회가 실제 상태를 채운다.
         Ok(format!(
-            "Agent CRD [{agent_name}] applied: {}. Check pod startup status via diagnostics re-query.",
+            "Agent CRD [{agent_name}] applied to {target}: {}. Check pod startup status via diagnostics re-query.",
             String::from_utf8_lossy(&output.stdout).trim()
         ))
     } else {
@@ -508,8 +511,8 @@ async fn toggle_agent(
 
         let said = String::from_utf8_lossy(&output.stdout);
         Ok(match said.trim() {
-            "" => format!("Agent CRD [{agent_name}] is not there: nothing to delete."),
-            said => format!("Agent CRD [{agent_name}] deleted: {said}"),
+            "" => format!("Agent CRD [{agent_name}] is not in {target}: nothing to delete."),
+            said => format!("Agent CRD [{agent_name}] deleted from {target}: {said}"),
         })
     }
 }
@@ -521,34 +524,66 @@ const KAGENT_CHART_BASE: &str = "oci://ghcr.io/kagent-dev/kagent/helm";
 /// 조립이 같으므로 한 곳에서만 만든다. `install`은 신규 설치(`--install`)와 기존 릴리스
 /// 갱신(모델 연계)을 가른다.
 async fn helm_upgrade_kagent(
+    helm: &Helm,
     context: &str,
     chart: &str,
     values_path: Option<&std::path::Path>,
     install: bool,
 ) -> Result<String, String> {
     let chart_ref = format!("{KAGENT_CHART_BASE}/{chart}");
-
-    let mut cmd = external_command("helm")?;
-    cmd.arg("upgrade");
+    let mut args: Vec<std::ffi::OsString> = vec!["upgrade".into()];
     if install {
-        cmd.arg("--install");
+        args.push("--install".into());
     }
-    cmd.args([chart, &chart_ref])
-        .args(["--version", kagent_version(), "-n", KAGENT_NAMESPACE]);
+    args.extend(
+        [
+            chart,
+            &chart_ref,
+            "--version",
+            kagent_version(),
+            "-n",
+            KAGENT_NAMESPACE,
+        ]
+        .map(Into::into),
+    );
     if let Some(path) = values_path {
-        cmd.arg("-f").arg(path);
+        args.extend(["-f".into(), path.into()]);
     }
-    cmd.args(["--kube-context", context, "--reuse-values"]);
+    args.extend(["--kube-context", context, "--reuse-values"].map(Into::into));
+    helm_output(helm, args, context, chart, HELM_LIMIT).await
+}
 
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| format!("helm upgrade {chart} execution failed: {e}"))?;
+/// Runs a `helm upgrade` of `chart` and returns what it printed.
+async fn helm_output(
+    helm: &Helm,
+    args: Vec<std::ffi::OsString>,
+    context: &str,
+    chart: &str,
+    limit: Duration,
+) -> Result<String, String> {
+    let output = helm.run(args, limit).await.map_err(|e| {
+        let status = [
+            "status",
+            chart,
+            "-n",
+            KAGENT_NAMESPACE,
+            "--kube-context",
+            context,
+        ];
+        let error = run_error(
+            e,
+            &format!("helm upgrade {chart} execution failed"),
+            Op::Helm,
+            &format!("{context}/{KAGENT_NAMESPACE}"),
+            &shell_command("helm", &status),
+        );
+        with_recovery(error, chart, KAGENT_NAMESPACE, context)
+    })?;
 
     if !output.status.success() {
         return Err(format!(
             "helm upgrade {chart} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            full_error(&String::from_utf8_lossy(&output.stderr))
         ));
     }
 
@@ -602,9 +637,11 @@ pub async fn install_kagent(
     // 같은 kagent.dev 리소스가 들어 있어, CRD가 없는 클러스터에서는 helm이 "no matches for
     // kind ... ensure CRDs are installed first"로 렌더 단계에서 실패한다. colima는 2026-07-23
     // 수동 설치분 CRD가 남아 있어 이 누락이 가려져 있었다(narwhal 실측으로 드러남).
-    helm_upgrade_kagent(&target_ctx, "kagent-crds", None, true).await?;
+    let helm = Helm::find()?;
+    helm_upgrade_kagent(&helm, &target_ctx, "kagent-crds", None, true).await?;
 
-    let stdout = helm_upgrade_kagent(&target_ctx, "kagent", Some(&values_path), true).await?;
+    let stdout =
+        helm_upgrade_kagent(&helm, &target_ctx, "kagent", Some(&values_path), true).await?;
 
     // helm이 실제로 출력한 내용만 인용한다 — 파드가 떴는지는 여기서 알 수 없으므로
     // "설치 완료"를 단정하지 않는다(D22). 실제 상태는 get_kagent_diagnostics 재조회로 확인.
@@ -863,7 +900,9 @@ pub async fn configure_kagent_model(
     std::fs::write(&values_path, &values)
         .map_err(|e| format!("Failed to write kagent model values temp file: {e}"))?;
 
-    let result = helm_upgrade_kagent(&target.context, "kagent", Some(&values_path), false).await;
+    let helm = Helm::find()?;
+    let result =
+        helm_upgrade_kagent(&helm, &target.context, "kagent", Some(&values_path), false).await;
     let _ = std::fs::remove_file(&values_path);
     let stdout = result?;
 
@@ -900,6 +939,7 @@ fn summarize_helm_output(stdout: &str) -> String {
         if trimmed.is_empty() {
             return "(helm printed no output)".to_string();
         }
+        let trimmed = redacted(trimmed);
         let excerpt: String = trimmed.chars().take(EXCERPT_CHARS).collect();
         return if trimmed.chars().count() > EXCERPT_CHARS {
             format!("{excerpt}…")
@@ -907,7 +947,7 @@ fn summarize_helm_output(stdout: &str) -> String {
             excerpt
         };
     }
-    parts.join(" · ")
+    redacted(&parts.join(" · "))
 }
 
 #[cfg(test)]
@@ -1332,6 +1372,90 @@ mod bounded_tests {
                 .await
                 .unwrap_err();
             assert_eq!(why, format!("Agent CRD [{agent}] {word} failed: {DENIED}"));
+        }
+    }
+
+    /// #412: a `helm upgrade` past its limit is ended, says how far it got, and what a failed
+    /// one says is redacted.
+    #[tokio::test]
+    async fn a_helm_upgrade_ends_and_is_redacted() {
+        use crate::services::bounded::tests::{cut_body, fails_saying, StandIn, HANG};
+        let helm = |stand: &StandIn| Helm::at(stand.0.join("kubectl"));
+        let stand = StandIn::new(&format!("echo 'Release kagent'\n{HANG}"));
+        let error = stand
+            .cut(|limit| {
+                let stand = &stand;
+                async move { helm_output(&helm(stand), vec![], "prod eu", "kagent", limit).await }
+            })
+            .await
+            .unwrap_err();
+        let body = cut_body(&error);
+        assert_eq!(body["op"], "helm");
+        assert_eq!(body["target"], "prod eu/kagent");
+        assert_eq!(
+            body["check"],
+            "helm status kagent -n kagent --kube-context 'prod eu'"
+        );
+        for verb in ["uninstall", "rollback"] {
+            assert_eq!(
+                body[verb],
+                format!("helm {verb} kagent -n kagent --kube-context 'prod eu'")
+            );
+        }
+        assert_eq!(body["reported"], "Release kagent");
+
+        let stand = StandIn::new(&fails_saying("Error: first\ntoken=Zq1Zq2"));
+        let error = helm_upgrade_kagent(&helm(&stand), "c", "kagent", None, true)
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("helm upgrade kagent failed: Error: first\n"),
+            "{error}"
+        );
+        assert!(!error.contains("Zq1"), "{error}");
+    }
+
+    /// helm waits up to its own `--timeout`, 5 min by default, for hooks before the objects and
+    /// again after them: a run that is still inside those two waits must not be cut.
+    #[tokio::test]
+    async fn a_helm_upgrade_is_given_more_than_two_of_its_own_waits() {
+        use crate::services::bounded::tests::{cut_body, StandIn};
+        let stand = StandIn::new("exec sleep 300");
+        tokio::time::pause();
+        let helm = Helm::at(stand.0.join("kubectl"));
+        let error = helm_upgrade_kagent(&helm, "c", "kagent", None, true)
+            .await
+            .unwrap_err();
+        let body = cut_body(&error);
+        assert_eq!(body["op"], "helm");
+        assert!(body["seconds"].as_u64().unwrap() > 2 * 300, "{body}");
+    }
+
+    /// #412: helm prints the chart's own text, which is external like its stderr.
+    #[test]
+    fn what_is_quoted_of_helm_is_redacted() {
+        for out in ["Release \"kagent\" token=Zq1Zq2", "unexpected token=Zq1Zq2"] {
+            let said = summarize_helm_output(out);
+            assert!(!said.contains("Zq1"), "{said}");
+        }
+    }
+
+    /// #412: by the time it is read another context may be selected.
+    #[tokio::test]
+    async fn a_switched_agent_names_the_context_it_was_switched_in() {
+        use crate::services::bounded::tests::StandIn;
+        let stand = StandIn::new("echo 'agent.kagent.dev/x changed'");
+        for enable in [true, false] {
+            let said = toggle_agent(
+                &stand.kubectl(),
+                crate::test_wait::HANG_LIMIT,
+                "prod",
+                TOGGLEABLE_AGENTS[0],
+                enable,
+            )
+            .await
+            .unwrap();
+            assert!(said.contains("prod/kagent"), "{said}");
         }
     }
 }

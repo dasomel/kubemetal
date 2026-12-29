@@ -68,8 +68,15 @@ export interface ClusterStatus {
   stack_provisioned: boolean;
   /** D63: 스택 조회 실패 — 값이 있으면 위 스택 필드는 관측값이 아니다. */
   stack_probe_error: string | null;
-  /** D63: `colima status` 조회 실패 — 값이 있으면 `is_running`을 포함한 위 필드는 관측값이 아니다. */
+  /** D63: `colima status` 조회 실패 — 값이 있으면 `is_running`을 포함한 위 필드는 관측값이 아니다.
+   * 응답이 없었으면(#412) `kubectl_timeout:` 코드라 `errorText`로 번역한다. */
   status_probe_error: string | null;
+  /** #412: 기다리기를 그만둔 뒤 실패한 `colima start`/`stop`. 다음 start/stop이 지운다. */
+  vm_change_error: string | null;
+  /** #412: 아직 실행 중인 `colima` 변경(`start_cluster`/`stop_cluster`). 이전 앱 실행 것도 포함한다. */
+  vm_change_running: string | null;
+  /** #412: 기다리는 시간이 지난 그 명령의 pid. 앱은 끝내지 않는다. */
+  vm_change_overdue_pid: number | null;
 }
 
 export interface KagentDiagnosticReport {

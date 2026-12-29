@@ -13,7 +13,7 @@ assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
 const data = (source) =>
   ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const i18n = `export const useTranslation = () => ({ t: (key, params = {}) =>
-  Object.entries(params).reduce((s, [k, v]) => s.replace('{' + k + '}', v),
+  Object.entries(params).reduce((s, [k, v]) => s.replaceAll('{' + k + '}', v),
     globalThis.words[globalThis.language][key] ?? key) });`;
 
 // Views rendered with stand-in hooks (a static render runs no effects).
@@ -27,7 +27,7 @@ const stubs = {
     export const useExternalFullStack = () => globalThis.fullStack === true;
     export const onDeployTargetSaved = () => () => {};`,
   useForwards: `export const useForwards = () => ({ forwards: globalThis.forwards ?? [],
-    loaded: true, failed: globalThis.forwardsFailed === true, refresh() {} });
+    loaded: globalThis.forwardsLoaded !== false, failed: globalThis.forwardsFailed === true, refresh() {} });
     export const forwardsChanged = () => {};`,
   useServiceAccess: `export const useServiceAccess = () => ({ services: [], loaded: false,
     error: null, refresh: async () => {} });`,
@@ -193,7 +193,9 @@ test('a Prefect server that was read as ready is never Not Ready for want of a f
       Object.assign(globalThis, { cluster: states.unread, language, ...extra,
         prefect: { status: { server_ready: ready, recent_runs: [] } } });
       const html = renderToStaticMarkup(React.createElement(views.panel));
-      for (const key of ['prefect', 'forwards', 'forwardsFailed']) delete globalThis[key];
+      for (const key of ['prefect', 'forwards', 'forwardsFailed', 'forwardsLoaded']) {
+        delete globalThis[key];
+      }
       return html.split(w('provision.prefectOrchestration'))[1].split(w('provision.deployBtn'))[0];
     };
     const bare = card(true);
@@ -203,10 +205,97 @@ test('a Prefect server that was read as ready is never Not Ready for want of a f
     const unknown = card(true, { forwardsFailed: true });
     assert.ok(unknown.includes(`<span>${w('provision.prefectReady')}</span>`), language);
     assert.ok(!unknown.includes('bg-success'));
+    // Nor before the list was read at all.
+    const unloaded = card(true, { forwardsLoaded: false });
+    assert.ok(unloaded.includes(`<span>${w('provision.prefectReady')}</span>`), language);
+    assert.ok(!unloaded.includes('bg-success'));
+    // A forward to another target says so, and is no green light.
+    const elsewhere = card(true, { forwards: [{ ...forward[0], state: 'other_target' }] });
+    assert.ok(elsewhere.includes(w('forward.otherTarget')) && elsewhere.includes('bg-warning'));
+    assert.ok(!elsewhere.includes('bg-success'), language);
     const forwarded = card(true, { forwards: forward });
     assert.ok(forwarded.includes(`<span>${w('provision.prefectReady')}</span>`));
     assert.ok(forwarded.includes('bg-success'));
     // Read as not ready: that is what was read.
     assert.ok(card(false).includes(`<span>${w('provision.prefectNotReady')}</span>`), language);
+  }
+});
+
+// #412: why `colima status` did not answer, in the user's language, wherever "unknown" is.
+test('a colima status without an answer is said in both languages', () => {
+  const code = `kubectl_timeout:${JSON.stringify({ op: 'colima_status', target: 'colima/km',
+    seconds: 20, check: 'colima status --profile km', reported: '' })}`;
+  states.silent = { status: { ...down, status_probe_error: code }, failed: false };
+  for (const language of ['ko', 'en']) {
+    const sentence = translations[language]['kubectl.timeout.colima_status']
+      .replace('{target}', 'colima/km').replace('{seconds}', 20)
+      .replace('{check}', 'colima status --profile km');
+    for (const view of ['app', 'pipeline']) {
+      const html = render(view, 'silent', language);
+      assert.ok(html.includes(sentence.replaceAll("'", '&#x27;')), `${language} ${view}: ${html}`);
+      assert.ok(!html.includes('kubectl_timeout'), view);
+    }
+  }
+  assert.ok(render('pipeline', 'failedRead', 'en').includes('invoke failed'));
+});
+
+// #412: one line says that neither MLflow nor its storage was read.
+test('the MLflow card says unknown once', () => {
+  for (const language of ['ko', 'en']) {
+    const w = (key) => translations[language][key];
+    const card = render('panel', 'unread', language)
+      .split(w('provision.mlflowTracking'))[1].split(w('provision.seaweedfsStorage'))[0];
+    assert.equal(card.split(w('provision.stackUnknown')).length - 1, 1, card);
+  }
+});
+
+// #412: the screen had said "still running"; what became of it follows with the status.
+test('a start that failed after the wait is shown on the dashboard', () => {
+  states.late = { status: { ...down, vm_change_error: 'colima start: no space left' }, failed: false };
+  for (const language of ['ko', 'en']) {
+    const html = render('app', 'late', language);
+    assert.ok(html.includes('colima start: no space left'), language);
+    const said = translations[language]['cluster.lateFailure'].split('{error}')[0];
+    assert.ok(said.length > 0 && html.includes(said.replaceAll("'", '&#x27;')), html);
+    assert.ok(!render('app', 'stopped', language).includes('cluster.lateFailure'));
+  }
+});
+
+// #412 D2 (seen in the app): the card said "stopped" and offered Start while a start ran.
+test('a start or stop that still runs is shown as such and offers no other', () => {
+  for (const [op, status] of [['start_cluster', down], ['stop_cluster', up]]) {
+    states.changing = { status: { ...status, vm_change_running: op }, failed: false };
+    for (const language of ['ko', 'en']) {
+      const w = (key) => translations[language][key];
+      for (const props of [undefined, { compact: true }]) {
+        const html = render('control', 'changing', language, props);
+        assert.ok(html.includes(w(`cluster.changing.${op}`)), `${language} ${op}: ${html}`);
+        assert.ok(!html.includes(`<span>${w('cluster.stopped')}</span>`));
+        // The compact card of a stopped VM has no button.
+        const buttons = html.match(/<button[^>]*>/g) ?? [];
+        assert.ok(buttons.every((button) => button.includes('disabled=""')), html);
+      }
+    }
+  }
+});
+
+// #412 M3: a colima that never ends would leave both buttons disabled with no way out shown.
+test('a change past its wait shows the pid and how to end it', () => {
+  for (const [op, status] of [['start_cluster', down], ['stop_cluster', up], ['other', down]]) {
+    for (const language of ['ko', 'en']) {
+      for (const props of [undefined, { compact: true }]) {
+        states.overdue = { status: { ...status, vm_change_running: op,
+          vm_change_overdue_pid: 4321 }, failed: false };
+        const html = render('control', 'overdue', language, props);
+        assert.ok(html.includes('ps -p 4321'), `${language} ${op}`);
+        // colima leads its own group: ending only its pid would leave what it started, and the
+        // guard would allow a second start beside that.
+        assert.ok(html.includes('kill -- -4321') && html.includes('pgrep -g 4321'), html);
+        assert.ok(html.includes(language === 'ko' ? '반쯤' : 'half'), html);
+        assert.ok(!html.includes('cluster.changing'), html);
+        states.overdue.status.vm_change_overdue_pid = null;
+        assert.ok(!render('control', 'overdue', language, props).includes('kill '));
+      }
+    }
   }
 });

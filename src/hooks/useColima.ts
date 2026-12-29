@@ -6,7 +6,7 @@ import { useTranslation } from '../i18n/i18nContext';
 import { sharedRead } from '../lib/sharedRead';
 import { onDeployTargetSaved } from './useDeployTarget';
 import { forwardsChanged } from './useForwards';
-import { errorText, isKubectlTimeout } from '../lib/forwardRefusal';
+import { errorText, isColimaBusy, isKubectlTimeout } from '../lib/forwardRefusal';
 
 // #412: one read and one poll for every view. A failed read keeps nothing.
 const shared = sharedRead<ClusterStatus | null>(
@@ -24,6 +24,14 @@ export function useColima(report?: (error: string | null) => void) {
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const refresh = useCallback(() => shared.refresh(), []);
 
+  // #412: a start or stop without an answer is still running, which is no failure.
+  const reportVmChange = useCallback((err: unknown, failedKey: string) => {
+    const running = isKubectlTimeout(err) || isColimaBusy(err);
+    const text = errorText(err, t);
+    return message(running ? text : t(failedKey, { error: text }),
+      { title: 'KubeMetal', kind: running ? 'warning' : 'error' });
+  }, [t]);
+
   const startCluster = useCallback(async (cpu: number, memory: number) => {
     setLoading(true);
     setActionMessage(t('cluster.toast.starting'));
@@ -31,12 +39,12 @@ export function useColima(report?: (error: string | null) => void) {
       const res = await invoke<string>('start_cluster', { cpu, memory }).finally(clusterChanged);
       await message(res || t('cluster.toast.started'), { title: 'KubeMetal', kind: 'info' });
     } catch (err) {
-      await message(t('cluster.toast.startFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+      await reportVmChange(err, 'cluster.toast.startFailed');
     } finally {
       setLoading(false);
       setActionMessage(null);
     }
-  }, [t]);
+  }, [reportVmChange, t]);
 
   const stopCluster = useCallback(async () => {
     setLoading(true);
@@ -45,12 +53,12 @@ export function useColima(report?: (error: string | null) => void) {
       const res = await invoke<string>('stop_cluster').finally(clusterChanged);
       await message(res || t('cluster.toast.stopped'), { title: 'KubeMetal', kind: 'info' });
     } catch (err) {
-      await message(t('cluster.toast.stopFailed', { error: String(err) }), { title: 'KubeMetal', kind: 'error' });
+      await reportVmChange(err, 'cluster.toast.stopFailed');
     } finally {
       setLoading(false);
       setActionMessage(null);
     }
-  }, [t]);
+  }, [reportVmChange, t]);
 
   const provisionStack = useCallback(async (confirmed: OperationSummary) => {
     setLoading(true);
@@ -70,7 +78,10 @@ export function useColima(report?: (error: string | null) => void) {
     } catch (err) {
       // #403: a cut apply is neither success nor failure.
       const cut = isKubectlTimeout(err);
-      const text = cut ? errorText(err, t) : t('cluster.toast.provisionFailed', { error: errorText(err, t) });
+      // #412: by now another target may be selected, so the one this ran against is named.
+      const { context, namespace } = confirmed;
+      const text = cut ? errorText(err, t)
+        : t('cluster.toast.provisionFailed', { context, namespace, error: errorText(err, t) });
       // The dialog is cut to a few lines; the panel keeps all of it.
       report?.(text);
       await message(text, { title: 'KubeMetal', kind: cut ? 'warning' : 'error' });

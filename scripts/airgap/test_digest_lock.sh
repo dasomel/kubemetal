@@ -459,3 +459,256 @@ if ! grep -q './sbom/manifest.json' "${STALE_DIR}/manifest.sha256"; then
   exit 1
 fi
 echo 'PASS re-collecting with changed digests regenerates and hashes required SBOM evidence'
+
+# #412: a run can be cut anywhere (the app's limit, or quitting it). What was finished is
+# kept, the rest is fetched again, and the next run completes. The shims cut the whole
+# process group, as the app does, so each cut run gets a group of its own.
+export TEST_REAL_GZIP="$(command -v gzip)"
+cat > "${SHIM_DIR}/cut" <<'EOF2'
+#!/usr/bin/env bash
+# `cut <point> <n>`: at the n-th time the run asked for reaches <point>, end its group.
+[ "${TEST_CUT:-}" = "$1" ] || exit 0
+printf 'x\n' >> "$TEST_CUT_COUNT"
+[ "$(wc -l < "$TEST_CUT_COUNT")" -eq "$2" ] || exit 0
+kill -TERM 0
+sleep 5
+EOF2
+mv "${SHIM_DIR}/docker" "${SHIM_DIR}/docker.real"
+cat > "${SHIM_DIR}/docker" <<'EOF2'
+#!/usr/bin/env bash
+case "$3" in
+  pull) [ -z "${TEST_OFFLINE:-}" ] || exit 1; cut pull 4 ;;
+  save)
+    if [ "${TEST_CUT:-}" = save ]; then printf 'half an archive'; cut save 1; fi ;;
+esac
+exec "$(dirname "$0")/docker.real" "$@"
+EOF2
+mv "${SHIM_DIR}/mv" "${SHIM_DIR}/mv.real"
+cat > "${SHIM_DIR}/mv" <<'EOF2'
+#!/usr/bin/env bash
+case "${2:-}" in
+  */digests.lock) cut lock 3 ;;
+  *.tar.gz)
+    case "${TEST_CUT:-}" in
+      record) "$TEST_REAL_MV" "$@"; cut record 2; exit 0 ;;
+      record1) "$TEST_REAL_MV" "$@"; cut record1 1; exit 0 ;;
+    esac ;;
+esac
+exec "$(dirname "$0")/mv.real" "$@"
+EOF2
+cat > "${SHIM_DIR}/helm" <<'EOF2'
+#!/usr/bin/env bash
+[ "$1" = pull ] || { printf 'helm %s\n' "$*" >> "$TEST_PROVISION_LOG"; exit 0; }
+chart="${2##*/}-${4}.tgz"
+destination="$6"
+if [ "${TEST_CUT:-}" = chart ]; then head -c 1500 "$TEST_ASSET_PAYLOAD" > "$destination/$chart"; cut chart 1; fi
+cp "$TEST_ASSET_PAYLOAD" "$destination/$chart"
+EOF2
+mv "${SHIM_DIR}/curl" "${SHIM_DIR}/curl.real"
+cat > "${SHIM_DIR}/curl" <<'EOF2'
+#!/usr/bin/env bash
+if [ "${TEST_CUT:-}" = binary ] && [ "${3:-}" = -o ]; then printf 'half a binary' > "$4"; cut binary 1; fi
+exec "$(dirname "$0")/curl.real" "$@"
+EOF2
+mv "${SHIM_DIR}/kubectl" "${SHIM_DIR}/kubectl.real"
+cat > "${SHIM_DIR}/kubectl" <<'EOF2'
+#!/usr/bin/env bash
+if [ "$1" = kustomize ] && [ "${TEST_CUT:-}" = render ]; then printf 'kind: Half'; cut render 1; fi
+exec "$(dirname "$0")/kubectl.real" "$@"
+EOF2
+cat > "${SHIM_DIR}/gzip" <<'EOF2'
+#!/usr/bin/env bash
+if [ "${TEST_CUT:-}" = convert ] && [ "${1:-}" != -dc ] && [ "$#" -gt 0 ]; then
+  # What a killed conversion can leave: half of the output.
+  if [ "$1" = -c ]; then printf 'half of it'; else head -c 1500 "$TEST_ASSET_PAYLOAD" > "${2}.gz"; fi
+  cut convert 1
+fi
+exec "$TEST_REAL_GZIP" "$@"
+EOF2
+chmod +x "${SHIM_DIR}/cut" "${SHIM_DIR}/docker" "${SHIM_DIR}/mv" "${SHIM_DIR}/helm" \
+  "${SHIM_DIR}/curl" "${SHIM_DIR}/kubectl" "${SHIM_DIR}/gzip"
+export TEST_CUT_COUNT="${TEST_DIR}/cut-count"
+export TEST_PREEXISTING_ID="$TEST_SOURCE_IMAGE_ID"
+image_count="$(grep -c . "${BUNDLE}/digests.lock")"
+
+run_download() { # $1 = bundle, $2 = output file
+  AIRGAP_DIR="$1" bash "${SCRIPT_DIR}/download_airgap_bundle.sh" > "$2" 2>&1
+}
+cut_download() { # $1 = cut point, $2 = bundle
+  : > "$TEST_CUT_COUNT"
+  # `set -m`: the run is a job, and so a process group, of its own.
+  if (set -m; TEST_CUT="$1" run_download "$2" "${TEST_DIR}/cut-$1.out" & wait "$!"); then
+    echo "FAIL the $1 cut did not end the run" >&2
+    cat "${TEST_DIR}/cut-$1.out" >&2
+    exit 1
+  fi
+}
+# Whatever has its final name is whole, even right after a cut: nothing later doubts a file
+# that looks complete.
+assert_whole() { # $1 = label, $2 = bundle
+  local file
+  for file in "$2"/charts/*.tgz "$2"/binaries/*; do
+    [ ! -e "$file" ] || [[ "$file" == *.part ]] || cmp -s "$payload" "$file" || { echo "FAIL half a $(basename "$file") after $1" >&2; exit 1; }
+  done
+  for file in "$2"/images/*.tar.gz; do
+    [ ! -e "$file" ] || "$TEST_REAL_GZIP" -t "$file" 2>/dev/null \
+      || { echo "FAIL half an archive $(basename "$file") after $1" >&2; exit 1; }
+  done
+}
+assert_complete() { # $1 = label, $2 = bundle
+  if ! run_download "$2" "${TEST_DIR}/rerun.out"; then
+    cat "${TEST_DIR}/rerun.out" >&2
+    echo "FAIL the run after a cut $1 does not complete" >&2
+    exit 1
+  fi
+  (cd "$2" && shasum -a 256 -c manifest.sha256) > /dev/null
+  AIRGAP_DIR="$2" bash "${SCRIPT_DIR}/verify_sbom.sh" > /dev/null
+  [ "$(grep -c . "$2/digests.lock")" -eq "$image_count" ]
+  for archive in "$2"/images/*.tar.gz; do "$TEST_REAL_GZIP" -t "$archive"; done
+  if [ -n "$(find "$2" -name '*.part*' -o -name '.sbom.*')" ]; then
+    echo "FAIL a partial file is left after $1" >&2
+    exit 1
+  fi
+}
+
+mv "${SHIM_DIR}/syft" "${SHIM_DIR}/syft.real"
+cat > "${SHIM_DIR}/syft" <<'EOF2'
+#!/usr/bin/env bash
+cut sbom 2
+exec "$(dirname "$0")/syft.real" "$@"
+EOF2
+chmod +x "${SHIM_DIR}/syft"
+
+for point in binary chart pull save record lock render sbom; do
+  fresh="${TEST_DIR}/cut-$point"
+  mkdir -p "$fresh"
+  rm -f "$TEST_DOCKER_STATE" "$TEST_DOCKER_LOG"
+  cut_download "$point" "$fresh"
+  assert_whole "a cut during $point" "$fresh"
+  rm -f "$TEST_DOCKER_LOG"
+  assert_complete "$point" "$fresh"
+  if [ "$point" = pull ]; then
+    # The three images finished before the cut are not fetched again.
+    [ "$(grep -c docker-pull "$TEST_DOCKER_LOG")" -eq "$((image_count - 3))" ]
+  fi
+  echo "PASS a run cut during $point is completed by the next one"
+done
+
+# SIGKILL, as at the end of a quit, leaves the SBOM work directory: it is no part of a bundle.
+mkdir -p "${TEST_DIR}/cut-sbom/.sbom.left"
+echo stray > "${TEST_DIR}/cut-sbom/.sbom.left/source.tar"
+assert_complete 'a killed SBOM run' "${TEST_DIR}/cut-sbom"
+echo 'PASS a left SBOM work directory is removed'
+
+# An older run left an uncompressed archive; its conversion is cut.
+fresh="${TEST_DIR}/cut-pull"
+converted="${fresh}/images/$(image_archive_name "$first_image").tar"
+"$TEST_REAL_GZIP" -dc "${converted}.gz" > "$converted"
+rm "${converted}.gz"
+cut_download convert "$fresh"
+assert_whole 'a cut conversion' "$fresh"
+assert_complete 'convert' "$fresh"
+echo 'PASS a run cut during the .tar conversion is completed by the next one'
+
+# What an older downloader's `gzip -f` could leave when it was killed: the whole .tar beside
+# half a .tar.gz.
+"$TEST_REAL_GZIP" -dc "${converted}.gz" > "$converted"
+head -c 1500 "${converted}.gz" > "${converted}.gz.half"
+"$TEST_REAL_MV" "${converted}.gz.half" "${converted}.gz"
+assert_complete 'an old half conversion' "$fresh"
+echo 'PASS half a .tar.gz beside its .tar is converted again'
+
+# The record of the archive that was there must not be left for the new one: the image may
+# have changed meanwhile.
+rm "${converted}.gz"
+: > "$TEST_CUT_COUNT"
+if (set -m; TEST_CUT=record1 TEST_PREEXISTING_ID="$TEST_CHANGED_IMAGE_ID" \
+      run_download "$fresh" "${TEST_DIR}/cut-record1.out" & wait "$!"); then
+  echo 'FAIL the cut after the replaced archive did not end the run' >&2
+  exit 1
+fi
+if grep -q "^${first_image} " "${fresh}/digests.lock"; then
+  echo 'FAIL the new archive is left beside the old record' >&2
+  exit 1
+fi
+TEST_PREEXISTING_ID="$TEST_CHANGED_IMAGE_ID" assert_complete 'a replaced archive' "$fresh"
+grep -qx "${first_image} [^ ]* ${TEST_CHANGED_IMAGE_ID}" "${fresh}/digests.lock"
+echo 'PASS a replaced archive is never left with the old record'
+
+# An archive without a record is never trusted: it is fetched again.
+garbage="${fresh}/images/$(image_archive_name "$first_image").tar.gz"
+cp "$payload" "$garbage"
+grep -v "^${first_image} " "${fresh}/digests.lock" > "${TEST_DIR}/lock.without"
+cp "${TEST_DIR}/lock.without" "${fresh}/digests.lock"
+rm -f "$TEST_DOCKER_LOG"
+assert_complete 'unrecorded archive' "$fresh"
+[ "$(grep -c docker-pull "$TEST_DOCKER_LOG")" -eq 1 ]
+if cmp -s "$payload" "$garbage"; then
+  echo 'FAIL the unrecorded archive was kept' >&2
+  exit 1
+fi
+echo 'PASS an archive without a record is fetched again'
+
+# #412 M1: without a registry (offline, or Colima stopped) an archive that cannot be fetched
+# again is not deleted: no lock, a broken line in it, or a leftover .tar, it stays.
+keeps_archives() { # $1 = label, $2 = bundle
+  local saved="${TEST_DIR}/saved-archives" file
+  rm -rf "$saved"
+  mkdir -p "$saved"
+  for file in "$2"/images/*.tar*; do
+    case "$file" in
+      *.tar.gz) "$TEST_REAL_GZIP" -dc "$file" > "$saved/$(basename "$file" .gz)" ;;
+      *) cp "$file" "$saved/" ;;
+    esac
+  done
+  if TEST_OFFLINE=1 run_download "$2" "${TEST_DIR}/offline.out"; then
+    [ -z "${3:-}" ] && { echo "FAIL an offline run with $1 reports success" >&2; exit 1; }
+  fi
+  for file in "$saved"/*.tar; do
+    "$TEST_REAL_GZIP" -dc "$2/images/$(basename "$file").gz" 2>/dev/null | cmp -s - "$file" \
+      || { echo "FAIL an offline run with $1 lost $(basename "$file")" >&2; exit 1; }
+  done
+}
+rm "${fresh}/digests.lock"
+keeps_archives 'no lock' "$fresh"
+grep -q 'pull:' "${TEST_DIR}/offline.out"
+assert_complete 'no lock, back online' "$fresh"
+echo 'PASS an offline run without a lock keeps every archive'
+
+printf 'malformed lock\n' >> "${fresh}/digests.lock"
+keeps_archives 'a malformed line' "$fresh"
+assert_complete 'a malformed line, back online' "$fresh"
+echo 'PASS an offline run with a malformed lock line keeps every archive'
+
+left="${fresh}/images/$(image_archive_name "$first_image").tar"
+"$TEST_REAL_GZIP" -dc "${left}.gz" > "$left"
+rm "${left}.gz" "${fresh}/digests.lock"
+keeps_archives 'a leftover .tar' "$fresh"
+assert_complete 'a leftover .tar, back online' "$fresh"
+echo 'PASS an offline run with a leftover .tar keeps every archive'
+
+# The lock is left without what the broken line said, so that it does not stay broken.
+printf 'malformed lock\n' >> "${fresh}/digests.lock"
+(. "${SCRIPT_DIR}/lib.sh" && replace_digest_lock_record "${fresh}/digests.lock" none.tar.gz)
+if grep -q '^malformed' "${fresh}/digests.lock"; then
+  echo 'FAIL a malformed line is carried over' >&2
+  exit 1
+fi
+echo 'PASS rewriting the lock drops malformed lines'
+
+# Old SBOM evidence goes before the lock first changes: a run cut right after that change
+# must not leave it, since the next run would take the changed lock for the old one.
+rm "${fresh}/images/$(image_archive_name "$first_image").tar.gz"
+mkdir -p "${fresh}/sbom"
+echo stale > "${fresh}/sbom/manifest.json"
+: > "$TEST_CUT_COUNT"
+if (set -m; TEST_CUT=record1 run_download "$fresh" "${TEST_DIR}/cut-sbom-drop.out" & wait "$!"); then
+  echo 'FAIL the cut after the first change did not end the run' >&2
+  exit 1
+fi
+if [ -e "${fresh}/sbom" ]; then
+  echo 'FAIL stale SBOM evidence is left beside a changed lock' >&2
+  exit 1
+fi
+assert_complete 'a cut after the first lock change' "$fresh"
+echo 'PASS stale SBOM evidence is removed before the lock first changes'

@@ -461,6 +461,9 @@ mod tests {
             stack_provisioned: true,
             stack_probe_error: None,
             status_probe_error: None,
+            vm_change_error: None,
+            vm_change_running: None,
+            vm_change_overdue_pid: None,
         }
     }
 
