@@ -101,7 +101,7 @@ for (const language of ['ko', 'en']) {
   const w = (key) => translations[language][key].replaceAll("'", '&#x27;');
   const stoppedWords = [w('cluster.stopped'), w('dashboard.lockedBootstrap'),
     w('dashboard.bannerBootstrap'), w('pipeline.infraWaiting'), w('pipeline.infraHintDashboard'),
-    w('pipeline.kagentClusterStopped'), w('provision.mlflowNotReady'), w('provision.seaweedNotReady'),
+    w('pipeline.kagentClusterStopped'), w('stack.notReady'),
     w('provision.prefectNotReady'), w('dock.clusterStopped'), w('orch.serverNotice')];
 
   test(`${language}: before the first answer every view says it is checking`, () => {
@@ -123,7 +123,7 @@ for (const language of ['ko', 'en']) {
         // The Prefect card has its own read; its stand-in has not answered.
         const own = view === 'app' || view === 'panel' ? 1 : 0;
         assert.ok(html.split(w('cluster.checking')).length - 1 <= own, `${state} ${view}`);
-        for (const word of stoppedWords.slice(0, 8)) {
+        for (const word of stoppedWords.slice(0, 7)) {
           assert.ok(!html.includes(word), `${state} ${view}: ${word}`);
         }
       }
@@ -136,7 +136,7 @@ for (const language of ['ko', 'en']) {
     assert.ok(render('app', 'stopped', language).includes(w('dashboard.lockedBootstrap')));
     assert.ok(render('pipeline', 'stopped', language).includes(w('pipeline.infraHintDashboard')));
     assert.ok(render('control', 'running', language).includes(w('cluster.running')));
-    assert.ok(render('panel', 'running', language).includes(w('provision.mlflowReady')));
+    assert.ok(render('panel', 'running', language).includes(w('stack.ready')));
     for (const state of ['checking', 'unread', 'failedRead', 'running']) {
       assert.ok(!render('app', state, language).includes(w('dashboard.lockedBootstrap')), state);
     }
@@ -299,3 +299,107 @@ test('a change past its wait shows the pid and how to end it', () => {
     }
   }
 });
+
+// #419: every screen tells the same state of the cluster and the stack.
+const { HealthSummaryView } = await import(new URL('components/dashboard/HealthSummaryPanel.js', output));
+const stack = (patch) => ({ is_running: true, kubernetes_active: true, mlflow_ready: false,
+  seaweedfs_ready: false, artifact_store_wired: false, mlflow_progressing: false,
+  seaweedfs_progressing: false, stack_provisioned: true, ...patch });
+const both = { mlflow_ready: true, seaweedfs_ready: true };
+// [state, what the hook says, pipeline words, dashboard card word, banner]
+const matrix = {
+  notDeployed: [{ status: stack({ stack_provisioned: false }) },
+    'pipeline.infraNotDeployed', 'stack.notDeployed', 'dashboard.bannerProvision'],
+  rollingOut: [{ status: stack({ artifact_store_wired: true, mlflow_progressing: true,
+    seaweedfs_progressing: true }) },
+    'pipeline.infraRollingOut', 'stack.rollingOut', 'dashboard.bannerRollingOut'],
+  wiredNotReady: [{ status: stack({ artifact_store_wired: true }) },
+    'pipeline.infraRunningPending', 'stack.notReady', 'dashboard.bannerProvision'],
+  stackReady: [{ status: stack({ ...both, artifact_store_wired: true }) },
+    'pipeline.infraReady', 'stack.ready', 'dashboard.bannerReady'],
+  // Without K3s nothing was asked about the deployments.
+  noK3s: [{ status: stack({ kubernetes_active: false, stack_provisioned: false }) },
+    'pipeline.infraRunningPending', 'stack.notReady', 'dashboard.bannerProvision'],
+  stackUnread: [{ status: stack({ stack_probe_error: 'refused' }) },
+    'pipeline.infraUnknown', 'provision.stackUnknown', 'dashboard.bannerStackUnknown'],
+  notRead: [{ status: null }, 'cluster.checking', 'cluster.checking', 'dashboard.bannerChecking'],
+  vmStopped: [{ status: down }, 'pipeline.infraWaiting', 'cluster.stopped', 'dashboard.bannerBootstrap'],
+  // The click, before any read has seen it.
+  clickedStart: [{ status: down, requested: 'start_cluster' },
+    'cluster.changing.start_cluster', 'cluster.changing.start_cluster', 'dashboard.banner.starting'],
+  clickedStop: [{ status: stack({ ...both, artifact_store_wired: true }), requested: 'stop_cluster' },
+    'cluster.changing.stop_cluster', 'cluster.changing.stop_cluster', 'dashboard.banner.stopping'],
+  // Seen by a read, also while `colima status` answers nothing.
+  starting: [{ status: { ...down, status_probe_error: 'no answer', vm_change_running: 'start_cluster' } },
+    'cluster.changing.start_cluster', 'cluster.changing.start_cluster', 'dashboard.banner.starting'],
+  stopping: [{ status: { ...down, vm_change_running: 'stop_cluster' } },
+    'cluster.changing.stop_cluster', 'cluster.changing.stop_cluster', 'dashboard.banner.stopping'],
+  // Another target was saved: the stack that was read is the previous namespace's.
+  savedTarget: [{ status: stack({}), stackOutdated: true },
+    'cluster.checking', 'cluster.checking', 'dashboard.bannerStackChecking'],
+};
+for (const [name, [hook]] of Object.entries(matrix)) states[name] = { failed: false, ...hook };
+
+const health = { correlation_id: 'x', colima: up, colima_error: null, guardrails: null,
+  guardrails_error: null, kagent: null, kagent_error: null, deploy_target: null,
+  deploy_target_error: null, overall: 'healthy',
+  overall_detail: { status: 'ready', cause_code: null, cause_detail: null },
+  components: Object.fromEntries(['colima', 'guardrails', 'kagent'].map((k) =>
+    [k, { status: 'ready', cause_code: null, cause_detail: null }])) };
+
+for (const language of ['ko', 'en']) {
+  const w = (key) => translations[language][key].replaceAll("'", '&#x27;');
+  test(`${language}: dashboard and pipeline tell the same state`, () => {
+    for (const [name, [, pipeline, card, banner]] of Object.entries(matrix)) {
+      for (const key of [pipeline, card, banner]) assert.ok(translations[language][key], key);
+      const infra = render('pipeline', name, language);
+      assert.ok(infra.includes(`>${w(pipeline)}<`), `${name} pipeline: ${infra}`);
+      const panel = render('panel', name, language);
+      for (const [from, to] of [['provision.mlflowTracking', 'provision.seaweedfsStorage'],
+        ['provision.seaweedfsStorage', 'provision.macGpuBridge']]) {
+        const part = panel.split(w(from))[1].split(w(to))[0];
+        assert.ok(part.includes(`<span>${w(card)}</span>`), `${name} ${from}: ${part}`);
+        // The MLflow card has a second dot, for the artifact store's wiring.
+        if (name !== 'stackReady' && from === 'provision.seaweedfsStorage') {
+          assert.ok(!part.includes('bg-success'), `${name}: ${part}`);
+        }
+      }
+      assert.ok(render('app', name, language).includes(w(banner)), `${name} banner`);
+    }
+  });
+
+  // #419: the card alone said "starting"; the order against "unknown" and the dot colour too.
+  test(`${language}: the card shows a change before the unread state, as a warning`, () => {
+    for (const name of ['starting', 'stopping', 'clickedStart', 'clickedStop']) {
+      for (const props of [undefined, { compact: true }]) {
+        const html = render('control', name, language, props);
+        const word = w(matrix[name][2]);
+        assert.ok(html.includes(`bg-warning"></span><span>${word}</span>`), `${name}: ${html}`);
+        assert.ok(!html.includes(w('cluster.unknown')), name);
+        const buttons = html.match(/<button[^>]*>/g) ?? [];
+        assert.ok(buttons.every((button) => button.includes('disabled=""')), `${name}: ${html}`);
+      }
+    }
+    assert.ok(render('control', 'stopped', language).includes('bg-danger"></span>'));
+    assert.ok(render('control', 'running', language).includes('bg-success"></span>'));
+    assert.ok(render('control', 'unread', language).includes('bg-inkFaint"></span>'));
+  });
+
+  test(`${language}: the health summary shows no verdict while Colima changes`, () => {
+    globalThis.language = language;
+    const state = { summary: health, error: null, fetchedAt: null, loading: false, stale: false,
+      outdated: false };
+    const html = renderToStaticMarkup(React.createElement(HealthSummaryView,
+      { state, onRefresh() {}, changing: 'start_cluster' }));
+    assert.ok(html.includes(w('cluster.changing.start_cluster')), html);
+    assert.ok(!html.includes(w('health.state.ready')) && !html.includes('bg-success'), html);
+  });
+
+  test(`${language}: state words are in the app's language`, () => {
+    if (language !== 'ko') return;
+    for (const key of ['stack.ready', 'stack.notReady', 'cluster.running', 'cluster.stopped',
+      'provision.prefectReady', 'provision.prefectNotReady']) {
+      assert.match(translations.ko[key], /[가-힣]/, key);
+    }
+  });
+}

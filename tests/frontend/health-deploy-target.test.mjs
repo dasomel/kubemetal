@@ -19,7 +19,9 @@ const stubs = {
   dialog: 'export const message = async () => {};',
   react: `import React from '${reactUrl}';
     export default React;
-    export const useRef = React.useRef, useCallback = React.useCallback;
+    export const useCallback = React.useCallback;
+    // The panel's one ref, kept from render to render as React would keep it.
+    export const useRef = (initial) => (globalThis.ref ??= { current: initial });
     export const useEffect = (effect) => { globalThis.effects.push(effect); };
     export const useState = (initial) => {
       const [value, set] = React.useState(initial);
@@ -41,6 +43,7 @@ registerHooks({ resolve(specifier, context, next) {
 
 const { HealthSummaryPanel, HealthSummaryView } =
   await import(new URL('components/dashboard/HealthSummaryPanel.js', output));
+const { useColima } = await import(new URL('hooks/useColima.js', output));
 const { useDeployTarget } = await import(new URL('hooks/useDeployTarget.js', output));
 const { I18nContext } = await import(new URL('i18n/i18nContext.js', output));
 const { translations } = await import(new URL('i18n/translations.js', output));
@@ -72,12 +75,15 @@ beforeEach(() => {
   saveFails = false;
   globalThis.effects = [];
   globalThis.published = [];
+  globalThis.ref = null;
   globalThis.invoke = async (command, args) => {
     if (command === 'get_system_health_summary') {
       const request = deferred();
       requests.push(request);
       return request.promise;
     }
+    // #419: a saved target reads the cluster again, for every view.
+    if (command === 'get_cluster_status') return { is_running: false };
     assert.equal(command, 'save_deploy_target');
     if (saveFails) throw new Error('write failed');
     return args.target;
@@ -179,6 +185,30 @@ test('an old failed card drops its cause and danger colour while the new target 
     assert.ok(!html.includes('text-danger'));
     assert.ok(html.includes('old error'), 'the labelled previous snapshot keeps its raw error');
   }
+});
+
+// #419: after a deploy the summary still said "not deployed" until it was refreshed by hand.
+test('a stack that changed since the summary was taken is read again', async () => {
+  let cluster;
+  const answer = globalThis.invoke;
+  globalThis.invoke = async (command, args) =>
+    (command === 'get_cluster_status' ? cluster : answer(command, args));
+  let refresh;
+  wrap(React.createElement(() => { ({ refresh } = useColima()); return null; }));
+  const read = async (patch) => {
+    cluster = { is_running: true, kubernetes_active: true, stack_provisioned: false, ...patch };
+    await refresh();
+  };
+  await read({});
+  mountPanel();
+  requests[0].resolve(summary('before'));
+  await tick();
+  await read({ stack_provisioned: true });
+  globalThis.effects = [];
+  wrap(React.createElement(HealthSummaryPanel));
+  globalThis.effects[1]();
+  assert.equal(requests.length, 2);
+  assert.equal(latest().stale, true);
 });
 
 test('a failed save fetches nothing', async () => {

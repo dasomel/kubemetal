@@ -352,7 +352,7 @@ fn clamp_vm_resources_with(
 }
 
 #[tauri::command]
-pub async fn start_cluster(cpu: u32, memory: u32) -> Result<String, String> {
+pub async fn start_cluster(cpu: u32, memory: u32) -> Result<(), String> {
     let (cpu, memory) = clamp_vm_resources_with(cpu, memory, sysinfo::System::new_all())?;
 
     let mut colima = colima_command()?;
@@ -368,16 +368,14 @@ pub async fn start_cluster(cpu: u32, memory: u32) -> Result<String, String> {
         "--k3s-listen-port",
         &k3s_listen_port().to_string(),
     ]);
-    change_vm(colima, VmChange::Start, &lifecycle_record()?, &VM_FAILURE).await?;
-    Ok("Colima K8s cluster started.".into())
+    change_vm(colima, VmChange::Start, &lifecycle_record()?, &VM_FAILURE).await
 }
 
 #[tauri::command]
-pub async fn stop_cluster() -> Result<String, String> {
+pub async fn stop_cluster() -> Result<(), String> {
     let mut colima = colima_command()?;
     colima.arg("stop");
-    change_vm(colima, VmChange::Stop, &lifecycle_record()?, &VM_FAILURE).await?;
-    Ok("Colima cluster stopped.".into())
+    change_vm(colima, VmChange::Stop, &lifecycle_record()?, &VM_FAILURE).await
 }
 
 /// Why the last `colima start` or `stop` failed after it was no longer waited for.

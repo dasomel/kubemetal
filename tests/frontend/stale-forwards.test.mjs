@@ -15,7 +15,7 @@ assert.ok(output, 'Run via make test-frontend or pnpm test:frontend');
 const nothing = (name) => `export const ${name} = () => null;`;
 const stubs = {
   useColima: `export const useColima = () => ({ status: { is_running: globalThis.clusterRunning,
-    kubernetes_active: globalThis.clusterRunning }, loading: false,
+    kubernetes_active: globalThis.clusterRunning, stack_provisioned: true }, loading: false,
     startPortForward: async () => {}, stopPortForward: async () => {} });`,
   useDeployTarget: `export const useDeployTarget = () => ({ target: null, managedContext: 'c',
     isColima: true }); export const useExternalTarget = () => false; export const useExternalFullStack = () => false;

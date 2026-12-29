@@ -221,8 +221,9 @@ test('lifecycle: success -> failure -> retrying -> resuccess with timestamp rete
     assert.ok(html.includes('role="alert"'));
     assert.ok(html.includes('Error: apiserver timeout'));
     assert.ok(html.includes(translations[lang]['health.currentUnavailable']));
-    // Preserved fetchedAt is rendered
-    assert.ok(html.includes(firstFetchedAt));
+    // Preserved fetchedAt is rendered, written in the app's language (#419).
+    const written = new Date(firstFetchedAt).toLocaleTimeString(lang === 'en' ? 'en-US' : 'ko-KR');
+    assert.ok(html.includes(written), written);
     // D22: stale notice rendered exactly ONCE in both languages
     const snapshotText = translations[lang]['health.previousSnapshot'];
     assert.equal(countOccurrences(html, snapshotText), 1);
@@ -706,4 +707,27 @@ test('a failed colima status query shows the error and no running or stack claim
     assert.ok(!card.includes(translations[lang]['health.colima.running']));
     assert.ok(!card.includes(translations[lang]['health.colima.kubernetes']));
   }
+});
+
+// #419: a summary older than a change of the cluster is read again, and shown as old meanwhile.
+test('a change of the cluster reads the summary again, not the first state', async () => {
+  const published = [];
+  let reads = 0;
+  const controller = createHealthSummaryController(
+    { fetchSummary: async () => { reads += 1; return { correlation_id: String(reads) }; } },
+    (state) => published.push(state));
+  await controller.fetch();
+  await controller.observe(null);
+  await controller.observe('running:notDeployed');
+  await controller.observe('running:notDeployed');
+  assert.equal(reads, 1, 'nothing changed');
+  const again = controller.observe('running:rollingOut');
+  assert.equal(published.at(-1).stale, true);
+  await again;
+  assert.deepEqual([reads, controller.getState().stale], [2, false]);
+  // A summary taken during a change is read again when the change has ended.
+  await controller.observe('changing');
+  assert.equal(reads, 2);
+  await controller.observe('running:rollingOut');
+  assert.equal(reads, 3);
 });

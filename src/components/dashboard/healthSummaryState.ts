@@ -109,7 +109,7 @@ export function createHealthSummaryController(
     try {
       const response = await source.fetchSummary();
       if (disposed || currentId !== requestId) return;
-      const time = (source.now ? source.now() : new Date()).toLocaleTimeString();
+      const time = (source.now ? source.now() : new Date()).toISOString();
       update({
         summary: response,
         error: null,
@@ -131,6 +131,17 @@ export function createHealthSummaryController(
     return fetch();
   };
 
+  // #419: the cluster as the other screens read it. A summary taken before a change of it, or
+  // during one, is read again. `null`: not known; 'changing': a start or stop runs.
+  let seen: string | null = null;
+  const observe = (cluster: string | null) => {
+    if (cluster === null) return undefined;
+    const before = seen;
+    seen = cluster;
+    if (cluster === 'changing' || before === null || before === cluster) return undefined;
+    return targetSaved();
+  };
+
   const dispose = () => {
     disposed = true;
     requestId += 1;
@@ -139,6 +150,7 @@ export function createHealthSummaryController(
   return {
     fetch,
     targetSaved,
+    observe,
     dispose,
     getState: () => state,
   };

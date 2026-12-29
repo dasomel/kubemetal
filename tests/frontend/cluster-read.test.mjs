@@ -312,3 +312,49 @@ test('a running runner is read every 5 s', async (t) => {
   assert.equal(reads - before, 6);
   globalThis.unmounts.splice(0).forEach((end) => end());
 });
+
+// #419: a start under way belongs to all views, and lasts until a read has seen its end.
+test('the requested start or stop is shared and held until a fresh read', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  t.mock.method(console, 'error', () => {});
+  Object.assign(globalThis, { unmounts: [], saved: new Set(), peek: false });
+  const { useColima } = await import(new URL('hooks/useColima.js?requested', output));
+  const reads = [];
+  let finish;
+  globalThis.invoke = (name) => {
+    if (name === 'get_cluster_status') return new Promise((resolve) => reads.push(resolve));
+    return new Promise((resolve) => { finish = resolve; });
+  };
+  const peek = () => {
+    const mark = globalThis.unmounts.length;
+    const result = useColima();
+    globalThis.unmounts.splice(mark).forEach((end) => end());
+    return result;
+  };
+  const card = useColima();
+  await flush();
+  reads[0]({ is_running: false });
+  await flush();
+  const running = card.startCluster(2, 4);
+  // Another view, mounted after the click: the same start.
+  assert.equal(peek().requested, 'start_cluster');
+  assert.equal(peek().loading, true);
+  assert.equal(peek().actionMessage, 'cluster.toast.starting');
+  finish();
+  await running;
+  await flush();
+  assert.equal(peek().requested, 'start_cluster', 'the state read before the start ended');
+  // Another change overtakes the read: its answer is still awaited.
+  const stale = reads.length;
+  [...globalThis.saved].forEach((fn) => fn());
+  await flush();
+  assert.equal(reads.length, stale + 1);
+  reads[stale - 1]({ is_running: false });
+  await flush();
+  assert.equal(peek().requested, 'start_cluster', 'a dropped read ends nothing');
+  assert.equal(peek().stackOutdated, true, 'the stack of the target saved before');
+  reads[stale]({ is_running: true });
+  await flush();
+  assert.deepEqual([peek().requested, peek().loading, peek().stackOutdated], [null, false, false]);
+  globalThis.unmounts.splice(0).forEach((end) => end());
+});

@@ -6,7 +6,7 @@ import { useHostPorts } from '../../hooks/useHostPorts';
 import { usePrefect } from '../../hooks/usePrefect';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
 import { useForwards } from '../../hooks/useForwards';
-import { clusterView } from '../../lib/clusterView';
+import { changeKey, clusterView, serviceKey, stackKnown, stackView } from '../../lib/clusterView';
 import { useTranslation } from '../../i18n/i18nContext';
 import { errorText } from '../../lib/forwardRefusal';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
@@ -26,6 +26,8 @@ export const ProvisionPanel: React.FC<{
     status,
     failed: statusFailed,
     loading,
+    requested,
+    stackOutdated,
     provisionStack,
     startPortForward,
     stopPortForward,
@@ -81,7 +83,9 @@ export const ProvisionPanel: React.FC<{
 
   const { target, managedContext, isColima } = useDeployTarget();
 
-  const view = clusterView(status, statusFailed);
+  const view = clusterView(status, statusFailed, requested);
+  const stack = stackView(view, status, stackOutdated);
+  const changing = changeKey(view);
   const isRunning = view === 'running';
   const k8sActive = status?.kubernetes_active ?? false;
 
@@ -103,7 +107,12 @@ export const ProvisionPanel: React.FC<{
   // D63, #412: a stack that was not read (yet) is not "not ready".
   const stackError = status?.stack_probe_error ?? null;
   const stackUnread = !!stackError || view === 'unread';
-  const stackUnknownText = view === 'checking' ? t('cluster.checking') : stackUnread ? t('provision.stackUnknown') : null;
+  // #419: the same words as the pipeline, and nothing shows as up unless the stack was read.
+  const known = stackKnown(stack);
+  const mlflowUp = known && mlflowReady;
+  const seaweedfsUp = known && seaweedfsReady;
+  const mlflowText = t(serviceKey(stack, mlflowReady, status?.mlflow_progressing));
+  const seaweedfsText = t(serviceKey(stack, seaweedfsReady, status?.seaweedfs_progressing));
 
   // 상태 카드의 MLflow/SeaweedFS는 항상 colima의 것이고 배포 버튼은 저장된 대상에 작동한다(#374).
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
@@ -120,7 +129,10 @@ export const ProvisionPanel: React.FC<{
   // shows as up (#387). That is not "Not Ready": the server was read as ready (#412).
   const prefectUp = prefectReady && prefectForward?.state === 'saved';
   const prefectError = prefectStatus?.server_probe_error ?? null;
-  const prefectText = prefectError || prefectFailed
+  // #419: the server in Colima is on its way up or down with it.
+  const prefectText = changing && isColima
+    ? t(changing)
+    : prefectError || prefectFailed
     ? t('provision.stackUnknown')
     : !prefectStatus
       ? t('cluster.checking')
@@ -188,11 +200,11 @@ export const ProvisionPanel: React.FC<{
           </div>
           <div className="flex flex-col items-end gap-1">
             <div className="flex items-center gap-1.5 text-caption text-inkMuted">
-              <span className={`w-2 h-2 rounded-full ${mlflowReady ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{stackUnknownText ? stackUnknownText : mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
+              <span className={`w-2 h-2 rounded-full ${mlflowUp ? 'bg-success' : 'bg-inkFaint'}`} />
+              <span>{mlflowText}</span>
             </div>
             {/* One line says that neither was read. */}
-            {!stackUnknownText && (
+            {known && (
               <div className={`flex items-center gap-1.5 text-caption ${artifactStoreWired ? 'text-success' : 'text-inkFaint'}`}>
                 <span className={`w-2 h-2 rounded-full ${artifactStoreWired ? 'bg-success' : 'bg-inkFaint'}`} />
                 <span>{artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
@@ -208,8 +220,8 @@ export const ProvisionPanel: React.FC<{
             <div className="text-caption text-inkFaint mt-0.5">{portLabel('seaweedfs-s3', 'seaweedfs-filer')}</div>
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
-            <span className={`w-2 h-2 rounded-full ${seaweedfsReady ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{stackUnknownText ? stackUnknownText : seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
+            <span className={`w-2 h-2 rounded-full ${seaweedfsUp ? 'bg-success' : 'bg-inkFaint'}`} />
+            <span>{seaweedfsText}</span>
           </div>
         </div>
 
