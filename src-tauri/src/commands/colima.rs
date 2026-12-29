@@ -159,10 +159,12 @@ fn read_colima_status(
     success: bool,
     stdout: &[u8],
     stderr: &[u8],
-) -> Result<ColimaStatusRaw, ClusterStatus> {
+) -> Result<ColimaStatusRaw, Box<ClusterStatus>> {
     if success {
         return serde_json::from_slice(stdout).map_err(|e| {
-            not_running_status(Some(format!("colima status returned unreadable JSON: {e}")))
+            Box::new(not_running_status(Some(format!(
+                "colima status returned unreadable JSON: {e}"
+            ))))
         });
     }
     let stderr = String::from_utf8_lossy(stderr);
@@ -170,9 +172,9 @@ fn read_colima_status(
     let confirmed_stopped = stderr.lines().any(|line| {
         line.contains("colima") && line.contains("is not running") && !line.contains("daemon")
     });
-    Err(not_running_status((!confirmed_stopped).then(|| {
-        format!("colima status failed: {}", shown_error(&stderr))
-    })))
+    Err(Box::new(not_running_status((!confirmed_stopped).then(
+        || format!("colima status failed: {}", shown_error(&stderr)),
+    ))))
 }
 
 /// `get_cluster_status`가 스택을 조회하는 kubectl 인자.
@@ -321,7 +323,7 @@ async fn read_cluster_status(
 
     let raw = match read_colima_status(output.status.success(), &output.stdout, &output.stderr) {
         Ok(raw) => raw,
-        Err(status) => return Ok(status),
+        Err(status) => return Ok(*status),
     };
 
     let is_running = true; // exit 0 + JSON 출력 = 기동 중 (미기동은 위에서 조기 반환)

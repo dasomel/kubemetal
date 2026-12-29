@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "openforge-agent-trace/v1",
+  "consistencyMode": "strict",
+  "traceId": "kubemetal-2026-12-one-cluster-state",
+  "task": "Fix #419: every screen tells the same cluster and stack state, start/stop progress is shared, and the review leftovers of #420",
+  "changeContext": {
+    "paths": [
+      ".agents/**",
+      ".agents/evals/traces/2026-12-one-cluster-state.json",
+      "docs/02-requirements.md",
+      "docs/03-mvp-design.md",
+      "docs/mistakes-log.md",
+      "src-tauri/src/commands/colima.rs",
+      "src-tauri/src/commands/health.rs",
+      "src-tauri/src/services/health_classification.rs",
+      "src-tauri/src/services/lifecycle_guard.rs",
+      "src-tauri/src/services/ports.rs",
+      "src/App.tsx",
+      "src/components/dashboard/ClusterControl.tsx",
+      "src/components/dashboard/HealthSummaryPanel.tsx",
+      "src/components/dashboard/healthSummaryState.ts",
+      "src/components/pipeline/PipelineView.tsx",
+      "src/components/services/ProvisionPanel.tsx",
+      "src/hooks/useColima.ts",
+      "src/i18n/translations.ts",
+      "src/lib/clusterView.ts",
+      "src/lib/dateLocale.ts",
+      "src/lib/forwardRefusal.ts",
+      "src/lib/sharedRead.ts",
+      "src/types/ipc.ts",
+      "tests/frontend/cluster-read.test.mjs",
+      "tests/frontend/cluster-view.test.mjs",
+      "tests/frontend/health-deploy-target.test.mjs",
+      "tests/frontend/health-summary.test.mjs",
+      "tests/frontend/stale-forwards.test.mjs",
+      "tests/frontend/unread-pipeline.test.mjs",
+      "tests/frontend/unread-states.test.mjs"
+    ]
+  },
+  "events": [
+    {
+      "id": "e1",
+      "type": "scope_check",
+      "summary": "Issue #419 and its three comments. #421 and #417 are out. No cluster, colima profile, ~/.kubemetal or ~/.kube was touched."
+    },
+    {
+      "id": "e2",
+      "type": "reproduction",
+      "summary": "Frontend tests failed first; the port test overflowed on the old code with a held port above 65515.",
+      "evidence": [
+        "test:9 new frontend tests failed before the change",
+        "test:find_free_port_skips_occupied_preferred forced to port 65530: attempt to add with overflow"
+      ]
+    },
+    {
+      "id": "e3",
+      "type": "investigation",
+      "summary": "A filtered colima test run failed 2 of 3 times after the change and 0 of 4 at 77e408f: a killed stand-in stayed defunct until another test's child exited.",
+      "evidence": [
+        "runtime:ps reported stat Z <defunct> for the recorded pid while the record refused with colima_busy"
+      ]
+    },
+    {
+      "id": "e4",
+      "type": "bug_fix",
+      "summary": "One function maps the shared read to the VM and stack state for all views; the command under way is shared; the health summary is read again after a change; late failures are dropped once observed; claims name no pid; the record lock is taken without blocking, with a limit; the test reaps its own stand-in."
+    },
+    {
+      "id": "e5",
+      "type": "regression_verification",
+      "summary": "Gates on the final code; this trace changed afterwards.",
+      "status": "passed",
+      "scope": "macOS Apple Silicon, isolated worktree",
+      "evidence": [
+        "test:cargo test --locked --lib three times: 1136 passed, 0 failed, 13 ignored each",
+        "test:cargo fmt --check and clippy -D warnings: exit 0",
+        "test:pnpm test:frontend 363 passed; tsc, pnpm build, design.md lint: exit 0",
+        "ci:check_ipc_types, check_versions, check_tauri_versions, test_colima_profile, check_manifests and its test: exit 0"
+      ]
+    },
+    {
+      "id": "e6",
+      "type": "verification",
+      "summary": "Each mutation of a new condition made a test fail.",
+      "status": "passed",
+      "scope": "Stand-in processes and component renders; the running app, a real cluster and a real colima were not observed",
+      "evidence": [
+        "test:20 mutations of frontend and Rust conditions each failed a test"
+      ]
+    },
+    {
+      "id": "e7",
+      "type": "completion_claim",
+      "summary": "Holds in tests. Not verified: the running app and its layout, a real colima start or stop, two real app instances.",
+      "evidence": [
+        "e3",
+        "e5",
+        "e6"
+      ]
+    },
+    {
+      "id": "e8",
+      "type": "task_outcome",
+      "summary": "#419 and its comment items done.",
+      "state": "A"
+    }
+  ]
+}
