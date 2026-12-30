@@ -251,7 +251,7 @@ export function useDataIngest() {
       window.clearInterval(pollId);
       setIsPipelineRunning(false);
     }
-  }, [config, refreshDatasets, t]);
+  }, [config, language, refreshDatasets, t]);
 
   return {
     config,

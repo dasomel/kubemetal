@@ -20,6 +20,7 @@ const clusterChanged = () => void readChanged();
 // neither ends nor hides a start or stop.
 type VmCommand = 'start_cluster' | 'stop_cluster';
 const vmCommand = sharedValue<VmCommand | null>(null);
+let vmCommandSeq = 0;
 const deploy = sharedValue<{ intoColima: boolean } | null>(null);
 // The namespace read in Colima can come from the saved target; the VM state does not. #419:
 // until the new read, the stack that is shown is the previous target's.
@@ -31,9 +32,11 @@ onDeployTargetSaved(() => {
 // The dialog of a start or stop waits this long for the screens to show its end.
 const SETTLE_WAIT_MS = 10_000;
 // #419: a start or stop is over when a read begun after it has answered; until then the state
-// read before it would be shown.
-function vmCommandSettled() {
-  const read = readChanged().finally(() => vmCommand.set(null));
+// read before it would be shown. Only the latest command's settle read may clear `vmCommand`.
+function vmCommandSettled(seq: number) {
+  const read = readChanged().finally(() => {
+    if (vmCommandSeq === seq) vmCommand.set(null);
+  });
   let timer: ReturnType<typeof setTimeout>;
   const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, SETTLE_WAIT_MS); });
   return Promise.race([read, late]).finally(() => clearTimeout(timer));
@@ -56,9 +59,10 @@ export function useColima(report?: (error: string | null) => void) {
   }, [t]);
 
   const startCluster = useCallback(async (cpu: number, memory: number) => {
+    const seq = ++vmCommandSeq;
     vmCommand.set('start_cluster');
     try {
-      await invoke<void>('start_cluster', { cpu, memory }).finally(vmCommandSettled);
+      await invoke<void>('start_cluster', { cpu, memory }).finally(() => vmCommandSettled(seq));
       await message(t('cluster.toast.started'), { title: 'KubeMetal', kind: 'info' });
     } catch (err) {
       await reportVmChange(err, 'cluster.toast.startFailed');
@@ -66,9 +70,10 @@ export function useColima(report?: (error: string | null) => void) {
   }, [reportVmChange, t]);
 
   const stopCluster = useCallback(async () => {
+    const seq = ++vmCommandSeq;
     vmCommand.set('stop_cluster');
     try {
-      await invoke<void>('stop_cluster').finally(vmCommandSettled);
+      await invoke<void>('stop_cluster').finally(() => vmCommandSettled(seq));
       await message(t('cluster.toast.stopped'), { title: 'KubeMetal', kind: 'info' });
     } catch (err) {
       await reportVmChange(err, 'cluster.toast.stopFailed');

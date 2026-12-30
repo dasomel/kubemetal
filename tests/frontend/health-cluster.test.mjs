@@ -112,6 +112,7 @@ test('no date is written in the system language', () => {
   const src = new URL('../../src/', import.meta.url);
   for (const path of readdirSync(src, { recursive: true }).filter((p) => /\.tsx?$/.test(p))) {
     const text = readFileSync(new URL(path, src), 'utf8');
-    assert.doesNotMatch(text, /new Date\([^\n]*\.toLocale(Date|Time)?String\(\)/, path);
+    assert.doesNotMatch(text, /\.toLocale(?:Date|Time)String\(\s*\)/, path);
+    assert.doesNotMatch(text, /new Date\([^;]*\.toLocaleString\(\s*\)/, path);
   }
 });

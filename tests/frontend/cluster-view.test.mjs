@@ -22,8 +22,16 @@ const stubs = {
     export const clusterChanged = () => {};`,
   usePrefect: `export const usePrefect = () => ({ status: null, failed: globalThis.prefectFailed,
     evalResults: [], evalError: null, ...globalThis.prefect });`,
-  useDeployTarget: `export const useDeployTarget = () => ({ target: null, managedContext: 'c',
-    isColima: globalThis.external !== true }); export const useExternalTarget = () => false;
+  useDeployTarget: `export const useDeployTarget = () => {
+    const target = globalThis.target !== undefined ? globalThis.target
+      : globalThis.external
+        ? { context: 'ext', namespace: 'ml',
+            integration_level: globalThis.fullStack ? 'full-stack' : 'agent-only',
+            bridge: { kind: 'verified', host: '1.2.3.4' } }
+        : null;
+    const managedContext = globalThis.managedContext !== undefined ? globalThis.managedContext : 'c';
+    return { target, managedContext, isColima: target?.context === managedContext };
+  }; export const useExternalTarget = () => false;
     export const useExternalFullStack = () => globalThis.fullStack === true;
     export const onDeployTargetSaved = () => () => {};`,
   useForwards: `export const useForwards = () => ({ forwards: globalThis.forwards ?? [],
@@ -474,22 +482,37 @@ for (const language of ['ko', 'en']) {
 
   // D26, #387: an external target is deployed to and forwarded from whatever Colima does.
   test(`${language}: the panel blocks only what a command conflicts with`, () => {
-    const buttons = (state, extra) => {
+    const renderPanel = (state, extra) => {
       Object.assign(globalThis, extra);
       const html = render('panel', state, language);
       for (const key of Object.keys(extra)) delete globalThis[key];
-      const actions = html.split(w('provision.deployBtn'));
-      const tags = html.match(/<button[^>]*>/g).slice(1, 4);
-      assert.equal(actions.length, 2, html);
-      return tags.map((tag) => !tag.includes('disabled=""'));
+      return html;
     };
+    const enabled = (html, label) => {
+      const tag = [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)]
+        .find((m) => m[0].includes(label));
+      assert.ok(tag, `button "${label}" missing in ${html}`);
+      return !/<button[^>]*\bdisabled=/.test(tag[0].slice(0, tag[0].indexOf('>') + 1));
+    };
+    const buttons = (html) => [
+      enabled(html, w('provision.deployBtn')),
+      enabled(html, w('provision.restartForwardingAction')),
+      enabled(html, w('provision.stopForwardingBtn')),
+    ];
+    const check = (state, extra) => buttons(renderPanel(state, extra));
     const forwards = [{ service: 'mlflow', state: 'saved', port: 5001 }];
-    const [external, fullStack] = [true, true];
     // [deploy, start forwarding, stop forwarding] enabled
-    assert.deepEqual(buttons('starting', { external, forwards }).slice(1), [true, true]);
-    assert.deepEqual(buttons('starting', { forwards }), [false, false, true]);
-    assert.deepEqual(buttons('running', { forwards }), [true, true, true]);
-    assert.deepEqual(buttons('running', { forwards, hook: { deploying: true } }),
+    assert.deepEqual(check('starting', { external: true, fullStack: true, forwards }),
+      [true, true, true]);
+    assert.deepEqual(check('starting', { external: true, fullStack: false, forwards }),
+      [false, true, true]);
+    // While target or managedContext is unloaded/failed, fail safe to Colima with no false L1 notice.
+    const unloadedHtml = renderPanel('starting', { target: null, managedContext: null, forwards });
+    assert.ok(!unloadedHtml.includes(w('deployTarget.l1ProvisionBlocked')));
+    assert.deepEqual(buttons(unloadedHtml), [false, false, true]);
+    assert.deepEqual(check('starting', { forwards }), [false, false, true]);
+    assert.deepEqual(check('running', { forwards }), [true, true, true]);
+    assert.deepEqual(check('running', { forwards, hook: { deploying: true } }),
       [false, false, false]);
   });
 

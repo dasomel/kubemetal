@@ -81,7 +81,11 @@ export const ProvisionPanel: React.FC<{
       ? t('provision.port', { port: keys.map((key) => ports[key]).join('/') })
       : t('provision.portUnknown');
 
-  const { target, managedContext, isColima } = useDeployTarget();
+  const { target, managedContext } = useDeployTarget();
+  // Both target and managedContext must be known before treating the target as external; while
+  // either is missing or failed to load, fail safe toward Colima (no false L1 banner, no
+  // forwarding during a Colima change, and Prefect masked on change / noK3s).
+  const externalTarget = isExternalTarget(target, managedContext);
 
   const view = clusterView(status, statusFailed, requested);
   const stack = stackView(view, status, stackOutdated);
@@ -91,8 +95,8 @@ export const ProvisionPanel: React.FC<{
 
   // colima 대상일 때만 VM 기동을 전제로 한다. 외부 클러스터는 이 앱이 수명주기를
   // 소유하지 않으므로 colima 상태로 버튼을 막으면 영영 배포할 수 없다(D26).
-  const clusterUsable = isColima ? isRunning && k8sActive : true;
-  const isL1 = !isColima && (target?.integration_level ?? 'agent-only') === 'agent-only';
+  const clusterUsable = externalTarget ? true : isRunning && k8sActive;
+  const isL1 = externalTarget && (target?.integration_level ?? 'agent-only') === 'agent-only';
 
   // 브리지 주소를 하드코딩하지 않는다 — 대상마다 다르고, 미검증이면 그 사실을 드러내야 한다.
   const bridgeLabel =
@@ -117,7 +121,7 @@ export const ProvisionPanel: React.FC<{
 
   // 상태 카드의 MLflow/SeaweedFS는 항상 colima의 것이고 배포 버튼은 저장된 대상에 작동한다(#374).
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
-  const showColimaStatusNote = isExternalTarget(target, managedContext);
+  const showColimaStatusNote = externalTarget;
 
   // 대시보드 카드이므로 마운트(탭 진입) 시 조회하고, 조회에 실패한 동안에만 30초마다 다시 읽는다.
   const { status: prefectStatus, failed: prefectFailed, refresh: refreshPrefect } = usePrefect(false);
@@ -131,7 +135,7 @@ export const ProvisionPanel: React.FC<{
   const prefectUp = prefectReady && prefectForward?.state === 'saved';
   const prefectError = prefectStatus?.server_probe_error ?? null;
   // #419: the server in Colima is on its way up or down with it, or has no K3s to run in.
-  const prefectOfColima = !isColima ? null
+  const prefectOfColima = externalTarget ? null
     : changing ? t(changing) : stack === 'noK3s' ? t('stack.noK3s') : null;
   const prefectText = prefectOfColima ?? (prefectError || prefectFailed
     ? t('provision.stackUnknown')
@@ -161,7 +165,10 @@ export const ProvisionPanel: React.FC<{
     }
 
     if (confirmed) {
-      await provisionStack(confirmed, confirmed.context === managedContext);
+      const intoColima = managedContext !== null
+        ? confirmed.context === managedContext
+        : confirmed.risk_class === 'local';
+      await provisionStack(confirmed, intoColima);
     }
   };
 
