@@ -103,31 +103,61 @@ export function createHealthSummaryController(
     publish(state);
   };
 
-  const fetch = async () => {
+  // #419: whether a read runs, and whether the cluster changed since it was asked.
+  let reading = false;
+  let behind = false;
+
+  const fetch = async (): Promise<void> => {
     const currentId = ++requestId;
+    reading = true;
+    behind = false;
     update({ loading: true });
     try {
       const response = await source.fetchSummary();
       if (disposed || currentId !== requestId) return;
-      const time = (source.now ? source.now() : new Date()).toLocaleTimeString();
+      const time = (source.now ? source.now() : new Date()).toISOString();
+      reading = false;
+      // A change during the read: the answer is shown, as old, and one more read follows.
+      const again = behind;
       update({
         summary: response,
         error: null,
         fetchedAt: time,
         loading: false,
-        outdated: false,
+        outdated: again,
       });
+      if (again) await fetch();
     } catch (err) {
       if (disposed || currentId !== requestId) return;
+      reading = false;
+      const again = behind;
       update({
         error: String(err),
         loading: false,
       });
+      if (again) await fetch();
     }
   };
 
   const targetSaved = () => {
     update({ outdated: true });
+    return fetch();
+  };
+
+  // #419: the cluster as the other screens read it. A summary taken before a change of it, or
+  // during one, is read again. `null`: not known; 'changing': a start or stop runs.
+  let seen: string | null = null;
+  const observe = (cluster: string | null) => {
+    if (cluster === null) return undefined;
+    const before = seen;
+    seen = cluster;
+    if (cluster === 'changing' || before === null || before === cluster) return undefined;
+    update({ outdated: true });
+    // One read at a time and at most one behind it: states can change faster than it answers.
+    if (reading) {
+      behind = true;
+      return undefined;
+    }
     return fetch();
   };
 
@@ -139,6 +169,7 @@ export function createHealthSummaryController(
   return {
     fetch,
     targetSaved,
+    observe,
     dispose,
     getState: () => state,
   };

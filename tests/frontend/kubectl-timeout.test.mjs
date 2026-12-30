@@ -77,7 +77,7 @@ test('the screens translate it', () => {
   const read = (path) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
   const shown = {
     'components/services/DeployTargetCard.tsx': ['contextsError', 'preflightError', 'bridge.detail'],
-    'components/services/ProvisionPanel.tsx': ['stackError ?? prefectError'],
+    'components/services/ProvisionPanel.tsx': ['shownStackError ?? prefectError'],
     'components/pipeline/OrchestrationCard.tsx': ['serverError'],
     'components/dashboard/HealthSummaryPanel.tsx': ['error', 'detailText', 'overallDetail.cause_detail'],
     'components/kagent/KagentOpsView.tsx': ['error', 'e'],

@@ -221,8 +221,9 @@ test('lifecycle: success -> failure -> retrying -> resuccess with timestamp rete
     assert.ok(html.includes('role="alert"'));
     assert.ok(html.includes('Error: apiserver timeout'));
     assert.ok(html.includes(translations[lang]['health.currentUnavailable']));
-    // Preserved fetchedAt is rendered
-    assert.ok(html.includes(firstFetchedAt));
+    // Preserved fetchedAt is rendered, written in the app's language (#419).
+    const written = new Date(firstFetchedAt).toLocaleTimeString(lang === 'en' ? 'en-US' : 'ko-KR');
+    assert.ok(html.includes(written), written);
     // D22: stale notice rendered exactly ONCE in both languages
     const snapshotText = translations[lang]['health.previousSnapshot'];
     assert.equal(countOccurrences(html, snapshotText), 1);
@@ -706,4 +707,49 @@ test('a failed colima status query shows the error and no running or stack claim
     assert.ok(!card.includes(translations[lang]['health.colima.running']));
     assert.ok(!card.includes(translations[lang]['health.colima.kubernetes']));
   }
+});
+
+// #419: a summary older than a change of the cluster is read again, and shown as old meanwhile.
+test('a change of the cluster reads the summary again, not the first state', async () => {
+  const published = [];
+  let reads = 0;
+  const controller = createHealthSummaryController(
+    { fetchSummary: async () => { reads += 1; return { correlation_id: String(reads) }; } },
+    (state) => published.push(state));
+  await controller.fetch();
+  await controller.observe(null);
+  await controller.observe('running:notDeployed');
+  await controller.observe('running:notDeployed');
+  assert.equal(reads, 1, 'nothing changed');
+  const again = controller.observe('running:rollingOut');
+  assert.equal(published.at(-1).stale, true);
+  await again;
+  assert.deepEqual([reads, controller.getState().stale], [2, false]);
+  // A summary taken during a change is read again when the change has ended.
+  await controller.observe('changing');
+  assert.equal(reads, 2);
+  await controller.observe('running:rollingOut');
+  assert.equal(reads, 3);
+});
+
+// #419: states can change faster than the backend answers.
+test('changes during a read queue one read, and the answer in between is shown as old', async () => {
+  const answers = [];
+  const published = [];
+  const controller = createHealthSummaryController(
+    { fetchSummary: () => new Promise((resolve) => answers.push(resolve)) },
+    (state) => published.push(state));
+  const first = controller.fetch();
+  void controller.observe('a');
+  for (let i = 0; i < 20; i += 1) void controller.observe(i % 2 ? 'a' : 'b');
+  assert.equal(answers.length, 1, 'one read at a time');
+  answers[0]({ correlation_id: 'one' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answers.length, 2, 'one more behind it');
+  const shown = controller.getState();
+  assert.deepEqual([shown.summary.correlation_id, shown.stale], ['one', true]);
+  answers[1]({ correlation_id: 'two' });
+  await first;
+  const last = controller.getState();
+  assert.deepEqual([last.summary.correlation_id, last.stale, answers.length], ['two', false, 2]);
 });

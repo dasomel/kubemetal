@@ -24,6 +24,23 @@ function within<T>(read: () => Promise<T>): Promise<T> {
   });
 }
 
+/** #419: a value set by one view and followed by all of them. */
+export function sharedValue<T>(initial: T) {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  const get = () => value;
+  const set = (next: T) => {
+    value = next;
+    listeners.forEach((listener) => listener());
+  };
+  const useValue = () => useSyncExternalStore(subscribe, get, get);
+  return { get, set, useValue };
+}
+
 /** #394: one answer of a backend read for every view that shows it, kept while none is mounted.
  * A failed read keeps nothing: an old answer can hold another target's credentials. Requests
  * during a read queue one more after it; a change does not wait, and drops the running one.
@@ -51,7 +68,8 @@ export function sharedRead<T>(read: () => Promise<T>, empty: T, pollMs?: number)
         console.error(err);
         answer = { data: empty, error: String(err) };
       }
-      if (job !== mine) return;
+      // #419: who waits for a dropped read gets the one that dropped it.
+      if (job !== mine) return job?.done;
       job = null;
       publish({ ...answer, loaded: true, loading: false });
       if (mine.again) await begin();

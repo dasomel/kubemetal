@@ -464,6 +464,7 @@ mod tests {
             vm_change_error: None,
             vm_change_running: None,
             vm_change_overdue_pid: None,
+            vm_change_running_seconds: None,
         }
     }
 

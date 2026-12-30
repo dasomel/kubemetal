@@ -3,20 +3,21 @@ import { Tag, GitBranch, Loader2, Plus, Server } from 'lucide-react';
 import { useDVC } from '../../hooks/useDVC';
 import type { DvcStatus } from '../../types/ipc';
 import { useTranslation } from '../../i18n/i18nContext';
+import { dateLocale } from '../../lib/dateLocale';
 
 const inputClass =
   'w-full px-3.5 py-2 rounded-md bg-surfaceRaised text-ink text-body placeholder:text-inkFaint border border-hairline/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 const labelClass = 'text-label uppercase text-inkFaint mb-1 block';
 
 export const DvcBackupState: React.FC<{ status: DvcStatus }> = ({ status }) => {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   return (
     <div className="space-y-1 mb-4 text-caption break-all">
       {status.backup_source && status.backed_up_at && (
         <div className="text-inkMuted">
           {t('dvc.lastBackup', {
             source: status.backup_source,
-            time: new Date(status.backed_up_at).toLocaleString(),
+            time: new Date(status.backed_up_at).toLocaleString(dateLocale(language)),
           })}
         </div>
       )}

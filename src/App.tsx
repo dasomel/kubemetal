@@ -25,9 +25,10 @@ import { useServiceAccess } from './hooks/useServiceAccess';
 import { useExternalFullStack, useExternalTarget } from './hooks/useDeployTarget';
 import { useForwards } from './hooks/useForwards';
 import { forwardStateText, forwardSummary } from './lib/forwards';
-import { clusterView } from './lib/clusterView';
+import { changeKey, clusterView, stackView } from './lib/clusterView';
 import { useKagentDiagnosticsSnapshot } from './state/kagentDiagnosticsStore';
 import { useTranslation } from './i18n/i18nContext';
+import { dateLocale } from './lib/dateLocale';
 import { Shield, Sparkles, Terminal } from 'lucide-react';
 
 // 접근 콘솔이 포트포워딩으로 회복되는 서비스와 동일한 집합(AccessConsole.tsx 참조) —
@@ -38,11 +39,13 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<MainTab>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [showTerminalDock, setShowTerminalDock] = useState<boolean>(false);
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
 
   // 각 카드가 이미 자체적으로 같은 훅을 구독하므로 새 폴링 루프를 추가하지 않고
   // 훅이 내부에서 도는 주기를 그대로 따른다.
-  const { status, failed: statusFailed, error: statusError } = useColima();
+  const {
+    status, failed: statusFailed, error: statusError, requested, stackOutdated,
+  } = useColima();
   const deploy = useProvisionError();
   const { mlxStatus } = useMlx();
   const access = useServiceAccess();
@@ -56,25 +59,34 @@ export const App: React.FC = () => {
     refresh: refreshForwards,
   } = useForwards();
 
-  const view = clusterView(status, statusFailed);
+  const view = clusterView(status, statusFailed, requested);
+  const stack = stackView(view, status, stackOutdated);
+  const changing = changeKey(view);
   const clusterRunning = view === 'running';
   const k8sActive = status?.kubernetes_active ?? false;
   // Why the status was not read: from the backend, else from the call itself.
   const unreadReason = view === 'unread' ? (status?.status_probe_error ?? statusError) : null;
-  const stackReady = (status?.mlflow_ready ?? false) && (status?.seaweedfs_ready ?? false);
+  const stackReady = stack === 'ready';
   const integrationWired = status?.artifact_store_wired ?? false;
 
-  const journeyStage: 'bootstrap' | 'provision' | 'ready' = !clusterRunning
+  // A stop under way keeps the layout of a running cluster.
+  const journeyStage: 'bootstrap' | 'provision' | 'ready' = !clusterRunning && view !== 'stopping'
     ? 'bootstrap'
-    : stackReady && integrationWired
+    : stackReady
       ? 'ready'
       : 'provision';
 
-  const bannerCopy: Record<'bootstrap' | 'provision' | 'ready', string> = {
-    bootstrap: t('dashboard.bannerBootstrap'),
-    provision: t(externalTarget ? 'dashboard.bannerProvisionColima' : 'dashboard.bannerProvision'),
-    ready: t(externalTarget ? 'dashboard.bannerReadyColima' : 'dashboard.bannerReady'),
-  };
+  // D63: an unread VM or stack is not "stopped" or "not provisioned".
+  const bannerCopy = view === 'checking' ? t('dashboard.bannerChecking')
+    : view === 'unread' ? t('dashboard.bannerStatusUnknown')
+    : changing ? t(`dashboard.banner.${view}`)
+    : view === 'stopped' ? t('dashboard.bannerBootstrap')
+    : stack === 'noK3s' ? t('stack.noK3sAdvice')
+    : stack === 'checking' ? t('dashboard.bannerStackChecking')
+    : stack === 'unread' ? t('dashboard.bannerStackUnknown')
+    : stack === 'ready' ? t(externalTarget ? 'dashboard.bannerReadyColima' : 'dashboard.bannerReady')
+    : stack === 'rollingOut' ? t('dashboard.bannerRollingOut')
+    : t(externalTarget ? 'dashboard.bannerProvisionColima' : 'dashboard.bannerProvision');
 
   useEffect(() => {
     access.refresh();
@@ -135,7 +147,7 @@ export const App: React.FC = () => {
   }
   // kagent 탭을 한 번도 방문하지 않았으면 스냅샷이 없다 — 실측 전 배지를 지어내지 않는다(D22).
   if (kagentSnapshot) {
-    const fetchedTime = new Date(kagentSnapshot.fetchedAtIso).toLocaleTimeString();
+    const fetchedTime = new Date(kagentSnapshot.fetchedAtIso).toLocaleTimeString(dateLocale(language));
     const { pod_issues_count, kagent_ready } = kagentSnapshot.report;
     if (pod_issues_count > 0) {
       tabBadges.kagent = {
@@ -153,7 +165,9 @@ export const App: React.FC = () => {
 
   // Bottom Dock 로그 — 이미 구독 중인 실제 상태에서만 파생한다(가짜 로그 문자열 금지).
   const dockLines: { tone: 'success' | 'warning' | 'danger' | 'muted'; text: string }[] = [];
-  if (view === 'running' || view === 'stopped') {
+  if (changing) {
+    dockLines.push({ tone: 'warning', text: t(`dashboard.banner.${view}`) });
+  } else if (view === 'running' || view === 'stopped') {
     dockLines.push(
       clusterRunning
         ? {
@@ -221,14 +235,7 @@ export const App: React.FC = () => {
                     </div>
                     <div>
                       <h2 className="text-heading text-ink">{t('dashboard.bannerTitle')}</h2>
-                      <p className="text-caption text-inkMuted mt-0.5">{/* D63: an unread VM or stack is not "stopped" or "not provisioned". */}
-                        {view === 'checking'
-                          ? t('dashboard.bannerChecking')
-                          : view === 'unread'
-                          ? t('dashboard.bannerStatusUnknown')
-                          : status?.stack_probe_error
-                            ? t('dashboard.bannerStackUnknown')
-                            : bannerCopy[journeyStage]}</p>
+                      <p className="text-caption text-inkMuted mt-0.5">{bannerCopy}</p>
                       {unreadReason && (
                         <p className="text-caption text-warning mt-0.5 wrap-anywhere">{errorText(unreadReason, t)}</p>
                       )}

@@ -11,7 +11,7 @@ import { useModelHub } from '../../hooks/useModelHub';
 import { useMlx } from '../../hooks/useMlx';
 import { useRegisteredModels } from '../../hooks/useRegisteredModels';
 import { usePrefect } from '../../hooks/usePrefect';
-import { clusterView } from '../../lib/clusterView';
+import { changeKey, clusterView, serviceKey, stackView } from '../../lib/clusterView';
 import { useTranslation } from '../../i18n/i18nContext';
 import { openEndpoint } from '../../lib/openEndpoint';
 import { OrchestrationCard } from './OrchestrationCard';
@@ -85,7 +85,9 @@ const bytesToHuman = (bytes: number): string => {
 };
 
 export const PipelineView: React.FC = () => {
-  const { status: cluster, failed: clusterFailed, error: clusterError } = useColima();
+  const {
+    status: cluster, failed: clusterFailed, error: clusterError, requested, stackOutdated,
+  } = useColima();
   const externalTarget = useExternalTarget();
   const { forwards } = useForwards();
   // #387: a link exists only when a forward to the saved target serves it.
@@ -102,65 +104,66 @@ export const PipelineView: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const view = clusterView(cluster, clusterFailed);
+  const view = clusterView(cluster, clusterFailed, requested);
+  const stack = stackView(view, cluster, stackOutdated);
+  const changing = changeKey(view);
 
   // ① 인프라
   const infraStage: StageInfo = (() => {
+    const stage = { key: 'infra', icon: Server, title: t('pipeline.infraTitle') };
+    if (changing) return { ...stage, dot: 'warning' as const, statusText: t(changing) };
     // D63: what was not read is neither stopped nor "not ready".
-    if (view === 'checking') {
-      return {
-        key: 'infra',
-        icon: Server,
-        title: t('pipeline.infraTitle'),
-        dot: 'inkFaint',
-        statusText: t('cluster.checking'),
-      };
+    if (stack === 'checking') {
+      return { ...stage, dot: 'inkFaint' as const, statusText: t('cluster.checking') };
     }
-    if (view === 'unread' || cluster?.stack_probe_error) {
+    if (stack === 'unread') {
       // Why it was not read: the VM, else the call itself, else the stack.
       const why = view === 'unread'
         ? (cluster?.status_probe_error ?? clusterError)
         : cluster?.stack_probe_error;
       return {
-        key: 'infra',
-        icon: Server,
-        title: t('pipeline.infraTitle'),
-        dot: 'inkFaint',
+        ...stage,
+        dot: 'inkFaint' as const,
         statusText: t('pipeline.infraUnknown'),
         detail: why ? errorText(why, t) : null,
       };
     }
-    if (!cluster?.is_running) {
+    if (stack === 'stopped') {
       return {
-        key: 'infra',
-        icon: Server,
-        title: t('pipeline.infraTitle'),
-        dot: 'inkFaint',
+        ...stage,
+        dot: 'inkFaint' as const,
         statusText: t('pipeline.infraWaiting'),
         hint: t('pipeline.infraHintDashboard'),
       };
     }
-    if (!cluster.artifact_store_wired) {
+    if (stack === 'noK3s') {
       return {
-        key: 'infra',
-        icon: Server,
-        title: t('pipeline.infraTitle'),
-        dot: 'warning',
-        statusText: t('pipeline.infraRunningPending'),
-        detail: t('pipeline.infraDetailMlflowSeaweed', {
-          mlflow: cluster.mlflow_ready ? 'Ready' : 'Not Ready',
-          seaweed: cluster.seaweedfs_ready ? 'Ready' : 'Not Ready',
-        }),
-        hint: t('pipeline.infraHintProvision'),
+        ...stage,
+        dot: 'warning' as const,
+        statusText: t('pipeline.infraNoK3s'),
+        hint: t('stack.noK3sAdvice'),
+      };
+    }
+    // #419: ready only when the stack was read as ready, as on the dashboard.
+    if (stack === 'ready') {
+      return {
+        ...stage,
+        dot: 'success' as const,
+        statusText: t('pipeline.infraReady'),
+        detail: t('pipeline.infraReadyDetail'),
       };
     }
     return {
-      key: 'infra',
-      icon: Server,
-      title: t('pipeline.infraTitle'),
-      dot: 'success',
-      statusText: t('pipeline.infraReady'),
-      detail: t('pipeline.infraReadyDetail'),
+      ...stage,
+      dot: 'warning' as const,
+      statusText: t(stack === 'notDeployed' ? 'pipeline.infraNotDeployed'
+        : stack === 'rollingOut' ? 'pipeline.infraRollingOut' : 'pipeline.infraRunningPending'),
+      detail: t('pipeline.infraDetailMlflowSeaweed', {
+        mlflow: t(serviceKey(stack, cluster?.mlflow_ready, cluster?.mlflow_progressing)),
+        seaweed: t(serviceKey(stack, cluster?.seaweedfs_ready, cluster?.seaweedfs_progressing)),
+      }),
+      // A rollout under way needs no second deploy.
+      hint: stack === 'rollingOut' ? undefined : t('pipeline.infraHintProvision'),
     };
   })();
 
@@ -365,13 +368,21 @@ export const PipelineView: React.FC = () => {
 
   // ⑦ kagent 에이전틱 운영 — 이 뷰는 kagent 파드를 조회하지 않으므로 Ready/버전을
   // 주장하지 않는다. 실제 상태는 kagent Ops 탭이 kubectl 실측으로 보여준다.
-  const kagentStage: StageInfo = view === 'checking' || view === 'unread'
+  const kagentStage: StageInfo = changing || view === 'checking' || view === 'unread'
+    ? {
+        key: 'kagent',
+        icon: Bot,
+        title: t('pipeline.kagentTitle'),
+        dot: changing ? 'warning' : 'inkFaint',
+        statusText: t(changing ?? (view === 'checking' ? 'cluster.checking' : 'pipeline.infraUnknown')),
+      }
+    : stack === 'noK3s'
     ? {
         key: 'kagent',
         icon: Bot,
         title: t('pipeline.kagentTitle'),
         dot: 'inkFaint',
-        statusText: t(view === 'checking' ? 'cluster.checking' : 'pipeline.infraUnknown'),
+        statusText: t('stack.noK3s'),
       }
     : view === 'running'
     ? {

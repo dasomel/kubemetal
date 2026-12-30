@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useTranslation } from '../../i18n/i18nContext';
+import { dateLocale } from '../../lib/dateLocale';
+import { useColima } from '../../hooks/useColima';
+import { changeKey, clusterView, stackView } from '../../lib/clusterView';
 import { errorText } from '../../lib/forwardRefusal';
 import { useSupportBundle } from '../../hooks/useSupportBundle';
 import { onDeployTargetSaved } from '../../hooks/useDeployTarget';
@@ -24,6 +27,16 @@ export const HealthSummaryPanel: React.FC = () => {
   const [state, setState] = useState<HealthSummaryState>(initialHealthSummaryState);
   const controllerRef = useRef<ReturnType<typeof createHealthSummaryController> | null>(null);
 
+  const { status, failed, requested, stackOutdated } = useColima();
+  const view = clusterView(status, failed, requested);
+  const stack = stackView(view, status, stackOutdated);
+  const changing = changeKey(view);
+  // What of the shared read the summary judges: a difference makes the summary old.
+  const cluster = changing ? 'changing' : stack === 'checking' ? null : [
+    stack, status?.kubernetes_active, status?.mlflow_ready, status?.seaweedfs_ready,
+    status?.artifact_store_wired, status?.stack_provisioned,
+  ].join(':');
+
   useEffect(() => {
     const controller = createHealthSummaryController(defaultHealthSummarySource, setState);
     controllerRef.current = controller;
@@ -35,12 +48,17 @@ export const HealthSummaryPanel: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    void controllerRef.current?.observe(cluster);
+  }, [cluster]);
+
   const handleRefresh = useCallback(() => {
     void controllerRef.current?.fetch();
   }, []);
 
   return (
-    <HealthSummaryView state={state} onRefresh={handleRefresh}>
+    <HealthSummaryView state={state} onRefresh={handleRefresh}
+      changing={status?.vm_change_running ?? requested}>
       <SnapshotSupportBundle snapshotId={state.summary?.correlation_id} />
     </HealthSummaryView>
   );
@@ -59,9 +77,13 @@ const SnapshotSupportBundle: React.FC<{ snapshotId?: string }> = ({ snapshotId }
 export const HealthSummaryView: React.FC<{
   state: HealthSummaryState;
   onRefresh: () => void;
+  /** #419: the start or stop under way. No verdict taken before it says anything meanwhile. */
+  changing?: string | null;
   children?: React.ReactNode;
-}> = ({ state, onRefresh, children }) => {
-  const { t } = useTranslation();
+}> = ({ state: shown, onRefresh, changing, children }) => {
+  const { t, language } = useTranslation();
+  const changingKey = changing ? `cluster.changing.${changing}` : null;
+  const state = changingKey && shown.summary ? { ...shown, stale: true } : shown;
   const valueLabel = (value: boolean) => t(value ? 'health.value.yes' : 'health.value.no');
   const unavailable = t('health.value.unavailable');
 
@@ -114,7 +136,7 @@ export const HealthSummaryView: React.FC<{
             >
               <StatusIndicator dotClass={overallVisuals.dotClass} />
               {state.stale ? (
-                <span className="text-bodyStrong text-ink">{t('health.currentUnavailable')}</span>
+                <span className="text-bodyStrong text-ink">{t(changingKey ?? 'health.currentUnavailable')}</span>
               ) : (
                 <>
                   <span className="text-bodyStrong text-ink">
@@ -130,7 +152,7 @@ export const HealthSummaryView: React.FC<{
                   )}
                 </>
               )}
-              {state.fetchedAt && <span className="text-inkFaint">{t('health.fetchedAt', { time: state.fetchedAt })}</span>}
+              {state.fetchedAt && <span className="text-inkFaint">{t('health.fetchedAt', { time: new Date(state.fetchedAt).toLocaleTimeString(dateLocale(language)) })}</span>}
             </div>
             <HealthCorrelation snapshot={state.summary} />
             {state.stale && <p className="text-caption text-inkMuted mb-3">{t('health.previousSnapshot')}</p>}
@@ -147,8 +169,10 @@ export const HealthSummaryView: React.FC<{
                   <StatusLines lines={[
                     [t('health.colima.running'), state.summary.colima.is_running],
                     [t('health.colima.kubernetes'), state.summary.colima.kubernetes_active],
-                    // D22: a failed deploy query observed nothing about the stack.
-                    ...(state.summary.colima.stack_probe_error ? [] : [
+                    // D22: a failed deploy query observed nothing about the stack, and without
+                    // K3s there was none (#419).
+                    ...(state.summary.colima.stack_probe_error
+                      || !state.summary.colima.kubernetes_active ? [] : [
                       [t('health.colima.stackProvisioned'), state.summary.colima.stack_provisioned],
                       [t('health.colima.mlflow'), state.summary.colima.mlflow_ready],
                       [t('health.colima.seaweedfs'), state.summary.colima.seaweedfs_ready],

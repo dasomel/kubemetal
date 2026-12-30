@@ -71,12 +71,15 @@ export interface ClusterStatus {
   /** D63: `colima status` 조회 실패 — 값이 있으면 `is_running`을 포함한 위 필드는 관측값이 아니다.
    * 응답이 없었으면(#412) `kubectl_timeout:` 코드라 `errorText`로 번역한다. */
   status_probe_error: string | null;
-  /** #412: 기다리기를 그만둔 뒤 실패한 `colima start`/`stop`. 다음 start/stop이 지운다. */
+  /** #412: 기다리기를 그만둔 뒤 실패한 `colima start`/`stop`. 다음 start/stop, 또는(#419) 목표 상태
+   * (start는 VM 실행 중이고 K3s 활성, stop은 중지)가 관측되면 지운다. */
   vm_change_error: string | null;
   /** #412: 아직 실행 중인 `colima` 변경(`start_cluster`/`stop_cluster`). 이전 앱 실행 것도 포함한다. */
   vm_change_running: string | null;
   /** #412: 기다리는 시간이 지난 그 명령의 pid. 앱은 끝내지 않는다. */
   vm_change_overdue_pid: number | null;
+  /** #419: 그 pid의 실행 시간(초). 벽시계 기준이라 잠자기 시간을 포함한다. */
+  vm_change_running_seconds: number | null;
 }
 
 export interface KagentDiagnosticReport {

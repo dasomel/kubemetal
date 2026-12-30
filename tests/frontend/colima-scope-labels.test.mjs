@@ -306,3 +306,14 @@ for (const language of ['ko', 'en']) {
     assert.ok(html.includes('(ns: team-ns / kagent)'));
   });
 }
+
+// #419: the kagent view judges the VM as every screen does.
+test('the kagent UI is not offered while Colima stops', () => {
+  reset(target(MANAGED));
+  const shown = (colima) => {
+    Object.assign(globalThis, { hooks: slots(), language: 'en', colima });
+    return says(renderToStaticMarkup(React.createElement(KagentOpsView)), 'en', 'kagent.openUI');
+  };
+  assert.equal(shown({ status: ready }), true);
+  assert.equal(shown({ status: ready, requested: 'stop_cluster' }), false);
+});

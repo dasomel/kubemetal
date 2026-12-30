@@ -2,7 +2,7 @@ import React from 'react';
 import { useColima } from '../../hooks/useColima';
 import { useMetrics } from '../../hooks/useMetrics';
 import { recommendVmResources } from '../../lib/recommendVmResources';
-import { clusterView } from '../../lib/clusterView';
+import { changeKey, clusterView } from '../../lib/clusterView';
 import { useTranslation } from '../../i18n/i18nContext';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
 import type { OperationSummary } from '../../types/ipc';
@@ -14,7 +14,10 @@ interface ClusterControlProps {
 }
 
 export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false }) => {
-  const { status, failed, loading, actionMessage, startCluster, stopCluster } = useColima();
+  const {
+    status, failed, requested, deployingColima, actionMessage, startCluster, stopCluster,
+  } = useColima();
+  const loading = !!requested;
   const metrics = useMetrics();
   const { t } = useTranslation();
   const [confirmingStop, setConfirmingStop] = React.useState(false);
@@ -23,23 +26,28 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
   const { cpu, memoryGb } = recommendVmResources(totalRam);
 
   // D63, #412: a status that was not read (yet) is not "stopped", and says nothing about K3s.
-  const view = clusterView(status, failed);
-  const isRunning = view === 'running';
-  const k8sActive = isRunning && (status?.kubernetes_active ?? false);
-  const unknownText = view === 'checking' ? t('cluster.checking') : view === 'unread' ? t('cluster.unknown') : null;
+  const view = clusterView(status, failed, requested);
+  const changing = changeKey(view);
+  // While it changes, the button of the change under way stays, disabled.
+  const isRunning = view === 'running' || view === 'stopping'
+    || (view === 'changing' && (status?.is_running ?? false));
+  const k8sActive = view === 'running' && (status?.kubernetes_active ?? false);
   // #412: a start or stop that still runs, one of an earlier app run included, is what the VM
-  // is doing now, whatever `colima status` answers meanwhile.
-  const changing = status?.vm_change_running ?? null;
-  const changingText = changing ? t(`cluster.changing.${changing}`) : null;
+  // is doing now. #419: also between the click and the first read that sees it.
+  const unknownText = changing ? t(changing)
+    : view === 'checking' ? t('cluster.checking') : view === 'unread' ? t('cluster.unknown') : null;
   // Past the wait nothing here ends it: the way to is shown, as a command and not a button.
   const overduePid = status?.vm_change_overdue_pid ?? null;
   const overdue = overduePid !== null && (
     <p className="w-full text-caption text-warning wrap-anywhere">
-      {t('cluster.changing.overdue', { pid: overduePid })}
+      {t('cluster.changing.overdue', {
+        pid: overduePid,
+        minutes: Math.floor((status?.vm_change_running_seconds ?? 0) / 60),
+      })}
     </p>
   );
   const vmDot = changing ? 'bg-warning' : unknownText ? 'bg-inkFaint' : isRunning ? 'bg-success' : 'bg-danger';
-  const vmText = changingText ?? unknownText ?? (isRunning ? t('cluster.running') : t('cluster.stopped'));
+  const vmText = unknownText ?? (isRunning ? t('cluster.running') : t('cluster.stopped'));
 
   const handleStop = async () => {
     setConfirmingStop(true);
@@ -72,7 +80,7 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
         {isRunning && (
           <button
             onClick={() => void handleStop()}
-            disabled={loading || confirmingStop || !!changing}
+            disabled={loading || confirmingStop || changing !== null || deployingColima}
             className="shrink-0 px-3 py-1.5 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-inkMuted text-caption rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3.5 h-3.5" />}
@@ -139,7 +147,7 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
         {!isRunning ? (
           <button
             onClick={() => startCluster(cpu, memoryGb)}
-            disabled={loading || !metrics || view === 'checking' || !!changing}
+            disabled={loading || !metrics || view === 'checking' || changing !== null}
             className="flex-1 py-2.5 px-4 bg-primaryStrong hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-inverse text-bodyStrong rounded-md transition-all flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           >
             {loading ? (
@@ -152,7 +160,7 @@ export const ClusterControl: React.FC<ClusterControlProps> = ({ compact = false 
         ) : (
           <button
             onClick={() => void handleStop()}
-            disabled={loading || confirmingStop || !!changing}
+            disabled={loading || confirmingStop || changing !== null || deployingColima}
             className="flex-1 py-2.5 px-4 bg-dangerStrong hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-inverse text-bodyStrong rounded-md transition-all flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           >
             {loading ? (

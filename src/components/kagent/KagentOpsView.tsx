@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { useManagedColimaContext } from '../../hooks/useDeployTarget';
 import { useColima } from '../../hooks/useColima';
+import { clusterView } from '../../lib/clusterView';
+import { dateLocale } from '../../lib/dateLocale';
 import { forwardsChanged } from '../../hooks/useForwards';
 import { useTranslation } from '../../i18n/i18nContext';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
@@ -46,8 +48,8 @@ const ACTION_TONES = {
 type ActionTone = keyof typeof ACTION_TONES;
 
 export const KagentOpsView: React.FC = () => {
-  const { status: cluster } = useColima();
-  const { t } = useTranslation();
+  const { status: cluster, requested } = useColima();
+  const { t, language } = useTranslation();
   const { context: managedContext, error: managedContextError } = useManagedColimaContext();
   const [subTab, setSubTab] = useState<SubTab>('diagnostics');
   const [contexts, setContexts] = useState<string[]>([]);
@@ -101,7 +103,7 @@ export const KagentOpsView: React.FC = () => {
       const res = await invoke<KagentDiagnosticReport>('get_kagent_diagnostics', { context: ctx });
       if (ctx !== selected.current) return;
       setReport(res);
-      setFetchedAt(new Date().toLocaleTimeString());
+      setFetchedAt(new Date().toLocaleTimeString(dateLocale(language)));
       setError(null);
       // 탭을 열지 않아도 사이드바 배지가 최신 상태를 알 수 있도록 브로드캐스트한다(Feature C).
       publishKagentDiagnostics(res, new Date().toISOString());
@@ -253,7 +255,7 @@ export const KagentOpsView: React.FC = () => {
             </select>
           </div>
 
-          {cluster?.is_running && (
+          {clusterView(cluster, false, requested) === 'running' && (
             <button
               type="button"
               disabled={uiBusy || !selectedContext}

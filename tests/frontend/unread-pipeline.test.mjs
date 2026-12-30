@@ -47,6 +47,7 @@ const running = {
   mlflow_ready: false,
   seaweedfs_ready: false,
   artifact_store_wired: false,
+  stack_provisioned: true,
   stack_probe_error: null,
   status_probe_error: null,
 };
@@ -62,14 +63,14 @@ for (const language of ['ko', 'en']) {
   const word = (key) => translations[language][key];
   test(`${language}: an unread stack is unknown, not "not ready"`, () => {
     const read = render(language, {});
-    assert.ok(read.includes('Not Ready') && !read.includes(word('pipeline.infraUnknown')), read);
+    assert.ok(read.includes(word('stack.notReady')) && !read.includes(word('pipeline.infraUnknown')), read);
     for (const patch of [
       { stack_probe_error: 'kubectl get deploy failed: refused' },
       { is_running: false, status_probe_error: 'colima status failed' },
     ]) {
       const html = render(language, patch);
       assert.ok(html.includes(word('pipeline.infraUnknown')), html);
-      assert.ok(!html.includes('Not Ready') && !html.includes(word('pipeline.infraHintProvision')), html);
+      assert.ok(!html.includes(word('stack.notReady')) && !html.includes(word('pipeline.infraHintProvision')), html);
       if (patch.stack_probe_error) assert.ok(html.includes('refused'), html);
     }
   });

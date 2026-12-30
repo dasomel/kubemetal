@@ -27,7 +27,8 @@ test('every reader of the stack or VM state looks at why it was not read', () =>
     // #412: `clusterView` looks at `status_probe_error` for them.
     assert.match(text, /status_probe_error|clusterView\(/, `${path} status_probe_error`);
     if (path !== 'components/dashboard/ClusterControl.tsx') {
-      assert.ok(text.includes('stack_probe_error'), `${path} stack_probe_error`);
+      // #419: `stackView` looks at `stack_probe_error` for them.
+      assert.match(text, /stack_probe_error|stackView\(/, `${path} stack_probe_error`);
     }
   }
   assert.ok(read('components/pipeline/PipelineView.tsx').includes('pipeline.infraUnknown'));

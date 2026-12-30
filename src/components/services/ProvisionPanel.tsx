@@ -6,7 +6,7 @@ import { useHostPorts } from '../../hooks/useHostPorts';
 import { usePrefect } from '../../hooks/usePrefect';
 import { useServiceAccess } from '../../hooks/useServiceAccess';
 import { useForwards } from '../../hooks/useForwards';
-import { clusterView } from '../../lib/clusterView';
+import { changeKey, clusterView, serviceKey, stackKnown, stackView } from '../../lib/clusterView';
 import { useTranslation } from '../../i18n/i18nContext';
 import { errorText } from '../../lib/forwardRefusal';
 import { confirmDeployOperation } from '../../lib/confirmDeployOperation';
@@ -25,7 +25,9 @@ export const ProvisionPanel: React.FC<{
   const {
     status,
     failed: statusFailed,
-    loading,
+    deploying,
+    requested,
+    stackOutdated,
     provisionStack,
     startPortForward,
     stopPortForward,
@@ -79,16 +81,22 @@ export const ProvisionPanel: React.FC<{
       ? t('provision.port', { port: keys.map((key) => ports[key]).join('/') })
       : t('provision.portUnknown');
 
-  const { target, managedContext, isColima } = useDeployTarget();
+  const { target, managedContext } = useDeployTarget();
+  // Both target and managedContext must be known before treating the target as external; while
+  // either is missing or failed to load, fail safe toward Colima (no false L1 banner, no
+  // forwarding during a Colima change, and Prefect masked on change / noK3s).
+  const externalTarget = isExternalTarget(target, managedContext);
 
-  const view = clusterView(status, statusFailed);
+  const view = clusterView(status, statusFailed, requested);
+  const stack = stackView(view, status, stackOutdated);
+  const changing = changeKey(view);
   const isRunning = view === 'running';
   const k8sActive = status?.kubernetes_active ?? false;
 
   // colima 대상일 때만 VM 기동을 전제로 한다. 외부 클러스터는 이 앱이 수명주기를
   // 소유하지 않으므로 colima 상태로 버튼을 막으면 영영 배포할 수 없다(D26).
-  const clusterUsable = isColima ? isRunning && k8sActive : true;
-  const isL1 = !isColima && (target?.integration_level ?? 'agent-only') === 'agent-only';
+  const clusterUsable = externalTarget ? true : isRunning && k8sActive;
+  const isL1 = externalTarget && (target?.integration_level ?? 'agent-only') === 'agent-only';
 
   // 브리지 주소를 하드코딩하지 않는다 — 대상마다 다르고, 미검증이면 그 사실을 드러내야 한다.
   const bridgeLabel =
@@ -103,11 +111,17 @@ export const ProvisionPanel: React.FC<{
   // D63, #412: a stack that was not read (yet) is not "not ready".
   const stackError = status?.stack_probe_error ?? null;
   const stackUnread = !!stackError || view === 'unread';
-  const stackUnknownText = view === 'checking' ? t('cluster.checking') : stackUnread ? t('provision.stackUnknown') : null;
+  const shownStackError = stack === 'unread' ? stackError : null;
+  // #419: the same words as the pipeline, and nothing shows as up unless the stack was read.
+  const known = stackKnown(stack);
+  const mlflowUp = known && mlflowReady;
+  const seaweedfsUp = known && seaweedfsReady;
+  const mlflowText = t(serviceKey(stack, mlflowReady, status?.mlflow_progressing));
+  const seaweedfsText = t(serviceKey(stack, seaweedfsReady, status?.seaweedfs_progressing));
 
   // 상태 카드의 MLflow/SeaweedFS는 항상 colima의 것이고 배포 버튼은 저장된 대상에 작동한다(#374).
   // 대상과 관리 컨텍스트를 둘 다 알기 전에는 외부 대상이라고 단정하지 않는다.
-  const showColimaStatusNote = isExternalTarget(target, managedContext);
+  const showColimaStatusNote = externalTarget;
 
   // 대시보드 카드이므로 마운트(탭 진입) 시 조회하고, 조회에 실패한 동안에만 30초마다 다시 읽는다.
   const { status: prefectStatus, failed: prefectFailed, refresh: refreshPrefect } = usePrefect(false);
@@ -120,7 +134,10 @@ export const ProvisionPanel: React.FC<{
   // shows as up (#387). That is not "Not Ready": the server was read as ready (#412).
   const prefectUp = prefectReady && prefectForward?.state === 'saved';
   const prefectError = prefectStatus?.server_probe_error ?? null;
-  const prefectText = prefectError || prefectFailed
+  // #419: the server in Colima is on its way up or down with it, or has no K3s to run in.
+  const prefectOfColima = externalTarget ? null
+    : changing ? t(changing) : stack === 'noK3s' ? t('stack.noK3s') : null;
+  const prefectText = prefectOfColima ?? (prefectError || prefectFailed
     ? t('provision.stackUnknown')
     : !prefectStatus
       ? t('cluster.checking')
@@ -129,7 +146,7 @@ export const ProvisionPanel: React.FC<{
         // An unread forward list says nothing about whether there is one.
         : prefectUp || !forwardsLoaded || forwardsFailed
           ? t('provision.prefectReady')
-          : t('provision.prefectNotForwarded');
+          : t('provision.prefectNotForwarded'));
 
   // #403: one read at mount would keep an error that the cluster has since left behind.
   // `forwards` is new on every read of them, which is when an external target may be back.
@@ -148,7 +165,10 @@ export const ProvisionPanel: React.FC<{
     }
 
     if (confirmed) {
-      await provisionStack(confirmed);
+      const intoColima = managedContext !== null
+        ? confirmed.context === managedContext
+        : confirmed.risk_class === 'local';
+      await provisionStack(confirmed, intoColima);
     }
   };
 
@@ -188,11 +208,11 @@ export const ProvisionPanel: React.FC<{
           </div>
           <div className="flex flex-col items-end gap-1">
             <div className="flex items-center gap-1.5 text-caption text-inkMuted">
-              <span className={`w-2 h-2 rounded-full ${mlflowReady ? 'bg-success' : 'bg-inkFaint'}`} />
-              <span>{stackUnknownText ? stackUnknownText : mlflowReady ? t('provision.mlflowReady') : t('provision.mlflowNotReady')}</span>
+              <span className={`w-2 h-2 rounded-full ${mlflowUp ? 'bg-success' : 'bg-inkFaint'}`} />
+              <span>{mlflowText}</span>
             </div>
             {/* One line says that neither was read. */}
-            {!stackUnknownText && (
+            {known && (
               <div className={`flex items-center gap-1.5 text-caption ${artifactStoreWired ? 'text-success' : 'text-inkFaint'}`}>
                 <span className={`w-2 h-2 rounded-full ${artifactStoreWired ? 'bg-success' : 'bg-inkFaint'}`} />
                 <span>{artifactStoreWired ? t('provision.seaweedWired') : t('provision.seaweedPending')}</span>
@@ -208,8 +228,8 @@ export const ProvisionPanel: React.FC<{
             <div className="text-caption text-inkFaint mt-0.5">{portLabel('seaweedfs-s3', 'seaweedfs-filer')}</div>
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
-            <span className={`w-2 h-2 rounded-full ${seaweedfsReady ? 'bg-success' : 'bg-inkFaint'}`} />
-            <span>{stackUnknownText ? stackUnknownText : seaweedfsReady ? t('provision.seaweedReady') : t('provision.seaweedNotReady')}</span>
+            <span className={`w-2 h-2 rounded-full ${seaweedfsUp ? 'bg-success' : 'bg-inkFaint'}`} />
+            <span>{seaweedfsText}</span>
           </div>
         </div>
 
@@ -237,14 +257,19 @@ export const ProvisionPanel: React.FC<{
             <div className="text-caption text-inkFaint mt-0.5">{portLabel('prefect')}</div>
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
-            <span className={`w-2 h-2 rounded-full ${prefectElsewhere ? 'bg-warning' : prefectUp ? 'bg-success' : 'bg-inkFaint'}`} />
+            <span className={`w-2 h-2 rounded-full ${prefectElsewhere ? 'bg-warning' : prefectUp && !prefectOfColima ? 'bg-success' : 'bg-inkFaint'}`} />
             <span>{prefectElsewhere ?? prefectText}</span>
           </div>
         </div>
       </div>
 
-      {(stackError ?? prefectError) && (
-        <p className="text-caption text-warning mb-4 break-words">{errorText(stackError ?? prefectError, t)}</p>
+      {stack === 'noK3s' && (
+        <p className="text-caption text-warning mb-4">{t('stack.noK3sAdvice')}</p>
+      )}
+
+      {/* An error read for the target saved before says nothing about this one. */}
+      {(shownStackError ?? prefectError) && (
+        <p className="text-caption text-warning mb-4 break-words">{errorText(shownStackError ?? prefectError, t)}</p>
       )}
 
       {deployError && (
@@ -257,7 +282,7 @@ export const ProvisionPanel: React.FC<{
       <div className="flex flex-wrap gap-3 mb-4">
         <button
           onClick={() => void handleProvision()}
-          disabled={loading || confirmingProvision || !clusterUsable || isL1}
+          disabled={deploying || confirmingProvision || !clusterUsable || isL1}
           className="py-2.5 px-4 bg-primaryStrong hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-inverse text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
           <Zap className="w-3.5 h-3.5" />
@@ -267,7 +292,7 @@ export const ProvisionPanel: React.FC<{
         <button
           onClick={() => void startPortForward().then(refreshPorts)}
           aria-label={forwardingName}
-          disabled={loading || !clusterUsable}
+          disabled={deploying || !clusterUsable}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-ink text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
           <Radio className={`w-3.5 h-3.5 ${forwardingWarns ? 'text-warning' : 'text-primary'}`} />
@@ -276,7 +301,7 @@ export const ProvisionPanel: React.FC<{
 
         <button
           onClick={() => void stopPortForward().then(refreshPorts)}
-          disabled={loading || (!clusterUsable && !forwardsFailed && !canStopForwards(forwards))}
+          disabled={deploying || (!clusterUsable && !forwardsFailed && !canStopForwards(forwards))}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-inkMuted text-bodyStrong rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
           {t('provision.stopForwardingBtn')}

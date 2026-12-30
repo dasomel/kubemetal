@@ -23,7 +23,7 @@ const stubs = {
   useDeployTarget: `export const onDeployTargetSaved = (fn) => {
     globalThis.saved.add(fn); return () => globalThis.saved.delete(fn); };`,
   i18nContext: `export const useTranslation = () => ({ t: (key) => key });`,
-  dialog: 'export const message = async () => {};',
+  dialog: 'export const message = async (text) => { globalThis.said?.push(text); };',
   useForwards: 'export const forwardsChanged = () => {};',
 };
 registerHooks({ resolve(specifier, context, next) {
@@ -86,7 +86,7 @@ test('one read and one poll for all views, changes drop a running read', async (
   assert.equal(reads.length, 1, 'a hung read is not joined by another');
 
   // A change does not wait for the hung read, and drops its answer.
-  await users[0].startCluster(2, 4);
+  const started = users[0].startCluster(2, 4);
   await flush();
   assert.equal(starts, 1);
   assert.equal(reads.length, 2);
@@ -94,6 +94,7 @@ test('one read and one poll for all views, changes drop a running read', async (
   await flush();
   assert.equal(now().status, null, 'the dropped answer');
   reads[1].resolve({ is_running: true });
+  await started;
   await flush();
   assert.equal(now().status.is_running, true);
 
@@ -128,10 +129,11 @@ test('one read and one poll for all views, changes drop a running read', async (
   // Stopping drops a read that runs.
   await poll(1);
   assert.equal(reads.length, 6);
-  await users[0].stopCluster();
+  const stopped = users[0].stopCluster();
   await flush();
   assert.equal(reads.length, 7);
   reads[6].resolve({ is_running: false });
+  await stopped;
   await flush();
 
   // The last view takes the poll with it.
@@ -310,5 +312,84 @@ test('a running runner is read every 5 s', async (t) => {
     await flush();
   }
   assert.equal(reads - before, 6);
+  globalThis.unmounts.splice(0).forEach((end) => end());
+});
+
+// #419: a start under way belongs to all views, and lasts until a read has seen its end.
+test('the requested start or stop is shared and held until a fresh read', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  t.mock.method(console, 'error', () => {});
+  Object.assign(globalThis, { unmounts: [], saved: new Set(), peek: false });
+  const { useColima } = await import(new URL('hooks/useColima.js?requested', output));
+  const reads = [];
+  let finish;
+  globalThis.invoke = (name) => {
+    if (name === 'get_cluster_status') return new Promise((resolve) => reads.push(resolve));
+    return new Promise((resolve) => { finish = resolve; });
+  };
+  const peek = () => {
+    const mark = globalThis.unmounts.length;
+    const result = useColima();
+    globalThis.unmounts.splice(mark).forEach((end) => end());
+    return result;
+  };
+  const card = useColima();
+  await flush();
+  reads[0]({ is_running: false });
+  await flush();
+  const running = card.startCluster(2, 4);
+  // Another view, mounted after the click: the same start.
+  assert.equal(peek().requested, 'start_cluster');
+  assert.equal(peek().actionMessage, 'cluster.toast.starting');
+  globalThis.said = [];
+  finish();
+  await flush();
+  assert.deepEqual(globalThis.said, [], 'the screens still say starting');
+  assert.equal(peek().requested, 'start_cluster', 'the state read before the start ended');
+  // Another change overtakes the read: its answer is still awaited.
+  const stale = reads.length;
+  [...globalThis.saved].forEach((fn) => fn());
+  await flush();
+  assert.equal(reads.length, stale + 1);
+  reads[stale - 1]({ is_running: false });
+  await flush();
+  assert.equal(peek().requested, 'start_cluster', 'a dropped read ends nothing');
+  assert.equal(peek().stackOutdated, true, 'the stack of the target saved before');
+  reads[stale]({ is_running: true });
+  await running;
+  await flush();
+  assert.deepEqual(globalThis.said, ['cluster.toast.started']);
+  assert.deepEqual([peek().requested, peek().stackOutdated], [null, false]);
+
+  // A stop is a stop, and a deploy beside it neither ends it nor outlives itself.
+  const commands = {};
+  globalThis.invoke = (name) => {
+    if (name === 'get_cluster_status') return new Promise((resolve) => reads.push(resolve));
+    return new Promise((resolve) => { commands[name] = resolve; });
+  };
+  const stopping = card.stopCluster();
+  const confirmed = { context: 'c', namespace: 'n', operation_id: 'o' };
+  const deploying = card.provisionStack(confirmed, true);
+  assert.deepEqual([peek().requested, peek().actionMessage, peek().deploying,
+    peek().deployingColima], ['stop_cluster', 'cluster.toast.stopping', true, true]);
+  commands.provision_mlops_stack('');
+  await deploying;
+  assert.deepEqual([peek().requested, peek().deploying, peek().deployingColima],
+    ['stop_cluster', false, false]);
+  // No read answers: the dialog comes all the same, and the screens go on saying stopping.
+  globalThis.said = [];
+  commands.stop_cluster();
+  await flush();
+  t.mock.timers.tick(9_999);
+  await flush();
+  assert.deepEqual(globalThis.said, []);
+  t.mock.timers.tick(1);
+  await stopping;
+  assert.deepEqual(globalThis.said, ['cluster.toast.stopped']);
+  assert.equal(peek().requested, 'stop_cluster');
+  reads.at(-1)({ is_running: false });
+  await flush();
+  assert.equal(peek().requested, null);
+  delete globalThis.said;
   globalThis.unmounts.splice(0).forEach((end) => end());
 });
