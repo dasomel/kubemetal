@@ -299,7 +299,8 @@ async fn cluster_status(
 /// Whether the VM is observed where the failed `colima start` or `stop` was meant to bring it.
 fn made(failure: &str, status: &ClusterStatus) -> bool {
     status.status_probe_error.is_none()
-        && ((failure.starts_with("colima start:") && status.is_running)
+        // `colima start` always asks for Kubernetes: a VM up without it is not what was asked.
+        && ((failure.starts_with("colima start:") && status.is_running && status.kubernetes_active)
             || (failure.starts_with("colima stop:") && !status.is_running))
 }
 
@@ -1694,20 +1695,47 @@ mod bounded_tests {
     #[tokio::test]
     async fn a_late_failure_is_dropped_once_the_vm_is_seen_where_it_was_meant_to_be() {
         static FAILED: VmFailure = std::sync::Mutex::new(None);
-        const RUNNING: &str = "echo '{\"kubernetes\":false}'";
+        // A VM that is up without K3s is not what `colima start` was asked for.
+        const NO_K3S: &str = "echo '{\"kubernetes\":false}'";
         const STOPPED: &str = "echo 'colima is not running' >&2\nexit 1";
         const UNREAD: &str = "echo 'broken pipe' >&2\nexit 1";
         for (why, keeps, ends) in [
-            ("colima start: no space", STOPPED, RUNNING),
-            ("colima stop: timeout", RUNNING, STOPPED),
+            ("colima start: no space", STOPPED, None),
+            ("colima start: no k3s", NO_K3S, None),
+            ("colima stop: timeout", NO_K3S, Some(STOPPED)),
         ] {
             *FAILED.lock().unwrap() = Some(why.into());
-            for (script, shown) in [(keeps, true), (UNREAD, true), (ends, false), (keeps, false)] {
+            let seen = [(keeps, true), (UNREAD, true)].into_iter().chain(
+                ends.into_iter()
+                    .flat_map(|ends| [(ends, false), (keeps, false)]),
+            );
+            for (script, shown) in seen {
                 let (_stand, colima) = stand_in(script);
                 let status = cluster_status(colima, crate::test_wait::HANG_LIMIT, None, 0, &FAILED);
                 let kept = status.await.unwrap().vm_change_error;
                 assert_eq!(kept.as_deref(), shown.then_some(why), "{why}: {script}");
             }
+        }
+    }
+
+    /// What counts as reached: for a start, a VM that runs with the K3s that was asked for.
+    #[test]
+    fn a_start_is_made_only_with_k3s_and_a_stop_only_with_the_vm_down() {
+        let status = |is_running, kubernetes_active, unread: Option<&str>| ClusterStatus {
+            is_running,
+            kubernetes_active,
+            ..not_running_status(unread.map(String::from))
+        };
+        for (running, k3s, unread, started, stopped) in [
+            (true, true, None, true, false),
+            (true, false, None, false, false),
+            (false, false, None, false, true),
+            (false, false, Some("no answer"), false, false),
+        ] {
+            let seen = status(running, k3s, unread);
+            let case = format!("running={running} k3s={k3s} unread={unread:?}");
+            assert_eq!(made("colima start: x", &seen), started, "{case}");
+            assert_eq!(made("colima stop: x", &seen), stopped, "{case}");
         }
     }
 
@@ -1717,7 +1745,7 @@ mod bounded_tests {
         static FAILED: VmFailure = std::sync::Mutex::new(None);
         let (stand, colima) = stand_in(
             "echo > \"$DIR/asked\"\nwhile [ -d \"$DIR\" ] && [ ! -f \"$DIR/go\" ]; do sleep 0.05; done\n\
-             echo '{\"kubernetes\":false}'",
+             echo 'colima is not running' >&2\nexit 1",
         );
         let read = cluster_status(colima, crate::test_wait::HANG_LIMIT, None, 0, &FAILED);
         let fail = async {
@@ -1725,13 +1753,13 @@ mod bounded_tests {
                 stand.0.join("asked").exists().then_some(())
             })
             .await;
-            *FAILED.lock().unwrap() = Some("colima start: late".into());
+            *FAILED.lock().unwrap() = Some("colima stop: late".into());
             std::fs::write(stand.0.join("go"), "").unwrap();
         };
         let (status, ()) = tokio::join!(read, fail);
         assert_eq!(
             status.unwrap().vm_change_error.as_deref(),
-            Some("colima start: late")
+            Some("colima stop: late")
         );
     }
 

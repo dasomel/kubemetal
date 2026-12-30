@@ -731,3 +731,25 @@ test('a change of the cluster reads the summary again, not the first state', asy
   await controller.observe('running:rollingOut');
   assert.equal(reads, 3);
 });
+
+// #419: states can change faster than the backend answers.
+test('changes during a read queue one read, and the answer in between is shown as old', async () => {
+  const answers = [];
+  const published = [];
+  const controller = createHealthSummaryController(
+    { fetchSummary: () => new Promise((resolve) => answers.push(resolve)) },
+    (state) => published.push(state));
+  const first = controller.fetch();
+  void controller.observe('a');
+  for (let i = 0; i < 20; i += 1) void controller.observe(i % 2 ? 'a' : 'b');
+  assert.equal(answers.length, 1, 'one read at a time');
+  answers[0]({ correlation_id: 'one' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answers.length, 2, 'one more behind it');
+  const shown = controller.getState();
+  assert.deepEqual([shown.summary.correlation_id, shown.stale], ['one', true]);
+  answers[1]({ correlation_id: 'two' });
+  await first;
+  const last = controller.getState();
+  assert.deepEqual([last.summary.correlation_id, last.stale, answers.length], ['two', false, 2]);
+});

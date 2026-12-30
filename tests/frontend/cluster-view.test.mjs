@@ -18,12 +18,12 @@ const i18n = `export const useTranslation = () => ({ t: (key, params = {}) =>
 
 // Views rendered with stand-in hooks (a static render runs no effects).
 const stubs = {
-  useColima: `export const useColima = () => ({ ...globalThis.cluster, loading: false });
+  useColima: `export const useColima = () => ({ ...globalThis.cluster, ...globalThis.hook });
     export const clusterChanged = () => {};`,
   usePrefect: `export const usePrefect = () => ({ status: null, failed: globalThis.prefectFailed,
     evalResults: [], evalError: null, ...globalThis.prefect });`,
   useDeployTarget: `export const useDeployTarget = () => ({ target: null, managedContext: 'c',
-    isColima: true }); export const useExternalTarget = () => false;
+    isColima: globalThis.external !== true }); export const useExternalTarget = () => false;
     export const useExternalFullStack = () => globalThis.fullStack === true;
     export const onDeployTargetSaved = () => () => {};`,
   useForwards: `export const useForwards = () => ({ forwards: globalThis.forwards ?? [],
@@ -53,7 +53,9 @@ registerHooks({ resolve(specifier, context, next) {
     if (parent.endsWith('/App.js')) {
       if (appOnly[name]) return data(appOnly[name]);
       if (specifier === 'react') {
-        return data(`export default {}; export const useState = (v) => [v, () => {}];
+        // The dock is open: its lines are part of what the app says.
+        return data(`export default {};
+          export const useState = (v) => [v === false ? true : v, () => {}];
           export const useEffect = () => {};`);
       }
     }
@@ -91,7 +93,9 @@ const states = {
 };
 const render = (view, state, language, props) => {
   Object.assign(globalThis, { cluster: states[state], language, prefectFailed: false });
-  const html = renderToStaticMarkup(React.createElement(views[view], props));
+  const html = renderToStaticMarkup(
+    React.createElement(views[view === 'kagent' ? 'pipeline' : view], props));
+  if (view === 'kagent') return html.split('<h3').at(-1);
   // Other stages of the pipeline wait for their own reasons: look at the infrastructure card.
   return view === 'pipeline' && state !== 'running'
     ? html.split('<h3')[1] : html;
@@ -315,13 +319,34 @@ const matrix = {
   rollingOut: [{ status: stack({ artifact_store_wired: true, mlflow_progressing: true,
     seaweedfs_progressing: true }) },
     'pipeline.infraRollingOut', 'stack.rollingOut', 'dashboard.bannerRollingOut'],
+  mlflowRolling: [{ status: stack({ artifact_store_wired: true, seaweedfs_ready: true,
+    mlflow_progressing: true }) }, 'pipeline.infraRollingOut',
+    ['stack.rollingOut', 'stack.ready'], 'dashboard.bannerRollingOut'],
+  seaweedRolling: [{ status: stack({ artifact_store_wired: true, mlflow_ready: true,
+    seaweedfs_progressing: true }) }, 'pipeline.infraRollingOut',
+    ['stack.ready', 'stack.rollingOut'], 'dashboard.bannerRollingOut'],
+  // One on its way and the other down is no rollout.
+  rollingAndDown: [{ status: stack({ artifact_store_wired: true, mlflow_progressing: true }) },
+    'pipeline.infraRunningPending', ['stack.rollingOut', 'stack.notReady'],
+    'dashboard.bannerProvision'],
+  withoutMlflow: [{ status: stack({ artifact_store_wired: true, seaweedfs_ready: true }) },
+    'pipeline.infraRunningPending', ['stack.notReady', 'stack.ready'], 'dashboard.bannerProvision'],
+  withoutSeaweed: [{ status: stack({ artifact_store_wired: true, mlflow_ready: true }) },
+    'pipeline.infraRunningPending', ['stack.ready', 'stack.notReady'], 'dashboard.bannerProvision'],
+  // A new rollout beside available replicas: it serves.
+  readyAndProgressing: [{ status: stack({ ...both, artifact_store_wired: true,
+    mlflow_progressing: true }) }, 'pipeline.infraReady', 'stack.ready', 'dashboard.bannerReady'],
+  // What a read observed counts before what was asked for.
+  observedStop: [{ status: { ...down, vm_change_running: 'stop_cluster' },
+    requested: 'start_cluster' }, 'cluster.changing.stop_cluster',
+    'cluster.changing.stop_cluster', 'dashboard.banner.stopping'],
   wiredNotReady: [{ status: stack({ artifact_store_wired: true }) },
     'pipeline.infraRunningPending', 'stack.notReady', 'dashboard.bannerProvision'],
   stackReady: [{ status: stack({ ...both, artifact_store_wired: true }) },
     'pipeline.infraReady', 'stack.ready', 'dashboard.bannerReady'],
   // Without K3s nothing was asked about the deployments.
   noK3s: [{ status: stack({ kubernetes_active: false, stack_provisioned: false }) },
-    'pipeline.infraRunningPending', 'stack.notReady', 'dashboard.bannerProvision'],
+    'pipeline.infraNoK3s', 'stack.noK3s', 'stack.noK3sAdvice'],
   stackUnread: [{ status: stack({ stack_probe_error: 'refused' }) },
     'pipeline.infraUnknown', 'provision.stackUnknown', 'dashboard.bannerStackUnknown'],
   notRead: [{ status: null }, 'cluster.checking', 'cluster.checking', 'dashboard.bannerChecking'],
@@ -353,19 +378,26 @@ for (const language of ['ko', 'en']) {
   const w = (key) => translations[language][key].replaceAll("'", '&#x27;');
   test(`${language}: dashboard and pipeline tell the same state`, () => {
     for (const [name, [, pipeline, card, banner]] of Object.entries(matrix)) {
-      for (const key of [pipeline, card, banner]) assert.ok(translations[language][key], key);
+      for (const key of [pipeline, ...[card].flat(), banner]) assert.ok(translations[language][key], key);
       const infra = render('pipeline', name, language);
       assert.ok(infra.includes(`>${w(pipeline)}<`), `${name} pipeline: ${infra}`);
       const panel = render('panel', name, language);
-      for (const [from, to] of [['provision.mlflowTracking', 'provision.seaweedfsStorage'],
-        ['provision.seaweedfsStorage', 'provision.macGpuBridge']]) {
+      const words = [card].flat();
+      for (const [index, [from, to]] of [['provision.mlflowTracking', 'provision.seaweedfsStorage'],
+        ['provision.seaweedfsStorage', 'provision.macGpuBridge']].entries()) {
         const part = panel.split(w(from))[1].split(w(to))[0];
-        assert.ok(part.includes(`<span>${w(card)}</span>`), `${name} ${from}: ${part}`);
-        // The MLflow card has a second dot, for the artifact store's wiring.
-        if (name !== 'stackReady' && from === 'provision.seaweedfsStorage') {
-          assert.ok(!part.includes('bg-success'), `${name}: ${part}`);
-        }
+        const word = words[index] ?? words[0];
+        assert.ok(part.includes(`<span>${w(word)}</span>`), `${name} ${from}: ${part}`);
+        // A green dot exactly where the card says ready.
+        assert.equal(part.includes(`bg-success"></span><span>${w(word)}</span>`),
+          word === 'stack.ready', `${name} ${from}: ${part}`);
       }
+      // The wiring line only for a stack whose deployments were read.
+      const readStack = card !== 'stack.noK3s' && words[0].startsWith('stack.');
+      assert.equal(panel.includes(w('provision.seaweedWired'))
+        || panel.includes(w('provision.seaweedPending')), readStack, `${name}: wiring line`);
+      assert.equal(infra.includes(w('pipeline.infraHintProvision').replaceAll('&', '&amp;')),
+        ['pipeline.infraRunningPending', 'pipeline.infraNotDeployed'].includes(pipeline), name);
       assert.ok(render('app', name, language).includes(w(banner)), `${name} banner`);
     }
   });
@@ -397,10 +429,102 @@ for (const language of ['ko', 'en']) {
     assert.ok(!html.includes(w('health.state.ready')) && !html.includes('bg-success'), html);
   });
 
+  test(`${language}: a VM without K3s says what to do on every screen`, () => {
+    for (const view of ['app', 'pipeline', 'panel']) {
+      assert.ok(render(view, 'noK3s', language).includes(w('stack.noK3sAdvice')), view);
+    }
+    const kagent = render('kagent', 'noK3s', language);
+    assert.ok(kagent.includes(w('stack.noK3s')) && !kagent.includes(w('pipeline.kagentCheckTab')));
+    globalThis.language = language;
+    const state = { summary: { ...health, colima: states.noK3s.status }, error: null,
+      fetchedAt: null, loading: false, stale: false, outdated: false };
+    const summary = renderToStaticMarkup(React.createElement(HealthSummaryView,
+      { state, onRefresh() {} }));
+    for (const key of ['health.colima.mlflow', 'health.colima.artifactStore']) {
+      assert.ok(!summary.includes(w(key)), key);
+    }
+  });
+
+  test(`${language}: the kagent stage and the dock follow a change`, () => {
+    assert.ok(render('kagent', 'stopping', language).includes('bg-warning'));
+    assert.ok(render('kagent', 'running', language).includes('bg-inkFaint'));
+    const app = render('app', 'clickedStop', language);
+    assert.equal(app.split(w('dashboard.banner.stopping')).length - 1, 2, 'banner and dock');
+    // A stop keeps the layout of a running cluster: the small card.
+    assert.ok(!app.includes(w('cluster.vmSpecLabel')));
+    assert.ok(render('app', 'stopped', language).includes(w('cluster.vmSpecLabel')));
+  });
+
+  test(`${language}: the card keeps the stop button during a stop, and the K3s dot is honest`, () => {
+    for (const props of [undefined, { compact: true }]) {
+      const html = render('control', 'stopping', language, props);
+      assert.ok(html.includes(w(props ? 'cluster.stop' : 'cluster.stopBtn')), html);
+      assert.ok(!html.includes(w('cluster.startBtn')), html);
+      assert.ok(html.includes('w-1.5 h-1.5 rounded-full bg-inkFaint'), html);
+      assert.ok(render('control', 'running', language, props)
+        .includes('w-1.5 h-1.5 rounded-full bg-success'));
+    }
+    // A deploy into this Colima: not to be stopped under it.
+    globalThis.hook = { deployingColima: true };
+    const blocked = render('control', 'running', language);
+    delete globalThis.hook;
+    assert.match(blocked, /<button[^>]*disabled=""/);
+    assert.doesNotMatch(render('control', 'running', language), /<button[^>]*disabled=""/);
+  });
+
+  // D26, #387: an external target is deployed to and forwarded from whatever Colima does.
+  test(`${language}: the panel blocks only what a command conflicts with`, () => {
+    const buttons = (state, extra) => {
+      Object.assign(globalThis, extra);
+      const html = render('panel', state, language);
+      for (const key of Object.keys(extra)) delete globalThis[key];
+      const actions = html.split(w('provision.deployBtn'));
+      const tags = html.match(/<button[^>]*>/g).slice(1, 4);
+      assert.equal(actions.length, 2, html);
+      return tags.map((tag) => !tag.includes('disabled=""'));
+    };
+    const forwards = [{ service: 'mlflow', state: 'saved', port: 5001 }];
+    const [external, fullStack] = [true, true];
+    // [deploy, start forwarding, stop forwarding] enabled
+    assert.deepEqual(buttons('starting', { external, forwards }).slice(1), [true, true]);
+    assert.deepEqual(buttons('starting', { forwards }), [false, false, true]);
+    assert.deepEqual(buttons('running', { forwards }), [true, true, true]);
+    assert.deepEqual(buttons('running', { forwards, hook: { deploying: true } }),
+      [false, false, false]);
+  });
+
+  test(`${language}: the Prefect card follows Colima only for the Colima target`, () => {
+    const prefect = { status: { server_ready: true, recent_runs: [] } };
+    const forwards = [{ service: 'prefect', state: 'saved', port: 4200 }];
+    const card = (state, external) => {
+      Object.assign(globalThis, { prefect, forwards, external });
+      const html = render('panel', state, language);
+      for (const key of ['prefect', 'forwards', 'external']) delete globalThis[key];
+      return html.split(w('provision.prefectOrchestration'))[1].split(w('provision.deployBtn'))[0];
+    };
+    for (const [state, word] of [['stopping', 'cluster.changing.stop_cluster'],
+      ['noK3s', 'stack.noK3s']]) {
+      const own = card(state, false);
+      assert.ok(own.includes(`<span>${w(word)}</span>`) && !own.includes('bg-success'), own);
+      const other = card(state, true);
+      assert.ok(other.includes(`<span>${w('provision.prefectReady')}</span>`), other);
+      assert.ok(other.includes('bg-success'), other);
+    }
+  });
+
+  test(`${language}: an error of the target saved before is not shown`, () => {
+    states.otherError = { failed: false, stackOutdated: true,
+      status: stack({ stack_probe_error: 'old namespace refused' }) };
+    assert.ok(!render('panel', 'otherError', language).includes('old namespace refused'));
+    states.otherError.stackOutdated = false;
+    assert.ok(render('panel', 'otherError', language).includes('old namespace refused'));
+  });
+
   test(`${language}: state words are in the app's language`, () => {
     if (language !== 'ko') return;
     for (const key of ['stack.ready', 'stack.notReady', 'cluster.running', 'cluster.stopped',
-      'provision.prefectReady', 'provision.prefectNotReady']) {
+      'provision.prefectReady', 'provision.prefectNotReady', 'cluster.k3sEnabled',
+      'cluster.k3sDisabled', 'cluster.k3sInactive']) {
       assert.match(translations.ko[key], /[가-힣]/, key);
     }
   });

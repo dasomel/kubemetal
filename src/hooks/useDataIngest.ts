@@ -1,6 +1,8 @@
 import { useState, useCallback, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../i18n/i18nContext';
+import type { Language } from '../i18n/translations';
+import { dateLocale } from '../lib/dateLocale';
 import type {
   DataIngestConfig,
   DataIngestPipelineRun,
@@ -46,7 +48,7 @@ function toBackendSourceType(sourceType: DataIngestSourceType): string {
   return sourceType === 'file' ? 'local' : sourceType;
 }
 
-const ts = () => new Date().toLocaleTimeString();
+const ts = (language: Language) => new Date().toLocaleTimeString(dateLocale(language));
 
 function createInitialNodes(t: (key: string, params?: Record<string, string | number>) => string): Record<DagNodeId, DagNodeMetric> {
   return {
@@ -90,7 +92,8 @@ function createInitialNodes(t: (key: string, params?: Record<string, string | nu
 function applyBackendNodes(
   base: Record<DagNodeId, DagNodeMetric>,
   backendNodes: BackendDagNodeState[],
-  t: (key: string, params?: Record<string, string | number>) => string
+  t: (key: string, params?: Record<string, string | number>) => string,
+  language: Language,
 ): Record<DagNodeId, DagNodeMetric> {
   const next = { ...base };
   for (const bn of backendNodes) {
@@ -104,7 +107,7 @@ function applyBackendNodes(
       status,
       items_processed: bn.items_processed,
       duration_ms: Math.round(bn.duration_sec * 1000),
-      logs: [`[${ts()}] ${details}`],
+      logs: [`[${ts(language)}] ${details}`],
       details: { info: details },
       error_message: status === 'error' ? details : undefined,
     };
@@ -113,7 +116,7 @@ function applyBackendNodes(
 }
 
 export function useDataIngest() {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [config, setConfig] = useState<DataIngestConfig>(defaultConfig);
   const [activeNodeId, setActiveNodeId] = useState<DagNodeId | null>('ingest');
   const [pipelineRun, setPipelineRun] = useState<DataIngestPipelineRun | null>(null);
@@ -160,8 +163,8 @@ export function useDataIngest() {
       ...currentNodes.ingest,
       status: 'running',
       logs: [
-        t('dataIngest.log.startTarget', { time: ts(), sourceLabel, target: runConfig.source_target }),
-        t('dataIngest.log.startProcess', { time: ts() }),
+        t('dataIngest.log.startTarget', { time: ts(language), sourceLabel, target: runConfig.source_target }),
+        t('dataIngest.log.startProcess', { time: ts(language) }),
       ],
     };
 
@@ -200,7 +203,7 @@ export function useDataIngest() {
     if (runConfig.auto_dvc_backup) {
       const forwards = await invoke<ForwardStatus[]>('get_forwards').catch(() => []);
       if (!savedForwardUrl(forwards, 'seaweedfs-s3')) {
-        currentNodes.ingest.logs.push(t('dataIngest.log.backupWillBeRefused', { time: ts() }));
+        currentNodes.ingest.logs.push(t('dataIngest.log.backupWillBeRefused', { time: ts(language) }));
         updateRun('running', 'ingest', currentNodes);
       }
     }
@@ -219,7 +222,7 @@ export function useDataIngest() {
         },
       });
 
-      currentNodes = applyBackendNodes(currentNodes, result.dag_nodes, t);
+      currentNodes = applyBackendNodes(currentNodes, result.dag_nodes, t, language);
       const attention = nodeToOpen(result.dag_nodes);
       if (attention) setActiveNodeId(BACKEND_NODE_ID_MAP[attention]);
       const overallStatus: DagNodeStatus = result.status === 'ok' ? 'success' : 'error';

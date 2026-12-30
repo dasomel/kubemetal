@@ -30,7 +30,7 @@ export const changeKey = (view: ClusterView) => CHANGE_KEYS[view] ?? null;
 
 /** #419: the stack of the app's own Colima, for every screen. */
 export type StackView =
-  Exclude<ClusterView, 'running'> | 'notDeployed' | 'rollingOut' | 'notReady' | 'ready';
+  Exclude<ClusterView, 'running'> | 'noK3s' | 'notDeployed' | 'rollingOut' | 'notReady' | 'ready';
 
 /** `outdated`: what was read is of the target saved before (D26). */
 export function stackView(
@@ -40,9 +40,14 @@ export function stackView(
   if (!status || outdated) return 'checking';
   if (status.stack_probe_error) return 'unread';
   // Without K3s the deployments were not queried: that says nothing about what is deployed.
-  if (!status.kubernetes_active) return 'notReady';
+  if (!status.kubernetes_active) return 'noK3s';
   if (status.mlflow_ready && status.seaweedfs_ready && status.artifact_store_wired) return 'ready';
-  if (status.mlflow_progressing || status.seaweedfs_progressing) return 'rollingOut';
+  // As `health_classification.rs`: a service that is down and not progressing makes it no
+  // rollout, whatever the other one does.
+  const progressing = status.mlflow_progressing || status.seaweedfs_progressing;
+  const unready = (status.mlflow_ready || status.mlflow_progressing)
+    && (status.seaweedfs_ready || status.seaweedfs_progressing);
+  if (progressing && unready) return 'rollingOut';
   return status.stack_provisioned ? 'notReady' : 'notDeployed';
 }
 
@@ -51,6 +56,7 @@ export function serviceKey(stack: StackView, ready?: boolean, progressing?: bool
   if (stack === 'checking') return 'cluster.checking';
   if (stack === 'unread') return 'provision.stackUnknown';
   if (stack === 'stopped') return 'cluster.stopped';
+  if (stack === 'noK3s') return 'stack.noK3s';
   if (stack === 'starting' || stack === 'stopping' || stack === 'changing') {
     return CHANGE_KEYS[stack]!;
   }

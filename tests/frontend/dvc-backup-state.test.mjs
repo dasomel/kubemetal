@@ -40,7 +40,7 @@ for (const language of ['ko', 'en']) {
   test(`${language}: a backup of one table says what and when, and that it is not the whole store`, () => {
     const html = render(language, table);
     assert.ok(html.includes('/h/lancedb/kb.lance'));
-    assert.ok(html.includes(new Date(table.backed_up_at).toLocaleString()));
+    assert.ok(html.includes(new Date(table.backed_up_at).toLocaleString(language === 'en' ? 'en-US' : 'ko-KR')));
     assert.ok(html.includes(text('dvc.partialBackup')));
     assert.ok(!render(language, { ...table, covers_dataset: true }).includes(text('dvc.partialBackup')));
   });

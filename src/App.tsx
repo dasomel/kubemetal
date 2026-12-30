@@ -81,6 +81,7 @@ export const App: React.FC = () => {
     : view === 'unread' ? t('dashboard.bannerStatusUnknown')
     : changing ? t(`dashboard.banner.${view}`)
     : view === 'stopped' ? t('dashboard.bannerBootstrap')
+    : stack === 'noK3s' ? t('stack.noK3sAdvice')
     : stack === 'checking' ? t('dashboard.bannerStackChecking')
     : stack === 'unread' ? t('dashboard.bannerStackUnknown')
     : stack === 'ready' ? t(externalTarget ? 'dashboard.bannerReadyColima' : 'dashboard.bannerReady')

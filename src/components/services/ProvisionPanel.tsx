@@ -25,7 +25,7 @@ export const ProvisionPanel: React.FC<{
   const {
     status,
     failed: statusFailed,
-    loading,
+    deploying,
     requested,
     stackOutdated,
     provisionStack,
@@ -107,6 +107,7 @@ export const ProvisionPanel: React.FC<{
   // D63, #412: a stack that was not read (yet) is not "not ready".
   const stackError = status?.stack_probe_error ?? null;
   const stackUnread = !!stackError || view === 'unread';
+  const shownStackError = stack === 'unread' ? stackError : null;
   // #419: the same words as the pipeline, and nothing shows as up unless the stack was read.
   const known = stackKnown(stack);
   const mlflowUp = known && mlflowReady;
@@ -129,10 +130,10 @@ export const ProvisionPanel: React.FC<{
   // shows as up (#387). That is not "Not Ready": the server was read as ready (#412).
   const prefectUp = prefectReady && prefectForward?.state === 'saved';
   const prefectError = prefectStatus?.server_probe_error ?? null;
-  // #419: the server in Colima is on its way up or down with it.
-  const prefectText = changing && isColima
-    ? t(changing)
-    : prefectError || prefectFailed
+  // #419: the server in Colima is on its way up or down with it, or has no K3s to run in.
+  const prefectOfColima = !isColima ? null
+    : changing ? t(changing) : stack === 'noK3s' ? t('stack.noK3s') : null;
+  const prefectText = prefectOfColima ?? (prefectError || prefectFailed
     ? t('provision.stackUnknown')
     : !prefectStatus
       ? t('cluster.checking')
@@ -141,7 +142,7 @@ export const ProvisionPanel: React.FC<{
         // An unread forward list says nothing about whether there is one.
         : prefectUp || !forwardsLoaded || forwardsFailed
           ? t('provision.prefectReady')
-          : t('provision.prefectNotForwarded');
+          : t('provision.prefectNotForwarded'));
 
   // #403: one read at mount would keep an error that the cluster has since left behind.
   // `forwards` is new on every read of them, which is when an external target may be back.
@@ -160,7 +161,7 @@ export const ProvisionPanel: React.FC<{
     }
 
     if (confirmed) {
-      await provisionStack(confirmed);
+      await provisionStack(confirmed, confirmed.context === managedContext);
     }
   };
 
@@ -249,14 +250,19 @@ export const ProvisionPanel: React.FC<{
             <div className="text-caption text-inkFaint mt-0.5">{portLabel('prefect')}</div>
           </div>
           <div className="flex items-center gap-1.5 text-caption text-inkMuted">
-            <span className={`w-2 h-2 rounded-full ${prefectElsewhere ? 'bg-warning' : prefectUp ? 'bg-success' : 'bg-inkFaint'}`} />
+            <span className={`w-2 h-2 rounded-full ${prefectElsewhere ? 'bg-warning' : prefectUp && !prefectOfColima ? 'bg-success' : 'bg-inkFaint'}`} />
             <span>{prefectElsewhere ?? prefectText}</span>
           </div>
         </div>
       </div>
 
-      {(stackError ?? prefectError) && (
-        <p className="text-caption text-warning mb-4 break-words">{errorText(stackError ?? prefectError, t)}</p>
+      {stack === 'noK3s' && (
+        <p className="text-caption text-warning mb-4">{t('stack.noK3sAdvice')}</p>
+      )}
+
+      {/* An error read for the target saved before says nothing about this one. */}
+      {(shownStackError ?? prefectError) && (
+        <p className="text-caption text-warning mb-4 break-words">{errorText(shownStackError ?? prefectError, t)}</p>
       )}
 
       {deployError && (
@@ -269,7 +275,7 @@ export const ProvisionPanel: React.FC<{
       <div className="flex flex-wrap gap-3 mb-4">
         <button
           onClick={() => void handleProvision()}
-          disabled={loading || confirmingProvision || !clusterUsable || isL1}
+          disabled={deploying || confirmingProvision || !clusterUsable || isL1}
           className="py-2.5 px-4 bg-primaryStrong hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-inverse text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
           <Zap className="w-3.5 h-3.5" />
@@ -279,7 +285,7 @@ export const ProvisionPanel: React.FC<{
         <button
           onClick={() => void startPortForward().then(refreshPorts)}
           aria-label={forwardingName}
-          disabled={loading || !clusterUsable}
+          disabled={deploying || !clusterUsable}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-ink text-bodyStrong rounded-md transition-all flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
           <Radio className={`w-3.5 h-3.5 ${forwardingWarns ? 'text-warning' : 'text-primary'}`} />
@@ -288,7 +294,7 @@ export const ProvisionPanel: React.FC<{
 
         <button
           onClick={() => void stopPortForward().then(refreshPorts)}
-          disabled={loading || (!clusterUsable && !forwardsFailed && !canStopForwards(forwards))}
+          disabled={deploying || (!clusterUsable && !forwardsFailed && !canStopForwards(forwards))}
           className="py-2.5 px-4 bg-surfaceRaised hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed text-inkMuted text-bodyStrong rounded-md transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         >
           {t('provision.stopForwardingBtn')}

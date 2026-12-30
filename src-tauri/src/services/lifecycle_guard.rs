@@ -404,6 +404,41 @@ mod tests {
         drop(child);
     }
 
+    /// A frozen instance that holds the lock: the hand-over and the drop, which cannot await,
+    /// give up soon.
+    #[test]
+    fn a_held_lock_holds_up_neither_the_hand_over_nor_the_drop_for_long() {
+        use super::{acquire, Operation};
+        let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let record = record();
+        let guard = acquire(Operation::StartCluster, &record).expect("free");
+        let lock = std::fs::File::create(record.with_extension("lock")).unwrap();
+        // SAFETY: the descriptor is open; it is closed when `lock` is dropped.
+        let held = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) };
+        assert_eq!(held, 0);
+        let since = std::time::Instant::now();
+        guard.record_child(Operation::StartCluster, std::process::id());
+        drop(guard);
+        let took = since.elapsed();
+        // Two tries of 100 ms; the margin is for a loaded machine.
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        drop(lock);
+        drop(acquire(Operation::StopCluster, &record).expect("the token is free"));
+    }
+
+    /// A claim of this process without the token is one whose removal failed: no reason to
+    /// refuse.
+    #[test]
+    fn the_apps_own_stale_claim_refuses_no_new_start() {
+        use super::{acquire, Operation};
+        let _test_lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let record = record();
+        let own = std::process::id();
+        let started = crate::services::process::process_start_time(own).unwrap();
+        write(&record, own, started);
+        drop(acquire(Operation::StartCluster, &record).expect("our own claim"));
+    }
+
     /// An unreadable record may stand for a running `colima`, so nothing is started, and the
     /// refusal names the file, which is the way out.
     #[test]

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AlertTriangle, CheckCircle2, Clipboard, Info, PackageCheck, RefreshCw, Terminal } from 'lucide-react';
 import { useTranslation } from '../../i18n/i18nContext';
+import { dateLocale } from '../../lib/dateLocale';
 import { omlxProbeView, runtimeToneTextClass } from '../../lib/optionalRuntimeTone';
 
 type RuntimeKind = 'omlx' | 'mlx-lm';
@@ -57,7 +58,7 @@ const buttonClass =
   'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-caption font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 disabled:cursor-not-allowed';
 
 export const LocalInferenceReadinessCard: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [adapters, setAdapters] = useState<RuntimeAdapterDescriptor[]>([]);
   const [status, setStatus] = useState<LocalInferenceStatus>();
   const [error, setError] = useState<string>();
@@ -96,7 +97,7 @@ export const LocalInferenceReadinessCard: React.FC = () => {
   const lastExit = status?.last_exit;
   const unexpected = !!lastExit && !lastExit.expected_stop;
   const observedAt = lastExit
-    ? new Date(Number(lastExit.observed_at_epoch_ms)).toLocaleString()
+    ? new Date(Number(lastExit.observed_at_epoch_ms)).toLocaleString(dateLocale(language))
     : undefined;
 
   return (

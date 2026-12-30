@@ -136,6 +136,14 @@ export const PipelineView: React.FC = () => {
         hint: t('pipeline.infraHintDashboard'),
       };
     }
+    if (stack === 'noK3s') {
+      return {
+        ...stage,
+        dot: 'warning' as const,
+        statusText: t('pipeline.infraNoK3s'),
+        hint: t('stack.noK3sAdvice'),
+      };
+    }
     // #419: ready only when the stack was read as ready, as on the dashboard.
     if (stack === 'ready') {
       return {
@@ -154,7 +162,8 @@ export const PipelineView: React.FC = () => {
         mlflow: t(serviceKey(stack, cluster?.mlflow_ready, cluster?.mlflow_progressing)),
         seaweed: t(serviceKey(stack, cluster?.seaweedfs_ready, cluster?.seaweedfs_progressing)),
       }),
-      hint: t('pipeline.infraHintProvision'),
+      // A rollout under way needs no second deploy.
+      hint: stack === 'rollingOut' ? undefined : t('pipeline.infraHintProvision'),
     };
   })();
 
@@ -366,6 +375,14 @@ export const PipelineView: React.FC = () => {
         title: t('pipeline.kagentTitle'),
         dot: changing ? 'warning' : 'inkFaint',
         statusText: t(changing ?? (view === 'checking' ? 'cluster.checking' : 'pipeline.infraUnknown')),
+      }
+    : stack === 'noK3s'
+    ? {
+        key: 'kagent',
+        icon: Bot,
+        title: t('pipeline.kagentTitle'),
+        dot: 'inkFaint',
+        statusText: t('stack.noK3s'),
       }
     : view === 'running'
     ? {

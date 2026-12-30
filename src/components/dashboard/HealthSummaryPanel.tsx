@@ -169,8 +169,10 @@ export const HealthSummaryView: React.FC<{
                   <StatusLines lines={[
                     [t('health.colima.running'), state.summary.colima.is_running],
                     [t('health.colima.kubernetes'), state.summary.colima.kubernetes_active],
-                    // D22: a failed deploy query observed nothing about the stack.
-                    ...(state.summary.colima.stack_probe_error ? [] : [
+                    // D22: a failed deploy query observed nothing about the stack, and without
+                    // K3s there was none (#419).
+                    ...(state.summary.colima.stack_probe_error
+                      || !state.summary.colima.kubernetes_active ? [] : [
                       [t('health.colima.stackProvisioned'), state.summary.colima.stack_provisioned],
                       [t('health.colima.mlflow'), state.summary.colima.mlflow_ready],
                       [t('health.colima.seaweedfs'), state.summary.colima.seaweedfs_ready],
